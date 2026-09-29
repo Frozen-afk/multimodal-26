@@ -1,0 +1,65 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: study
+      POSTGRES_PASSWORD: study
+      POSTGRES_DB: study
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U study"]
+      interval: 5s
+      retries: 10
+  qdrant:
+    image: qdrant/qdrant:v1.15.5
+    volumes:
+      - qdrant:/qdrant/storage
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+  api:
+    build: .
+    env_file: .env
+    environment: &runtime
+      DATABASE_URL: postgresql+psycopg://study:study@postgres:5432/study
+      REDIS_URL: redis://redis:6379/0
+      QUEUE_MODE: rq
+      VECTOR_BACKEND: qdrant
+      QDRANT_URL: http://qdrant:6333
+      DATA_DIR: /app/data
+    ports:
+      - "127.0.0.1:8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - sources:/app/data
+    depends_on:
+      qdrant:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+  worker:
+    build: .
+    env_file: .env
+    environment: *runtime
+    command: ["rq", "worker", "--url", "redis://redis:6379/0", "study"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - sources:/app/data
+    depends_on:
+      - api
+volumes:
+  postgres:
+  redis:
+  sources:
+  qdrant:

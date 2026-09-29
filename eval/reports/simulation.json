@@ -1,0 +1,38 @@
+{
+  "kind": "synthetic_only",
+  "seed": 42,
+  "students": 30,
+  "sessions": 6,
+  "assumptions": "All arms share priors, item pool, learning dynamics and no-repeat policy. Hidden mastery and outcomes are simulated; this does not validate grading or real learning.",
+  "arms": {
+    "random": {
+      "mastery_gain": 0.20636652555509005,
+      "gain_ci95": [
+        0.19225157599427534,
+        0.22063493759728242
+      ],
+      "brier": 0.27005868361970137,
+      "repetition_rate": 0.0
+    },
+    "fixed": {
+      "mastery_gain": 0.20935444828495098,
+      "gain_ci95": [
+        0.19477509734655477,
+        0.2240546250489501
+      ],
+      "brier": 0.28783822543895143,
+      "repetition_rate": 0.0
+    },
+    "adaptive": {
+      "mastery_gain": 0.198607518840284,
+      "gain_ci95": [
+        0.18266456886344432,
+        0.21458733889713022
+      ],
+      "brier": 0.26626634011498407,
+      "repetition_rate": 0.0
+    }
+  },
+  "commit": "54f37a2c838909548b4ff25f9ae96e8606317da2",
+  "working_tree_dirty": true
+}

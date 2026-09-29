@@ -1,0 +1,3 @@
+# Optional video transcription and local RAGAS evaluation tools.
+# Prefer: uv sync --frozen --extra video --extra eval
+-e .[video,eval]

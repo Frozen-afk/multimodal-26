@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "course-companion"
+version = "0.1.0"
+description = "Local multimodal tutoring and adaptive assessment"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "python-multipart>=0.0.18,<1",
+  "pydantic>=2.10,<3", "pydantic-settings>=2.7,<3", "httpx>=0.28,<1",
+  "pymupdf>=1.25,<2", "python-pptx>=1.0,<2",
+  "sqlalchemy>=2.0,<3", "psycopg[binary]>=3.2,<4", "redis>=5,<7", "rq>=2,<3", "qdrant-client>=1.14,<2",
+]
+
+[project.optional-dependencies]
+video = ["faster-whisper>=1.1,<2"]
+eval = ["ragas>=0.3.2,<0.4", "datasets>=3,<5", "langchain-ollama>=0.3,<1"]
+dev = ["pytest>=8,<10", "ruff>=0.9,<1"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["study"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B"]
