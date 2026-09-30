@@ -16,7 +16,6 @@ dependencies = [
     "pymupdf",                # page renders + figure crops
     "faster-whisper",
     "scenedetect[opencv]",
-    "scikit-learn",           # agglomerative clustering for canonicalization
     "numpy",
 ]
 

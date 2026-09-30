@@ -28,7 +28,7 @@ def test_finds_the_right_page_and_persists_every_candidate(stack, ingest, conn):
     assert [x["unit_id"] for x in ranked] == [u.unit_id for u in r.units]
     assert all(x["rrf"] > 0 and x["rerank_score"] is not None for x in rows)
     rec = conn.execute("SELECT * FROM retrievals WHERE id = %s", (r.id,)).fetchone()
-    assert rec["mode"] == "rerank" and rec["reranker_model_id"] and rec["sufficiency_threshold_id"] and rec["sufficient"]
+    assert rec["mode"] == "full" and rec["reranker_model_id"] and rec["sufficiency_threshold_id"] and rec["sufficient"]
     th = conn.execute("SELECT * FROM thresholds WHERE id = %s", (rec["sufficiency_threshold_id"],)).fetchone()
     assert th["method"] == "provisional" and th["model_id"] == rec["reranker_model_id"]
     assert conn.execute("SELECT count(*) AS n FROM model_runs WHERE id = %s", (rec["sufficiency_run_id"],)).fetchone()["n"] == 1
@@ -82,6 +82,8 @@ def test_scope_by_source_and_validation(stack, ingest):
     with pytest.raises(retrieval.RetrievalError, match="not in this course"):
         search(stack, cid, "axolotls", scope={"source_ids": [other_src]})
     with pytest.raises(retrieval.RetrievalError, match="unsupported scope"):
+        search(stack, cid, "axolotls", scope={"chapter": [1]})
+    with pytest.raises(retrieval.RetrievalError, match="not in the active taxonomy"):   # the test course has no concepts
         search(stack, cid, "axolotls", scope={"concept_ids": [1]})
     with pytest.raises(retrieval.RetrievalError, match="list of integers"):
         search(stack, cid, "axolotls", scope={"source_ids": ["1"]})
@@ -94,8 +96,6 @@ def test_modes(stack, ingest, conn):
         assert r.units and all(u.rerank_score is None for u in r.units) and r.top_rerank_score is None
         rec = conn.execute("SELECT reranker_model_id, sufficiency_threshold_id FROM retrievals WHERE id = %s", (r.id,)).fetchone()
         assert rec["reranker_model_id"] is None and rec["sufficiency_threshold_id"] is None
-    with pytest.raises(retrieval.RetrievalError, match="slice 2"):
-        search(stack, cid, "x", mode="full")
     with pytest.raises(retrieval.RetrievalError, match="unknown mode"):
         search(stack, cid, "x", mode="bm25")
 

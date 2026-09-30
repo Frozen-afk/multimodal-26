@@ -7,7 +7,8 @@ ingest_source is safe to run again from the start or from its checkpoint:
     units by (source_id, ingest_key) and saves the checkpoint in the same fenced transaction;
   * the last commit retires leftovers from earlier attempts, marks the source ready and
     finishes the job atomically.
-Slice 1 stops there. Crosslink and taxonomy are the next pipeline stages (later slices).
+When the last source of an `ingesting` course is ready, that same transaction moves the course to
+`building_taxonomy` and queues the taxonomy build (crosslink is the stage before it in slice 4).
 """
 
 import hashlib
@@ -18,6 +19,7 @@ from app import jobs
 from app.config import Settings
 from app.ingest.pdf import Chunk, chunk_blocks, parse_pdf
 from app.llm import EMBED_BATCH, Models, RunRecord, sha256_json, vec_literal
+from app.taxonomy import after_source_ready
 from app.worker import Handler, JobContext
 
 log = logging.getLogger("ingest")
@@ -124,5 +126,6 @@ def _run(ctx: JobContext, settings: Settings, models: Models, source_id: int) ->
                     "UPDATE content_units SET retired_at = now() WHERE source_id = %s AND retired_at IS NULL"
                     " AND ingest_key <> ALL(%s)", (source_id, keys))
                 conn.execute("UPDATE sources SET state = 'ready', error = NULL WHERE id = %s", (source_id,))
+                after_source_ready(conn, settings, models, source["course_id"], ctx.id)
                 ctx.finish(conn)
     log.info("source %s ingested: %s chunks on %s pages", source_id, len(chunks), n_pages)

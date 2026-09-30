@@ -256,6 +256,12 @@ def retry(conn: psycopg.Connection, job_id: int) -> dict:
         raise JobNotFound(job_id)
     if job["status"] != "dead":
         raise JobStateError(f"job {job_id} is {job['status']}, only dead jobs can be retried")
+    if job["taxonomy_version_id"]:
+        v = conn.execute("SELECT version, status FROM taxonomy_versions WHERE id = %s",
+                         (job["taxonomy_version_id"],)).fetchone()
+        if v["status"] in ("failed", "rejected"):
+            raise JobStateError(f"taxonomy version {v['version']} is {v['status']}; "
+                                "start a new build with POST /courses/{id}/rebuild-taxonomy")
     try:
         with conn.transaction():
             job = conn.execute(

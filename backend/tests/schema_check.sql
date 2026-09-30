@@ -76,6 +76,29 @@ SELECT pg_temp.expect_error($$INSERT INTO concept_edges (taxonomy_version_id, sr
 INSERT INTO concept_edges (taxonomy_version_id, src, dst, status, candidate_sources, confidence, verification_id) VALUES (1, 3, 1, 'rejected', '{llm}', 0.2, 3);
 SELECT pg_temp.expect_error($$UPDATE concept_edges SET status = 'accepted', threshold_id = 1 WHERE src = 3$$, 'prerequisite cycle');
 
+-- Migration 0002: edge verdict rules, one pending version, migration weights, carried misconceptions
+INSERT INTO concept_edges (taxonomy_version_id, src, dst, status, candidate_sources, reason) VALUES (1, 1, 3, 'rejected', '{semantic}', 'no_evidence_units');
+SELECT pg_temp.expect_error($$INSERT INTO concept_edges (taxonomy_version_id, src, dst, status, candidate_sources) VALUES (1, 3, 2, 'rejected', '{semantic}')$$, 'concept_edges_verdict_check');
+SELECT pg_temp.expect_error($$INSERT INTO concept_edges (taxonomy_version_id, src, dst, status, candidate_sources, reason, confidence) VALUES (1, 3, 2, 'rejected', '{semantic}', 'r', 0.5)$$, 'concept_edges_verdict_check');
+INSERT INTO concepts (id, taxonomy_version_id, kind, name, syllabus_order) VALUES (4, 1, 'concept', 'D', 4);
+SELECT pg_temp.expect_error($$INSERT INTO concept_edges (taxonomy_version_id, src, dst, status, candidate_sources, reason, confidence, threshold_id) VALUES (1, 4, 1, 'accepted', '{semantic}', 'r', 0.9, 1)$$, 'concept_edges_verdict_check');
+INSERT INTO taxonomy_versions (id, course_id, version, status, parent_version_id, config) VALUES (2, 1, 2, 'building', 1, '{}');
+SELECT pg_temp.expect_error($$INSERT INTO taxonomy_versions (id, course_id, version, status, config) VALUES (3, 1, 3, 'candidate', '{}')$$, 'taxonomy_one_pending');
+INSERT INTO concepts (id, taxonomy_version_id, kind, name, syllabus_order) VALUES (11, 2, 'concept', 'A2', 1), (12, 2, 'concept', 'B2', 2);
+SET CONSTRAINTS concept_migrations_weights IMMEDIATE;
+SELECT pg_temp.expect_error($$INSERT INTO concept_migrations (from_version_id, to_version_id, from_concept_id, to_concept_id, kind, weight, evidence) VALUES (1, 2, 1, 11, 'split', 0.5, '{}')$$, 'sum to');
+SET CONSTRAINTS concept_migrations_weights DEFERRED;
+INSERT INTO concept_migrations (from_version_id, to_version_id, from_concept_id, to_concept_id, kind, weight, evidence) VALUES
+    (1, 2, 1, 11, 'split', 0.5, '{}'), (1, 2, 1, 12, 'split', 0.5, '{}'), (1, 2, 2, NULL, 'dropped', 1, '{}');
+SET CONSTRAINTS concept_migrations_weights IMMEDIATE;
+SET CONSTRAINTS concept_migrations_weights DEFERRED;
+INSERT INTO misconceptions (id, concept_id, description) VALUES (1, 1, 'm');
+INSERT INTO misconceptions (id, concept_id, description, migrated_from_id) VALUES (2, 11, 'm', 1);
+SELECT pg_temp.expect_error($$INSERT INTO misconceptions (id, concept_id, description, migrated_from_id) VALUES (3, 11, 'm', 1)$$, 'misconceptions_carry_once');
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM learner_params WHERE version = 1) THEN RAISE EXCEPTION 'learner_params v1 is not seeded'; END IF;
+END $$;
+
 -- Jobs: one active job per dedupe key; running requires a lease
 INSERT INTO jobs (id, kind, course_id, taxonomy_version_id, dedupe_key) VALUES (1, 'fill_bank', 1, 1, 'k');
 SELECT pg_temp.expect_error($$INSERT INTO jobs (id, kind, course_id, taxonomy_version_id, dedupe_key) VALUES (99, 'fill_bank', 1, 1, 'k')$$, 'jobs_dedupe_active');

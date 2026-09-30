@@ -1,8 +1,10 @@
 # Development
 
 Slice 1: foundation (database, migrations, lifecycle, durable jobs, worker), model/prompt registry, PDF ingestion, hybrid
-retrieval, grounded chat with claim verification, the Slice 1 API and the React frontend. No taxonomy, graph, quizzes or other modalities.
-Design source: `SPEC.md` §2, §3, §5, §7, §8, §11.
+retrieval, grounded chat with claim verification, the Slice 1 API and the React frontend. Slice 2 adds the versioned concept taxonomy,
+prerequisite graph, tagging, migration/activation, graph expansion in retrieval, the taxonomy/graph API and the course map.
+No quizzes, learner updates, figures, video or evaluation yet.
+Design source: `SPEC.md` §2, §3, §5, §6, §7, §8, §11.
 
 ## Setup
 
@@ -96,10 +98,40 @@ POST /chat -> retrieval.search (FTS + vector + RRF + rerank + sufficiency) -> gr
   generated storage path, sha256 duplicate detection per course.
 - **Ingestion** (`app/ingest/`): coordinates are PDF points, origin top-left. Killing the worker mid-ingest is safe: after the lease
   expires the reaper requeues the job, and it resumes at `checkpoint.next_page`; units are upserted by `(source_id, ingest_key)`.
-- **Chat rule for Slice 1:** there is no taxonomy stage yet, so a course whose first source is `ready` stays in `ingesting` and may chat.
-  `POST /chat` without `student_id` uses one shared "Demo student" row (students/intake arrive in slice 3).
+- **Chat rule:** chat needs a serving state (`filling_bank`, `ready`, `updating`), i.e. an active taxonomy. `POST /chat` without `student_id` uses one shared "Demo student" row (students/intake arrive in slice 3).
 - Thresholds: the sufficiency threshold comes from `thresholds` (per reranker). Without a calibrated row, `ALLOW_PROVISIONAL_THRESHOLDS=true`
   seeds a provisional one (0.35) and records its id on every retrieval; otherwise chat returns 503.
+
+## Slice 2: taxonomy
+
+```
+ingest_source (last source ready, same transaction: ingesting -> building_taxonomy) -> build_taxonomy -> activate_taxonomy
+POST /courses/{id}/rebuild-taxonomy : ready -> updating, next version building, active version keeps serving
+```
+
+- **Build** (`app/taxonomy.py`): extract (gen, one call per unit, reused by input hash) -> canonicalize (embed `name: definition`,
+  average-linkage clustering at `cluster_distance`, gen picks the canonical name from the members, else a logged fallback) -> advisory
+  size warnings (never re-clusters) -> topics (gen, validated: every concept in exactly one topic) -> tags (`accepted` if the candidate
+  is at least `tag_min_cosine` from the canonical concept, else `needs_review`; no concept = `untagged`) -> prerequisite candidates
+  (structural, semantic top 8, LLM per topic; proposals must name a concept or alias) -> evidence pack (<= 4 units) -> batched fresh
+  verification by `verify` -> accept only with confidence >= `edge_confidence` and a cited unit from the pack -> insert by descending
+  confidence; the DB cycle trigger's rejection is stored as `rejected_cycle` with the path. Candidates without evidence are rejected
+  without a model call (`concept_edges` row with no verification, reason `no_evidence_units`).
+  Everything is computed in memory and written in ONE fenced transaction that also marks the version `candidate`, queues
+  `activate_taxonomy` and finishes the job. A retry starts over (model runs are reused).
+- **Activation** (`app/taxonomy_migration.py`): `compute_mappings` (tag Jaccard >= 0.3, else embedding cosine >= 1 - `cluster_distance`;
+  same / renamed / merged / split with weights / dropped / new), then one transaction: `concept_migrations` (a deferred DB trigger checks
+  weights sum to 1), student state carry-over (`learner_events(kind='migration')`, math in `app/learner.py`), questions and misconceptions
+  carry-over (same/renamed/merged only), pointer switch, course `ready`. Any error rolls everything back; the old version keeps serving.
+  Until slice 3 adds the bank stage, activation moves the first version through `filling_bank` straight to `ready` (`BANK_STAGE`).
+  A source that became ready during a build is covered by the next version, started right after activation.
+- **Failure**: a dead build/activation during `updating` marks the version `failed` and returns the course to `ready` on the old version.
+  A dead first-build job fails the course; `POST /jobs/{id}/retry` resumes the same version. A failed version is not retried: rebuild.
+- **Retrieval**: mode `full` (default) adds graph units before reranking; scope accepts `source_ids`, `concept_ids`, `topic_ids`.
+- **API**: `GET /courses/{id}/taxonomy?version=`, `GET /courses/{id}/graph?student_id=&version=`, `POST /courses/{id}/rebuild-taxonomy`.
+- **Thresholds**: `cluster_distance`, `tag_min_cosine` (embedder), `edge_confidence` (verifier) come from `thresholds`; without a
+  calibrated row `ALLOW_PROVISIONAL_THRESHOLDS=true` seeds a provisional one, and the ids used are stored in the version `config` and on
+  every accepted edge. Calibrate with `python eval/calibrate.py <name> <file>` (formats in its docstring; calibration data files do not exist yet).
 
 ## Frontend (`frontend/`)
 
@@ -113,7 +145,9 @@ npm run typecheck && npm test && npm run build
 
 Screens: **Upload** (create course, drop a PDF, per-source progress polled every 2 s, retry on dead jobs, state badge) and **Chat**
 (claims with citation chips; click a chip to open the PDF page with the cited region highlighted; refusal state with nearest material;
-"Outside your course material" box when enabled; derived units labelled "AI description").
+"Outside your course material" box when enabled; derived units labelled "AI description") and **Course map** (cytoscape: topics as
+groups, concepts coloured by mastery when a student is given, orange/dashed outlines for review and untagged status, taxonomy warnings,
+counts, migration table, tags needing review, rebuild button).
 
 ## Running with real models
 

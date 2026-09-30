@@ -22,10 +22,10 @@ def mdir(tmp_path):
 
 
 def test_applies_in_order_and_records_checksums(empty_dsn):
-    assert db.migrate(empty_dsn) == [1]
+    assert db.migrate(empty_dsn) == [1, 2]
     with psycopg.connect(empty_dsn, row_factory=dict_row) as c:
-        row = c.execute("SELECT * FROM schema_migrations").fetchone()
-        assert row["sha256"] == db.load_migrations()[0].sha256
+        rows = c.execute("SELECT * FROM schema_migrations ORDER BY version").fetchall()
+        assert [r["sha256"] for r in rows] == [m.sha256 for m in db.load_migrations()]
         assert c.execute("SELECT count(*) AS n FROM course_state_transitions").fetchone()["n"] == 16
 
 
@@ -35,10 +35,10 @@ def test_rerun_is_noop(empty_dsn):
 
 
 def test_new_files_apply_in_numeric_order(empty_dsn, mdir):
-    (mdir / "0003_c.sql").write_text("CREATE TABLE t3 (n int); INSERT INTO t3 VALUES (3);")
-    (mdir / "0002_b.sql").write_text("CREATE TABLE t2 (n int);")
-    assert db.migrate(empty_dsn, mdir) == [1, 2, 3]
-    assert versions(empty_dsn) == [(1, "initial"), (2, "b"), (3, "c")]
+    (mdir / "0103_c.sql").write_text("CREATE TABLE t3 (n int); INSERT INTO t3 VALUES (3);")
+    (mdir / "0102_b.sql").write_text("CREATE TABLE t2 (n int);")
+    assert db.migrate(empty_dsn, mdir) == [1, 2, 102, 103]
+    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (102, "b"), (103, "c")]
 
 
 def test_modified_applied_file_fails(empty_dsn, mdir):
@@ -57,9 +57,9 @@ def test_missing_applied_file_fails(empty_dsn, mdir):
 
 
 def test_late_lower_number_fails(empty_dsn, mdir):
-    (mdir / "0005_e.sql").write_text("CREATE TABLE t5 (n int);")
+    (mdir / "0105_e.sql").write_text("CREATE TABLE t5 (n int);")
     db.migrate(empty_dsn, mdir)
-    (mdir / "0002_b.sql").write_text("CREATE TABLE t2 (n int);")
+    (mdir / "0102_b.sql").write_text("CREATE TABLE t2 (n int);")
     with pytest.raises(db.MigrationError, match="sorts before"):
         db.migrate(empty_dsn, mdir)
 
@@ -75,11 +75,11 @@ def test_bad_names_and_duplicates_rejected(mdir):
 
 
 def test_failed_migration_rolls_back_only_itself(empty_dsn, mdir):
-    (mdir / "0002_ok.sql").write_text("CREATE TABLE ok2 (n int);")
-    (mdir / "0003_bad.sql").write_text("CREATE TABLE half3 (n int); SELECT 1/0;")
+    (mdir / "0102_ok.sql").write_text("CREATE TABLE ok2 (n int);")
+    (mdir / "0103_bad.sql").write_text("CREATE TABLE half3 (n int); SELECT 1/0;")
     with pytest.raises(psycopg.errors.DivisionByZero):
         db.migrate(empty_dsn, mdir)
-    assert versions(empty_dsn) == [(1, "initial"), (2, "ok")]
+    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (102, "ok")]
     with psycopg.connect(empty_dsn) as c:
         assert c.execute("SELECT to_regclass('half3')").fetchone()[0] is None
         assert c.execute("SELECT to_regclass('ok2')").fetchone()[0] is not None
@@ -98,8 +98,8 @@ def test_concurrent_startups_apply_once(empty_dsn):
     [t.start() for t in threads]
     [t.join(30) for t in threads]
     assert not errs
-    assert sorted(map(tuple, results)) == [(), (), (), (), (), (1,)]  # exactly one runner did the work
-    assert versions(empty_dsn) == [(1, "initial")]
+    assert sorted(map(tuple, results)) == [(), (), (), (), (), (1, 2)]  # exactly one runner did the work
+    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2")]
 
 
 def test_advisory_lock_blocks_runner(empty_dsn):
@@ -115,11 +115,11 @@ def test_advisory_lock_blocks_runner(empty_dsn):
     finally:
         holder.close()
         t.join(15)
-    assert versions(empty_dsn) == [(1, "initial")]
+    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2")]
 
 
 def test_lock_released_after_failure(empty_dsn, mdir):
-    (mdir / "0002_bad.sql").write_text("SELECT 1/0;")
+    (mdir / "0102_bad.sql").write_text("SELECT 1/0;")
     with pytest.raises(psycopg.errors.DivisionByZero):
         db.migrate(empty_dsn, mdir)
     with psycopg.connect(empty_dsn, autocommit=True) as c:
@@ -133,5 +133,5 @@ def test_migrations_current(empty_dsn, mdir):
         db.migrate(empty_dsn, mdir)
         assert db.migrations_current(c, mdir) is True
         c.rollback()
-        (mdir / "0002_b.sql").write_text("SELECT 1;")
+        (mdir / "0102_b.sql").write_text("SELECT 1;")
         assert db.migrations_current(c, mdir) is False

@@ -1,6 +1,7 @@
 """FastAPI app. Routes listed in SPEC.md §11. Thin: validate, call module, return.
 
-Slice 1 routes: courses, sources (upload + file), jobs retry, chat, units, plus /health and /ready.
+Routes: courses, sources (upload + file), taxonomy (rebuild, read), graph, jobs retry, chat, units,
+plus /health and /ready. (Students, assessments and the dashboard are slice 3+.)
 `/health` says the process is up; `/ready` says the database answers and every migration is applied
 with intact checksums. Routes are sync functions, so FastAPI runs them in a threadpool.
 """
@@ -13,10 +14,10 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from app import courses, db, grounding, jobs, retrieval, sources, tutor
+from app import courses, db, grounding, jobs, retrieval, sources, taxonomy, taxonomy_api, tutor
 from app.config import Settings
 from app.llm import LLMError, Models
-from app.models import Answer, Citation, CourseOut, JobOut, SourceOut
+from app.models import Answer, Citation, CourseOut, GraphOut, JobOut, SourceOut, TaxonomyOut
 
 
 class CreateCourse(BaseModel):
@@ -80,6 +81,10 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     def _bad_scope(_r, e):
         return JSONResponse({"detail": str(e)}, status_code=422)
 
+    @app.exception_handler(taxonomy_api.TaxonomyNotFound)
+    def _taxonomy_404(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=404)
+
     @app.exception_handler(tutor.ChatNotAllowed)
     def _chat_state(_r, e):
         return JSONResponse({"detail": str(e)}, status_code=409)
@@ -119,6 +124,38 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
             except (courses.IllegalTransition, courses.StaleTransition) as e:
                 raise HTTPException(409, f"course cannot be archived from its current state: {e}") from e
             return courses.course_out(conn, course_id)
+
+    @app.post("/courses/{course_id}/rebuild-taxonomy")
+    def rebuild_taxonomy(course_id: int, request: Request) -> JobOut:
+        """ready -> updating and queue the next taxonomy version. The active version keeps serving."""
+        st = request.app.state
+        with st.pool.connection() as conn:
+            course = courses.get_course(conn, course_id, lock=True)
+            if course["state"] != "ready":
+                raise HTTPException(409, f"course is {course['state']}; a rebuild needs a ready course")
+            taxonomy.check_thresholds(conn, st.settings, st.models)   # fail now, not after a doomed build
+            try:
+                _, job = taxonomy.start_build(conn, st.settings, st.models, course_id, "api")
+                courses.transition(conn, course_id, "updating", f"rebuild:{job['id']}", from_state="ready",
+                                   job_id=job["id"])
+            except (taxonomy.TaxonomyBusy, courses.IllegalTransition, courses.StaleTransition) as e:
+                raise HTTPException(409, str(e)) from e
+            return _job_out(job)
+
+    @app.get("/courses/{course_id}/taxonomy")
+    def get_taxonomy(course_id: int, request: Request, version: int | None = None) -> TaxonomyOut:
+        with request.app.state.pool.connection() as conn:
+            return taxonomy_api.taxonomy_out(conn, course_id, version)
+
+    @app.get("/courses/{course_id}/graph")
+    def get_graph(course_id: int, request: Request, student_id: int | None = None,
+                  version: int | None = None) -> GraphOut:
+        with request.app.state.pool.connection() as conn:
+            if student_id is not None and not conn.execute(
+                    "SELECT 1 FROM students WHERE id = %s", (student_id,)).fetchone():
+                raise HTTPException(404, "student not found")
+            return taxonomy_api.graph_out(conn, course_id, student_id, request.app.state.settings.learner_params_version,
+                                          version)
 
     @app.post("/courses/{course_id}/sources")
     def upload_source(course_id: int, request: Request, file: UploadFile = File(...)):

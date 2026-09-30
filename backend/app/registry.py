@@ -17,7 +17,8 @@ from app.config import PROMPT_NAMES, Settings
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 ROLES = ("gen", "verify", "vlm", "judge", "embed", "rerank", "asr", "parser")
 # Prompts the running slice needs: a missing template fails startup. Later slices add theirs.
-REQUIRED_PROMPTS = ("answer", "verify_claims", "sufficiency")
+REQUIRED_PROMPTS = ("answer", "verify_claims", "sufficiency", "extract_concepts", "canonicalize", "group_topics",
+                    "propose_prereqs", "verify_prereqs")
 
 
 class RegistryError(RuntimeError):

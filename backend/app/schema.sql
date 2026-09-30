@@ -40,6 +40,24 @@ BEGIN
     RETURN NEW;
 END $$;
 
+CREATE FUNCTION public.check_migration_weights() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE total double precision;
+BEGIN
+    IF NEW.from_concept_id IS NULL OR NEW.to_concept_id IS NULL THEN
+        RETURN NULL;
+    END IF;
+    SELECT sum(weight) INTO total FROM concept_migrations
+    WHERE from_version_id = NEW.from_version_id AND to_version_id = NEW.to_version_id
+          AND from_concept_id = NEW.from_concept_id AND to_concept_id IS NOT NULL;
+    IF abs(total - 1) > 0.0001 THEN
+        RAISE EXCEPTION 'migration weights of concept % sum to %, not 1', NEW.from_concept_id, total
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NULL;
+END $$;
+
 CREATE FUNCTION public.forbid_model_run_update() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -231,10 +249,10 @@ CREATE TABLE public.concept_edges (
     reason text,
     CONSTRAINT concept_edges_candidate_sources_check CHECK (((cardinality(candidate_sources) > 0) AND (candidate_sources <@ ARRAY['semantic'::text, 'structural'::text, 'llm'::text]))),
     CONSTRAINT concept_edges_check CHECK ((src <> dst)),
-    CONSTRAINT concept_edges_check1 CHECK (((status = 'candidate'::text) OR (verification_id IS NOT NULL))),
     CONSTRAINT concept_edges_check2 CHECK (((status <> 'accepted'::text) OR ((confidence IS NOT NULL) AND (threshold_id IS NOT NULL)))),
     CONSTRAINT concept_edges_confidence_check CHECK (((confidence >= (0)::double precision) AND (confidence <= (1)::double precision))),
-    CONSTRAINT concept_edges_status_check CHECK ((status = ANY (ARRAY['candidate'::text, 'accepted'::text, 'rejected'::text, 'rejected_cycle'::text])))
+    CONSTRAINT concept_edges_status_check CHECK ((status = ANY (ARRAY['candidate'::text, 'accepted'::text, 'rejected'::text, 'rejected_cycle'::text]))),
+    CONSTRAINT concept_edges_verdict_check CHECK (((status = 'candidate'::text) OR (verification_id IS NOT NULL) OR ((status = 'rejected'::text) AND (reason IS NOT NULL) AND (confidence IS NULL))))
 );
 
 CREATE TABLE public.concept_migrations (
@@ -970,6 +988,9 @@ ALTER TABLE ONLY public.learner_params
     ADD CONSTRAINT learner_params_pkey PRIMARY KEY (version);
 
 ALTER TABLE ONLY public.misconceptions
+    ADD CONSTRAINT misconceptions_carry_once UNIQUE (concept_id, migrated_from_id);
+
+ALTER TABLE ONLY public.misconceptions
     ADD CONSTRAINT misconceptions_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY public.model_configs
@@ -1047,6 +1068,10 @@ ALTER TABLE ONLY public.unit_tagging
 ALTER TABLE ONLY public.verifications
     ADD CONSTRAINT verifications_pkey PRIMARY KEY (id);
 
+CREATE INDEX concept_edges_dst ON public.concept_edges USING btree (dst) WHERE (status = 'accepted'::text);
+
+CREATE INDEX concept_edges_src ON public.concept_edges USING btree (src) WHERE (status = 'accepted'::text);
+
 CREATE INDEX content_units_emb ON public.content_units USING hnsw (embedding public.vector_cosine_ops);
 
 CREATE INDEX content_units_source ON public.content_units USING btree (source_id, order_idx);
@@ -1065,6 +1090,8 @@ CREATE INDEX model_runs_reuse ON public.model_runs USING btree (model_id, prompt
 
 CREATE UNIQUE INDEX questions_signature ON public.questions USING btree (course_id, signature) WHERE (status = ANY (ARRAY['pending'::text, 'verified'::text]));
 
+CREATE UNIQUE INDEX taxonomy_one_pending ON public.taxonomy_versions USING btree (course_id) WHERE (status = ANY (ARRAY['building'::text, 'candidate'::text]));
+
 CREATE UNIQUE INDEX thresholds_one_active ON public.thresholds USING btree (name, model_id) WHERE active;
 
 CREATE INDEX unit_concepts_concept ON public.unit_concepts USING btree (concept_id) WHERE (status = 'accepted'::text);
@@ -1074,6 +1101,8 @@ CREATE TRIGGER answer_claims_append_only BEFORE UPDATE ON public.answer_claims F
 CREATE TRIGGER claim_citations_append_only BEFORE UPDATE ON public.claim_citations FOR EACH ROW EXECUTE FUNCTION public.forbid_update();
 
 CREATE TRIGGER concept_edges_acyclic BEFORE INSERT OR UPDATE OF status ON public.concept_edges FOR EACH ROW EXECUTE FUNCTION public.forbid_prereq_cycle();
+
+CREATE CONSTRAINT TRIGGER concept_migrations_weights AFTER INSERT ON public.concept_migrations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.check_migration_weights();
 
 CREATE TRIGGER course_events_append_only BEFORE UPDATE ON public.course_events FOR EACH ROW EXECUTE FUNCTION public.forbid_update();
 

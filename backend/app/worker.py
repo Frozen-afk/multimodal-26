@@ -173,9 +173,13 @@ def main() -> None:
         signal.signal(sig, lambda *_: stop.set())
     from app.ingest.jobs import make_ingest_source
     from app.llm import Models
+    from app.taxonomy import make_build_taxonomy
+    from app.taxonomy_migration import make_activate_taxonomy
 
     models = Models(settings, pool)  # registry sync: fails startup on a model/prompt mismatch
-    handlers = {**HANDLERS, "ingest_source": make_ingest_source(settings, models)}
+    handlers = {**HANDLERS, "ingest_source": make_ingest_source(settings, models),
+                "build_taxonomy": make_build_taxonomy(settings, models),
+                "activate_taxonomy": make_activate_taxonomy(settings, models)}
     try:
         Worker(pool, settings, handlers=handlers).run(stop)
     finally:

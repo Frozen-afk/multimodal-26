@@ -53,9 +53,23 @@ class FakeReranker:
 
 
 class FakeChat:
-    """Answers DraftAnswer, ClaimVerdicts and SufficiencyCheck prompts. Hooks let a test misbehave."""
+    """Answers DraftAnswer, ClaimVerdicts and SufficiencyCheck prompts, and the taxonomy prompts.
+    Hooks let a test misbehave.
+
+    Taxonomy behaviour is driven by two tables the test sets:
+      terms          [{"name", "definition", "forms": [surface forms that occur in unit text]}]
+      prereq_truth   [(prerequisite name, dependent name)]: what the "model" believes
+    """
 
     def __init__(self):
+        self.terms: list[dict] = []
+        self.prereq_truth: list[tuple[str, str]] = []
+        self.topic_size = 3
+        self.extract_hook = None      # (text, modality, default) -> concepts list
+        self.canon_hook = None        # (members, default) -> dict
+        self.topics_hook = None       # (concepts, default) -> topics list
+        self.propose_hook = None      # (topic names, earlier names, default) -> items list
+        self.edge_hook = None         # (candidates, default verdicts) -> verdicts list
         self.calls: list[dict] = []
         self.answer_hook = None       # (question, passages: dict[id, text], default_claims) -> claims list
         self.verdict_hook = None      # (claims: list[dict], default_verdicts) -> verdicts list
@@ -107,3 +121,73 @@ class FakeChat:
             verdicts.append({"idx": idx, "verdict": "supported" if ok else "unsupported",
                              "supporting_unit_ids": list(ps) if ok else []})
         return {"verdicts": self.verdict_hook(claims, verdicts) if self.verdict_hook else verdicts}
+
+
+    # --- taxonomy prompts ---------------------------------------------------------------------
+    def _UnitConcepts(self, user):
+        modality = re.search(r"Unit modality: (\S+)", user).group(1)
+        text = user.split("Passage:\n", 1)[1]
+        found = []
+        if "Contents." not in text:
+            for t in self.terms:
+                hits = [(m.start(), f) for f in t.get("forms", [t["name"]])
+                        if (m := re.search(rf"(?<!\w){re.escape(f)}(?!\w)", text, re.I))]
+                if not hits:
+                    continue
+                pos, form = min(hits)
+                body = re.sub(r"^\d+\. ", "", text)
+                if modality == "figure":
+                    role = "figure"
+                elif body.lower().startswith(form.lower()):
+                    role = "definition"
+                elif "?" in text:
+                    role = "example"
+                elif pos >= 0 and any(k in text for k in ("=", "update")):
+                    role = "derivation"
+                else:
+                    role = "mention"
+                found.append((pos, {"name": form, "definition": t["definition"], "role": role}))
+        concepts = [c for _, c in sorted(found, key=lambda x: x[0])][:5]
+        if self.extract_hook:
+            concepts = self.extract_hook(text, modality, concepts)
+        return {"concepts": concepts}
+
+    def _CanonicalConcept(self, user):
+        members = re.findall(r"^- (.*?): (.*)$", user.split("Names:\n", 1)[1], re.M)
+        name, definition = max(members, key=lambda m: len(m[0]))
+        out = {"name": name, "definition": definition}
+        return self.canon_hook(members, out) if self.canon_hook else out
+
+    def _TopicGroups(self, user):
+        rows = re.findall(r"^(\d+)\. (.*?): (.*)$", user.split("first appearance in the course):\n", 1)[1], re.M)
+        topics = []
+        for i in range(0, len(rows), self.topic_size):
+            chunk = rows[i:i + self.topic_size]
+            topics.append({"name": f"Topic {i // self.topic_size + 1}", "definition": f"Covers {chunk[0][1]}.",
+                           "concepts": [c[1] for c in chunk]})
+        return {"topics": self.topics_hook(rows, topics) if self.topics_hook else topics}
+
+    def _PrereqProposals(self, user):
+        topic, earlier = user.split("Concepts from earlier topics:\n")
+        topic_names = re.findall(r"^\d+\. (.*?): ", topic.split("Topic concepts:\n", 1)[1], re.M)
+        earlier_names = [n for n in earlier.strip().splitlines() if n != "(none)"]
+        known = set(topic_names) | set(earlier_names)
+        items = [{"prerequisite": p, "dependent": d, "reason": "course order"} for p, d in self.prereq_truth
+                 if p in known and d in known and (p in topic_names or d in topic_names)]
+        return {"items": self.propose_hook(topic_names, earlier_names, items) if self.propose_hook else items}
+
+    def _EdgeVerdicts(self, user):
+        cands, verdicts = [], []
+        for block in re.split(r"\n\n(?=Candidate idx )", user.strip()):
+            m = re.match(r"Candidate idx (\d+):\nA: (.*?): (.*)\nB: (.*?): (.*)\nEvidence passages:\n(.*)\Z", block, re.S)
+            idx, a, b, ev = int(m.group(1)), m.group(2), m.group(4), [int(i) for i in re.findall(r"\[U(\d+)\]", m.group(6))]
+            cands.append({"idx": idx, "a": a, "b": b, "evidence": ev})
+            if (a, b) in self.prereq_truth:
+                rel, conf = "a_prereq_of_b", 0.9
+            elif (b, a) in self.prereq_truth:
+                rel, conf = "b_prereq_of_a", 0.9
+            else:
+                rel, conf = "none", 0.2
+            verdicts.append({"idx": idx, "relation": rel, "confidence": conf,
+                             "evidence_unit_ids": ev[:1] if rel != "none" else [], "reason": "fake"})
+        return {"verdicts": self.edge_hook(cands, verdicts) if self.edge_hook else verdicts}

@@ -40,3 +40,6 @@ blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--lin
 .pdf-wrap { width: 100%; } .pdf-page { position: relative; margin: 0 auto; }
 .bbox { position: absolute; background: rgba(250, 204, 21, .35); outline: 2px solid #eab308; pointer-events: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.map { height: 480px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); margin: 12px 0; }
+table { border-collapse: collapse; width: 100%; } th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+details { margin: 8px 0; }

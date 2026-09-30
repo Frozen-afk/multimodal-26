@@ -185,13 +185,18 @@ def test_chat_state_rules_and_validation(client, ingest, conn):
     chat = lambda **kw: client.post("/chat", json={"course_id": cid, "message": "What is entropy?", **kw})  # noqa: E731
     assert chat().status_code == 409                                     # created
     ingest(CORPUS, cid)
-    assert chat().status_code == 200                                     # ingesting with a ready source
+    assert chat().status_code == 200                                     # serving (ingested, taxonomy active)
     assert chat(student_id=4242).status_code == 404
     assert client.post("/chat", json={"course_id": cid, "message": ""}).status_code == 422
     assert client.post("/chat", json={"course_id": 9999, "message": "hi"}).status_code == 404
     assert chat(scope={"source_ids": [999]}).status_code == 422
     assert chat(scope={"nonsense": 1}).status_code == 422
-    assert client.post(f"/courses/{cid}/archive").status_code == 409     # ingesting cannot be archived
+    busy = client.post("/courses", json={"name": "b"}).json()["id"]
+    conn.execute("INSERT INTO course_events (course_id, from_state, to_state, reason) VALUES (%s, 'created', 'ingesting', 't')",
+                 (busy,))
+    conn.commit()
+    assert client.post(f"/courses/{busy}/archive").status_code == 409    # ingesting cannot be archived
+    assert client.post("/chat", json={"course_id": busy, "message": "hi"}).status_code == 409
     done = client.post("/courses", json={"name": "d"}).json()["id"]
     assert client.post(f"/courses/{done}/archive").json()["state"] == "archived"
     assert client.post("/chat", json={"course_id": done, "message": "hi"}).status_code == 409

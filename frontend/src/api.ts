@@ -26,6 +26,31 @@ export interface Answer {
   nearest: Citation[];
 }
 
+export interface TaxonomyStats {
+  units: number; tagged: number; needs_review: number; untagged: number; concepts: number; topics: number;
+  accepted_edges: number; rejected_edges: number; rejected_cycle_edges: number;
+}
+export interface Concept {
+  id: number; kind: "topic" | "concept"; name: string; definition: string; aliases: string[];
+  parent_id: number | null; syllabus_order: number; tagged_units: number; review_units: number;
+}
+export interface TagReview { unit_id: number; concept_id: number; concept: string; match_cosine: number; role: string; excerpt: string }
+export interface Migration {
+  id: number; from_concept_id: number | null; from_name: string | null; to_concept_id: number | null;
+  to_name: string | null; kind: "same" | "renamed" | "merged" | "split" | "dropped" | "new"; weight: number;
+}
+export interface Taxonomy {
+  version: number; status: "building" | "candidate" | "activated" | "rejected" | "failed"; active: boolean;
+  parent_version: number | null; warnings: string[]; stats: TaxonomyStats; concepts: Concept[];
+  review_tags: TagReview[]; migrations: Migration[];
+}
+export interface GraphNode {
+  id: number; kind: "topic" | "concept"; name: string; parent_id: number | null; mastery: number | null;
+  confidence: number | null; tagged_units: number; review_units: number;
+}
+export interface GraphEdge { src: number; dst: number; confidence: number; evidence_unit_ids: number[] }
+export interface Graph { version: number; warnings: string[]; nodes: GraphNode[]; edges: GraphEdge[] }
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
@@ -55,6 +80,11 @@ export const api = {
     form.append("file", file);
     return call<{ source: Source; job: Job | null; duplicate: boolean }>(`/courses/${courseId}/sources`, { method: "POST", body: form });
   },
+  taxonomy: (courseId: number, version?: number) =>
+    call<Taxonomy>(`/courses/${courseId}/taxonomy${version ? `?version=${version}` : ""}`),
+  graph: (courseId: number, studentId?: number) =>
+    call<Graph>(`/courses/${courseId}/graph${studentId ? `?student_id=${studentId}` : ""}`),
+  rebuildTaxonomy: (courseId: number) => call<Job>(`/courses/${courseId}/rebuild-taxonomy`, { method: "POST" }),
   retryJob: (id: number) => call<Job>(`/jobs/${id}/retry`, { method: "POST" }),
   chat: (courseId: number, message: string) => call<Answer>("/chat", json({ course_id: courseId, message })),
   fileUrl: (sourceId: number) => `/api/sources/${sourceId}/file`,

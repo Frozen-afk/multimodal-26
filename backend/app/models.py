@@ -91,6 +91,23 @@ class UnitConcepts(BaseModel):
     concepts: list[CandidateConcept] = Field(default=[], max_length=5)
 
 
+class CanonicalConcept(BaseModel):
+    """gen output for one synonym cluster: the name must be copied from the member list."""
+    name: str
+    definition: str
+
+
+class TopicGroup(BaseModel):
+    name: str
+    definition: str
+    concepts: list[str]              # canonical concept names
+
+
+class TopicGroups(BaseModel):
+    """gen output: every concept belongs to exactly one topic (code checks this)."""
+    topics: list[TopicGroup]
+
+
 class PrereqProposal(BaseModel):
     prerequisite: str                # must match a concept name or alias exactly
     dependent: str
@@ -122,6 +139,90 @@ class ConceptMigrationOut(BaseModel):
     kind: Literal["same", "renamed", "merged", "split", "dropped", "new"]
     weight: float
     evidence: dict
+
+
+# --- Taxonomy and graph API -------------------------------------------------
+
+class ConceptOut(BaseModel):
+    id: int
+    kind: Literal["topic", "concept"]
+    name: str
+    definition: str
+    aliases: list[str]
+    parent_id: int | None
+    syllabus_order: int
+    tagged_units: int = 0            # accepted tags
+    review_units: int = 0            # tags waiting for review
+
+
+class TagReviewOut(BaseModel):
+    unit_id: int
+    concept_id: int
+    concept: str
+    match_cosine: float
+    role: Role
+    excerpt: str
+
+
+class MigrationOut(BaseModel):
+    id: int
+    from_concept_id: int | None
+    from_name: str | None
+    to_concept_id: int | None
+    to_name: str | None
+    kind: Literal["same", "renamed", "merged", "split", "dropped", "new"]
+    weight: float
+    evidence: dict
+
+
+class TaxonomyStats(BaseModel):
+    units: int
+    tagged: int
+    needs_review: int
+    untagged: int
+    concepts: int
+    topics: int
+    accepted_edges: int
+    rejected_edges: int
+    rejected_cycle_edges: int
+
+
+class TaxonomyOut(BaseModel):
+    version: int
+    status: Literal["building", "candidate", "activated", "rejected", "failed"]
+    active: bool
+    parent_version: int | None
+    warnings: list[str]
+    config: dict
+    stats: TaxonomyStats
+    concepts: list[ConceptOut]
+    review_tags: list[TagReviewOut]
+    migrations: list[MigrationOut]
+
+
+class GraphNode(BaseModel):
+    id: int
+    kind: Literal["topic", "concept"]
+    name: str
+    parent_id: int | None
+    mastery: float | None = None     # only with student_id; sigma(theta_eff)
+    confidence: float | None = None
+    tagged_units: int = 0
+    review_units: int = 0
+
+
+class GraphEdge(BaseModel):
+    src: int                         # prerequisite
+    dst: int
+    confidence: float
+    evidence_unit_ids: list[int]
+
+
+class GraphOut(BaseModel):
+    version: int
+    warnings: list[str]
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
 
 
 # --- Retrieval ---------------------------------------------------------------

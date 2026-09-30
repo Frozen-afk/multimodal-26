@@ -66,7 +66,11 @@ def test_ingest_writes_located_embedded_units_with_provenance(client, conn):
     assert one(conn, "SELECT state FROM sources WHERE id = %s", sid)["state"] == "ready"
     j = jobs.get_job(conn, jid)
     assert j["status"] == "succeeded" and j["progress"] == 1
-    assert one(conn, "SELECT state FROM courses WHERE id = %s", client.cid)["state"] == "ingesting"  # slice 1: no later stage
+    # the last source being ready moves the course on and queues the taxonomy build, atomically with the ingest finish
+    assert one(conn, "SELECT state FROM courses WHERE id = %s", client.cid)["state"] == "building_taxonomy"
+    build = one(conn, "SELECT status, taxonomy_version_id FROM jobs WHERE kind = 'build_taxonomy' AND course_id = %s", client.cid)
+    assert build["status"] == "queued" and one(
+        conn, "SELECT status FROM taxonomy_versions WHERE id = %s", build["taxonomy_version_id"])["status"] == "building"
 
 
 def test_rerun_upserts_same_units_and_retires_stale_ones(client, conn):

@@ -23,4 +23,4 @@ python eval/gold/build.py verify   # sizes, strata, gold bbox contains text, man
 Limits, stated plainly: the questions are templated from the same fact table as the PDF (no human wording variety),
 the reference answers are the source sentences, and `diagram` questions can only be answered from caption/label text
 until figures are described in slice 4. `calibration/` and the `synonyms`, `prereqs`, `crosslinks`, `claims` files
-belong to later slices and do not exist yet. Tools that read `heldout/` must call `build.check_manifest()` first.
+belong to later slices and do not exist yet (`eval/calibrate.py` documents the slice 2 formats for `synonyms.jsonl` and `prereqs.jsonl`). Tools that read `heldout/` must call `build.check_manifest()` first.

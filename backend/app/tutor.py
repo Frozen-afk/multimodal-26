@@ -18,14 +18,8 @@ class ChatNotAllowed(Exception):
 
 
 def can_chat(conn: psycopg.Connection, course: dict) -> bool:
-    """SPEC §3.2 table. Slice 1 has no taxonomy stage, so a course whose first source is ready stays in
-    `ingesting`; it may chat once a source is ready. (Later slices move it on to building_taxonomy.)"""
-    if course["state"] in courses.CHAT_STATES:
-        return True
-    if course["state"] == "ingesting":
-        return conn.execute("SELECT EXISTS (SELECT 1 FROM sources WHERE course_id = %s AND state = 'ready') AS ok",
-                            (course["id"],)).fetchone()["ok"]
-    return False
+    """SPEC §3.2 table: chat needs a serving state (an active taxonomy version)."""
+    return course["state"] in courses.CHAT_STATES
 
 
 def default_student(conn: psycopg.Connection) -> int:
@@ -49,7 +43,7 @@ def chat_turn(conn: psycopg.Connection, models: Models, settings: Settings, cour
               scope: dict | None = None, student_id: int | None = None) -> Answer:
     course = courses.get_course(conn, course_id)
     if not can_chat(conn, course):
-        raise ChatNotAllowed(f"course is {course['state']}; chat needs a processed source")
+        raise ChatNotAllowed(f"course is {course['state']}; chat needs an active taxonomy")
     student_id = student_id or default_student(conn)
     hist = _history(conn, student_id, course_id)
     conn.execute("INSERT INTO chat_messages (student_id, course_id, role, text) VALUES (%s, %s, 'user', %s)",
