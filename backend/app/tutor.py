@@ -1,13 +1,23 @@
-"""Chat turn. SPEC §10.5, slice 1: retrieve -> grounded answer -> save the exchange.
-No micro-check, passive learner update or translation yet (slice 3). Follow-up history is
-limited to earlier shown *source* claims, so outside knowledge never feeds back into answers."""
+"""Chat turn. SPEC §10.5: retrieve -> grounded answer -> save the exchange -> passive exposure -> micro-check.
+
+Passive exposure (`learner_events.kind = 'passive'`) counts only units cited by shown *source* claims, so outside
+knowledge never reaches the learner model. The micro-check is a one-question `microcheck` assessment on the main
+answered concept; answering it (`POST /attempts/{id}`) is a normal observation. A refused answer has neither. No
+translation yet (Hindi is slice 6). Follow-up history is limited to earlier shown *source* claims, so outside
+knowledge never feeds back into answers."""
+
+import logging
+from datetime import UTC, datetime
 
 import psycopg
 
-from app import courses, grounding, retrieval
+from app import courses, grounding, learner, retrieval
+from app.assessment import bank, selection
 from app.config import Settings
-from app.llm import Models
+from app.llm import LLMError, Models
 from app.models import Answer
+
+log = logging.getLogger("tutor")
 
 HISTORY_MESSAGES = 4
 DEFAULT_STUDENT = "Demo student"
@@ -52,4 +62,37 @@ def chat_turn(conn: psycopg.Connection, models: Models, settings: Settings, cour
     ans = grounding.answer(conn, models, settings, message, found, hist)
     conn.execute("INSERT INTO chat_messages (student_id, course_id, role, answer_id) VALUES (%s, %s, 'assistant', %s)",
                  (student_id, course_id, ans.answer_id))
+    if not ans.refused:
+        _learn(conn, models, settings, course, student_id, ans)
     return ans
+
+
+def _learn(conn: psycopg.Connection, models: Models, settings: Settings, course: dict, student_id: int,
+           ans: Answer) -> None:
+    """Passive exposure on the concepts of the cited units, then one micro-check on the main one."""
+    mass: dict[int, float] = {}
+    order: dict[int, int] = {}
+    role: dict[int, int] = {}                        # best role of the concept's tags (definition first)
+    for r in conn.execute(
+            """SELECT uc.concept_id, uc.weight, uc.role, c.syllabus_order FROM unit_concepts uc
+               JOIN concepts c ON c.id = uc.concept_id
+               WHERE uc.unit_id = ANY(%s) AND uc.taxonomy_version_id = %s AND uc.status = 'accepted'""",
+            ([c.unit_id for c in ans.citations], course["active_taxonomy_version_id"])):
+        mass[r["concept_id"]] = mass.get(r["concept_id"], 0.0) + r["weight"]
+        order[r["concept_id"]] = r["syllabus_order"]
+        role[r["concept_id"]] = min(role.get(r["concept_id"], 9), bank.ROLE_ORDER[r["role"]])
+    if not mass:
+        return
+    now = datetime.now(UTC)
+    params = learner.load_params(conn, settings.learner_params_version)
+    learner.apply_passive(conn, student_id, ans.answer_id, sorted(mass), settings.learner_params_version, params, now)
+    if course["state"] not in courses.ASSESSMENT_STATES:
+        return
+    main = min(mass, key=lambda c: (-round(mass[c], 6), role[c], order[c], c))   # most tag weight, then a definition beats a mention
+    try:
+        with conn.transaction():                     # a micro-check that cannot be made must not lose the answer
+            _, attempts = selection.create_assessment(conn, models, settings, student_id, course["id"], "microcheck",
+                                                      {"concept_ids": [main]}, 1, now=now)
+            ans.micro_check = selection.question_out(conn, attempts[0])
+    except (selection.SelectionError, LLMError) as e:
+        log.info("no micro-check for concept %s: %s", main, e)

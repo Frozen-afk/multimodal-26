@@ -22,7 +22,7 @@ def mdir(tmp_path):
 
 
 def test_applies_in_order_and_records_checksums(empty_dsn):
-    assert db.migrate(empty_dsn) == [1, 2]
+    assert db.migrate(empty_dsn) == [1, 2, 3]
     with psycopg.connect(empty_dsn, row_factory=dict_row) as c:
         rows = c.execute("SELECT * FROM schema_migrations ORDER BY version").fetchall()
         assert [r["sha256"] for r in rows] == [m.sha256 for m in db.load_migrations()]
@@ -37,8 +37,8 @@ def test_rerun_is_noop(empty_dsn):
 def test_new_files_apply_in_numeric_order(empty_dsn, mdir):
     (mdir / "0103_c.sql").write_text("CREATE TABLE t3 (n int); INSERT INTO t3 VALUES (3);")
     (mdir / "0102_b.sql").write_text("CREATE TABLE t2 (n int);")
-    assert db.migrate(empty_dsn, mdir) == [1, 2, 102, 103]
-    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (102, "b"), (103, "c")]
+    assert db.migrate(empty_dsn, mdir) == [1, 2, 3, 102, 103]
+    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (3, "assessment_slice3"), (102, "b"), (103, "c")]
 
 
 def test_modified_applied_file_fails(empty_dsn, mdir):
@@ -79,7 +79,7 @@ def test_failed_migration_rolls_back_only_itself(empty_dsn, mdir):
     (mdir / "0103_bad.sql").write_text("CREATE TABLE half3 (n int); SELECT 1/0;")
     with pytest.raises(psycopg.errors.DivisionByZero):
         db.migrate(empty_dsn, mdir)
-    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (102, "ok")]
+    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (3, "assessment_slice3"), (102, "ok")]
     with psycopg.connect(empty_dsn) as c:
         assert c.execute("SELECT to_regclass('half3')").fetchone()[0] is None
         assert c.execute("SELECT to_regclass('ok2')").fetchone()[0] is not None
@@ -98,8 +98,8 @@ def test_concurrent_startups_apply_once(empty_dsn):
     [t.start() for t in threads]
     [t.join(30) for t in threads]
     assert not errs
-    assert sorted(map(tuple, results)) == [(), (), (), (), (), (1, 2)]  # exactly one runner did the work
-    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2")]
+    assert sorted(map(tuple, results)) == [(), (), (), (), (), (1, 2, 3)]  # exactly one runner did the work
+    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (3, "assessment_slice3")]
 
 
 def test_advisory_lock_blocks_runner(empty_dsn):
@@ -115,7 +115,7 @@ def test_advisory_lock_blocks_runner(empty_dsn):
     finally:
         holder.close()
         t.join(15)
-    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2")]
+    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (3, "assessment_slice3")]
 
 
 def test_lock_released_after_failure(empty_dsn, mdir):

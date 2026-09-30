@@ -171,6 +171,7 @@ def main() -> None:
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
+    from app.assessment.bank import make_fill_bank
     from app.ingest.jobs import make_ingest_source
     from app.llm import Models
     from app.taxonomy import make_build_taxonomy
@@ -179,7 +180,8 @@ def main() -> None:
     models = Models(settings, pool)  # registry sync: fails startup on a model/prompt mismatch
     handlers = {**HANDLERS, "ingest_source": make_ingest_source(settings, models),
                 "build_taxonomy": make_build_taxonomy(settings, models),
-                "activate_taxonomy": make_activate_taxonomy(settings, models)}
+                "activate_taxonomy": make_activate_taxonomy(settings, models),
+                "fill_bank": make_fill_bank(settings, models)}
     try:
         Worker(pool, settings, handlers=handlers).run(stop)
     finally:

@@ -23,7 +23,33 @@ export interface Claim { text: string; kind: "source" | "outside"; citation_ids:
 export interface Answer {
   answer_id: number | null; refused: boolean; refusal_reason: "insufficient_evidence" | "no_supported_claims" | null;
   outside_knowledge_enabled: boolean; verification_level: number; claims: Claim[]; citations: Citation[];
-  nearest: Citation[];
+  nearest: Citation[]; micro_check: Question | null;
+}
+
+// Assessment (mirrors models.py: QuestionOut, Graded, Report, AssessmentOut, StudentOut)
+export type QType = "mcq" | "short" | "numeric";
+export interface Question {
+  attempt_id: number; question_id: number; type: QType; stem: string; options: string[] | null;
+  concept_names: string[]; difficulty: "easy" | "medium" | "hard"; verification_level: number;
+  prerequisite_check: boolean; for_concept: string | null;
+}
+export interface ConceptState { concept_id: number; mastery: number; confidence: number }
+export interface Graded {
+  attempt_id: number; score: number; correct_answer: string; feedback: string; citations: Citation[];
+  misconception: string | null; mastery_after: ConceptState[]; assessment_done: boolean; next_question: Question | null;
+}
+export interface AssessmentOut {
+  id: number; kind: "quiz" | "exam" | "diagnostic" | "microcheck"; taxonomy_version: number; questions: Question[];
+}
+export interface AttemptBody { choice?: number; value?: number; text?: string }
+export interface Scope { concept_ids?: number[]; topic_ids?: number[]; source_ids?: number[] }
+export interface Student { id: number; name: string; goals: string; exam_date: string | null; language: "en" | "hi" }
+export interface Report {
+  assessment_id: number; kind: string; taxonomy_version: number; score: number; answered: number; total: number;
+  weak_topics: { concept_id: number; name: string; mastery: number; confidence: number }[];
+  misconceptions: { misconception_id: number; concept: string; description: string; evidence_attempt_ids: number[]; repeated: boolean }[];
+  next_concepts: { concept_id: number; name: string; reason: string }[];
+  items: { attempt_id: number; concepts: string[]; score: number | null; verification_level: number; prerequisite_check: boolean }[];
 }
 
 export interface TaxonomyStats {
@@ -86,6 +112,16 @@ export const api = {
     call<Graph>(`/courses/${courseId}/graph${studentId ? `?student_id=${studentId}` : ""}`),
   rebuildTaxonomy: (courseId: number) => call<Job>(`/courses/${courseId}/rebuild-taxonomy`, { method: "POST" }),
   retryJob: (id: number) => call<Job>(`/jobs/${id}/retry`, { method: "POST" }),
-  chat: (courseId: number, message: string) => call<Answer>("/chat", json({ course_id: courseId, message })),
+  chat: (courseId: number, message: string, studentId?: number) =>
+    call<Answer>("/chat", json({ course_id: courseId, message, student_id: studentId })),
+  students: () => call<Student[]>("/students"),
+  createStudent: (body: { name: string; goals: string; exam_date?: string; language: "en" | "hi" }) =>
+    call<Student>("/students", json(body)),
+  intake: (studentId: number, courseId: number, selfRatings: Record<number, number>) =>
+    call<{ ok: boolean; concepts_rated: number }>(`/students/${studentId}/intake`, json({ course_id: courseId, self_ratings: selfRatings })),
+  createAssessment: (body: { student_id: number; course_id: number; kind: "quiz" | "exam" | "diagnostic"; scope: Scope; n: number; types?: QType[] }) =>
+    call<AssessmentOut>("/assessments", json(body)),
+  answer: (attemptId: number, body: AttemptBody) => call<Graded>(`/attempts/${attemptId}`, json(body)),
+  report: (assessmentId: number) => call<Report>(`/assessments/${assessmentId}/report`),
   fileUrl: (sourceId: number) => `/api/sources/${sourceId}/file`,
 };

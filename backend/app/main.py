@@ -1,7 +1,7 @@
 """FastAPI app. Routes listed in SPEC.md §11. Thin: validate, call module, return.
 
-Routes: courses, sources (upload + file), taxonomy (rebuild, read), graph, jobs retry, chat, units,
-plus /health and /ready. (Students, assessments and the dashboard are slice 3+.)
+Routes: courses, sources (upload + file), taxonomy (rebuild, read), graph, jobs retry, chat, units, students
+(+ intake), assessments, attempts, reports, plus /health and /ready. (The dashboard is slice 6.)
 `/health` says the process is up; `/ready` says the database answers and every migration is applied
 with intact checksums. Routes are sync functions, so FastAPI runs them in a threadpool.
 """
@@ -11,13 +11,31 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from app import courses, db, grounding, jobs, retrieval, sources, taxonomy, taxonomy_api, tutor
+from app import courses, db, grounding, jobs, retrieval, sources, students, taxonomy, taxonomy_api, tutor
+from app.assessment import bank, grading, report, selection
 from app.config import Settings
 from app.llm import LLMError, Models
-from app.models import Answer, Citation, CourseOut, GraphOut, JobOut, SourceOut, TaxonomyOut
+from app.models import (
+    Answer,
+    AssessmentIn,
+    AssessmentOut,
+    AttemptIn,
+    Citation,
+    CourseOut,
+    Graded,
+    GraphOut,
+    IntakeIn,
+    JobOut,
+    Report,
+    SourceOut,
+    StudentIn,
+    StudentOut,
+    TaxonomyOut,
+)
 
 
 class CreateCourse(BaseModel):
@@ -57,6 +75,12 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
 
     app = FastAPI(title="Track D Study Companion", lifespan=lifespan)
 
+    @app.exception_handler(RequestValidationError)
+    def _validation(_r, e: RequestValidationError):
+        # Without the echoed `input`: a NaN or Infinity in the body cannot be serialised back (that was a 500).
+        return JSONResponse({"detail": [{"loc": list(x["loc"]), "msg": x["msg"], "type": x["type"]} for x in e.errors()]},
+                            status_code=422)
+
     @app.exception_handler(courses.CourseNotFound)
     def _course_404(_r, _e):
         return JSONResponse({"detail": "course not found"}, status_code=404)
@@ -87,6 +111,46 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
 
     @app.exception_handler(tutor.ChatNotAllowed)
     def _chat_state(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=409)
+
+    @app.exception_handler(students.StudentNotFound)
+    def _student_404(_r, _e):
+        return JSONResponse({"detail": "student not found"}, status_code=404)
+
+    @app.exception_handler(students.IntakeError)
+    def _intake(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=422)
+
+    @app.exception_handler(selection.SelectionError)
+    def _selection(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=422)
+
+    @app.exception_handler(selection.AssessmentNotAllowed)
+    def _assessment_state(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=409)
+
+    @app.exception_handler(grading.AttemptNotFound)
+    def _attempt_404(_r, _e):
+        return JSONResponse({"detail": "attempt not found"}, status_code=404)
+
+    @app.exception_handler(report.AssessmentNotFound)
+    def _assessment_404(_r, _e):
+        return JSONResponse({"detail": "assessment not found"}, status_code=404)
+
+    @app.exception_handler(grading.AlreadyAnswered)
+    def _answered(_r, _e):
+        return JSONResponse({"detail": "this attempt was already answered"}, status_code=409)
+
+    @app.exception_handler(grading.BadResponse)
+    def _bad_response(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=422)
+
+    @app.exception_handler(grading.GradingError)
+    def _grading(_r, e):
+        return JSONResponse({"detail": f"grading failed, nothing was recorded: {e}"}, status_code=503)
+
+    @app.exception_handler(bank.BankError)
+    def _bank(_r, e):
         return JSONResponse({"detail": str(e)}, status_code=409)
 
     @app.get("/health")
@@ -207,6 +271,50 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                 raise HTTPException(404, "student not found")
             return tutor.chat_turn(conn, request.app.state.models, request.app.state.settings, body.course_id,
                                    body.message, body.scope, body.student_id)
+
+    # --- students, assessments, reports ---------------------------------------------------
+    @app.post("/students", status_code=201)
+    def create_student(body: StudentIn, request: Request) -> StudentOut:
+        with request.app.state.pool.connection() as conn:
+            return students.create_student(conn, body)
+
+    @app.get("/students")
+    def list_students(request: Request) -> list[StudentOut]:
+        with request.app.state.pool.connection() as conn:
+            return students.list_students(conn)
+
+    @app.post("/students/{student_id}/intake")
+    def student_intake(student_id: int, body: IntakeIn, request: Request) -> dict:
+        st = request.app.state
+        with st.pool.connection() as conn:
+            n = students.intake(conn, st.settings, student_id, body.course_id, body.self_ratings)
+        return {"ok": True, "concepts_rated": n}
+
+    @app.post("/assessments", status_code=201)
+    def create_assessment(body: AssessmentIn, request: Request) -> AssessmentOut:
+        st = request.app.state
+        with st.pool.connection() as conn:
+            students.get_student(conn, body.student_id)
+            courses.get_course(conn, body.course_id)
+            aid, attempts = selection.create_assessment(conn, st.models, st.settings, body.student_id, body.course_id,
+                                                        body.kind, body.scope, body.n, body.types)
+            version = conn.execute(
+                "SELECT v.version FROM assessments a JOIN taxonomy_versions v ON v.id = a.taxonomy_version_id"
+                " WHERE a.id = %s", (aid,)).fetchone()["version"]
+            return AssessmentOut(id=aid, kind=body.kind, taxonomy_version=version,
+                                 questions=[selection.question_out(conn, a) for a in attempts])
+
+    @app.post("/attempts/{attempt_id}")
+    def answer_attempt(attempt_id: int, body: AttemptIn, request: Request) -> Graded:
+        st = request.app.state
+        with st.pool.connection() as conn:
+            return grading.grade_attempt(conn, st.models, st.settings, attempt_id, body)
+
+    @app.get("/assessments/{assessment_id}/report")
+    def assessment_report(assessment_id: int, request: Request) -> Report:
+        st = request.app.state
+        with st.pool.connection() as conn:
+            return report.build_report(conn, st.settings, assessment_id)
 
     @app.get("/units/{unit_id}")
     def get_unit(unit_id: int, request: Request, course_id: int | None = None) -> Citation:

@@ -526,7 +526,8 @@ def test_rebuild_after_a_new_source_creates_version_2_and_carries_the_student(tx
     assert (st["theta"], st["theta_var"], st["n_obs"], st["half_life_days"]) == (pytest.approx(0.8), pytest.approx(0.3), 5, 6)
     ev = conn.execute("SELECT * FROM learner_events WHERE student_id = %s", (student,)).fetchall()
     assert len(ev) == 1 and ev[0]["kind"] == "migration" and ev[0]["concept_id"] == gd2 and st["last_event_id"] == ev[0]["id"]
-    assert conn.execute("SELECT count(*) AS n FROM student_concepts WHERE concept_id = %s", (gd,)).fetchone()["n"] == 1
+    assert conn.execute("SELECT count(*) AS n FROM student_concepts WHERE student_id = %s AND concept_id = %s",
+                        (student, gd)).fetchone()["n"] == 1
     # the API shows version 2 with its migration table, and version 1 by number
     out = client.get(f"/courses/{cid}/taxonomy").json()
     assert out["version"] == 2 and out["parent_version"] == 1 and out["active"] and out["status"] == "activated"

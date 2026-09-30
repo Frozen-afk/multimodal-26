@@ -43,3 +43,18 @@ blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--lin
 .map { height: 480px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); margin: 12px 0; }
 table { border-collapse: collapse; width: 100%; } th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); }
 details { margin: 8px 0; }
+.studentbar { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 16px; background: var(--card); }
+.studentbar summary { cursor: pointer; font-weight: 600; }
+.stack { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+select, textarea { font: inherit; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); }
+textarea { width: 100%; } label.block { display: block; width: 100%; }
+fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 8px 0; } legend { padding: 0 6px; font-weight: 600; }
+.option { display: block; padding: 4px 0; } .rating { display: flex; justify-content: space-between; gap: 8px; max-width: 420px; padding: 2px 0; }
+.pick { list-style: none; padding: 0; margin: 6px 0; max-height: 220px; overflow: auto; }
+.qcard { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--card); margin: 12px 0; }
+.qhead { display: flex; flex-wrap: wrap; gap: 4px; } .qhead .badge { margin-left: 0; } .stem { font-weight: 600; }
+.answer { flex-direction: column; align-items: flex-start; }
+.feedback { border-left: 4px solid var(--accent); padding: 4px 12px; margin-top: 8px; }
+.misconception { color: var(--warn); } .ok { color: var(--ok); } .badge.warn { color: var(--warn); }
+.microcheck { margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 8px; }
+meter { width: 120px; vertical-align: middle; }

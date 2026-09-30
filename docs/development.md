@@ -3,8 +3,9 @@
 Slice 1: foundation (database, migrations, lifecycle, durable jobs, worker), model/prompt registry, PDF ingestion, hybrid
 retrieval, grounded chat with claim verification, the Slice 1 API and the React frontend. Slice 2 adds the versioned concept taxonomy,
 prerequisite graph, tagging, migration/activation, graph expansion in retrieval, the taxonomy/graph API and the course map.
-No quizzes, learner updates, figures, video or evaluation yet.
-Design source: `SPEC.md` §2, §3, §5, §6, §7, §8, §11.
+Slice 3 adds the learner model, the verified question bank, the numeric sandbox, grading, selection, reports, students/intake,
+tutor micro-checks and the Quiz/Report screens. No figures, video, final evaluation, dashboard or Hindi yet.
+Design source: `SPEC.md` §2, §3, §5, §6, §7, §8, §9, §10, §11.
 
 ## Setup
 
@@ -123,8 +124,9 @@ POST /courses/{id}/rebuild-taxonomy : ready -> updating, next version building, 
   same / renamed / merged / split with weights / dropped / new), then one transaction: `concept_migrations` (a deferred DB trigger checks
   weights sum to 1), student state carry-over (`learner_events(kind='migration')`, math in `app/learner.py`), questions and misconceptions
   carry-over (same/renamed/merged only), pointer switch, course `ready`. Any error rolls everything back; the old version keeps serving.
-  Until slice 3 adds the bank stage, activation moves the first version through `filling_bank` straight to `ready` (`BANK_STAGE`).
-  A source that became ready during a build is covered by the next version, started right after activation.
+  Activation queues `fill_bank` (slice 3): the first version goes `building_taxonomy -> filling_bank`, the fill job moves it to `ready`;
+  after an update the course is `ready` at once and the fill tops up. A source that became ready during a build is covered by the next
+  version, started once the course is `ready` (`taxonomy_migration.catch_up`).
 - **Failure**: a dead build/activation during `updating` marks the version `failed` and returns the course to `ready` on the old version.
   A dead first-build job fails the course; `POST /jobs/{id}/retry` resumes the same version. A failed version is not retried: rebuild.
 - **Retrieval**: mode `full` (default) adds graph units before reranking; scope accepts `source_ids`, `concept_ids`, `topic_ids`.
@@ -132,6 +134,47 @@ POST /courses/{id}/rebuild-taxonomy : ready -> updating, next version building, 
 - **Thresholds**: `cluster_distance`, `tag_min_cosine` (embedder), `edge_confidence` (verifier) come from `thresholds`; without a
   calibrated row `ALLOW_PROVISIONAL_THRESHOLDS=true` seeds a provisional one, and the ids used are stored in the version `config` and on
   every accepted edge. Calibrate with `python eval/calibrate.py <name> <file>` (formats in its docstring; calibration data files do not exist yet).
+
+## Slice 3: learner model, question bank, assessment
+
+```
+activate_taxonomy -> fill_bank (job) -> course ready           # bank.py, per concept x type x difficulty, target 2 servable each
+POST /students, POST /students/{id}/intake                       # students.py; topic self-ratings -> concept priors
+POST /assessments {kind: diagnostic|quiz|exam}                   # selection.py: assessment row + attempts (predicted p, selection record)
+POST /attempts/{id} {choice | value | text}                      # grading.py: grade -> learner.apply_observation, ONE savepoint
+GET  /assessments/{id}/report                                    # report.py
+POST /chat -> passive exposure + micro-check (assessments.kind = 'microcheck')   # tutor.py
+```
+
+- **Learner model** (`app/learner.py`): pure rules (`update`, `prior`, `retention`, `schedule`, ...) plus the only writer of
+  `student_concepts` (`_commit`: one `learner_events` row and the projection together). Constants are `learner_params` v1 (migration 0002).
+  Self-check: `python -m app.learner`. Replay: `learner.replay_mismatches(conn, student_id)` rebuilds the projection from the events in id order,
+  checks every event's `before` against the state the previous event left, and compares with `student_concepts` bit for bit
+  (migration 0003 makes the state columns `double precision` for this). Mastery/confidence for display and selection use the stored row, or
+  the cold-start prior a missing row would get, without writing it; the first graded answer writes the `prior` event and the row.
+- **Question bank** (`app/assessment/bank.py`): gen -> structural checks -> blind verification by `verify` (fresh run, key never shown; short
+  answers are marked by `verify` against the rubric, pass >= 0.75; numeric answers are compared with the solver) -> dedup (signature,
+  stem cosine vs `dedup_stem_cosine`) -> `verified` only at level >= `VERIFY_MIN_LEVEL` (level is DB-computed in `verifications`), else
+  `rejected` with `questions.reason`. Nothing is written in a transaction across a model call (`build_candidate` has no DB connection).
+  A cell that fails `BANK_MAX_TRIES` times is skipped and listed in the job's checkpoint; a model outage raises and the job retries.
+  Only `bank.servable_sql` admits a question to selection.
+- **Numeric sandbox** (`assessment/numeric.py`, `numeric_runner.py`): AST allowlist (one `def solve(**p)`, `import math` only, attribute
+  allowlist, no `while`, no dunder, no format strings), then `python -I -S` with an empty environment, CPU 2 s, 256 MB, no files or
+  processes, 3 s wall clock. Stems are rendered by a plain `{name}` substituter, not `str.format`.
+- **Selection** (`assessment/selection.py`): `priority = 0.6(1-m) + 0.4(1-R)`; one-level prerequisite-first substitution (weak concept with a
+  weak direct prerequisite, mastery < 0.5, also outside the scope; `microcheck` and `exam` never substitute); at most `ceil(n/3)` per concept;
+  unseen question closest to p = 0.675 (prefer 0.6-0.75). Unseen = no attempt by the student with the same signature or a stem at cosine >=
+  `dedup_stem_cosine`; a numeric question is re-asked with new parameters until its grid is used up. No candidate = `bank.generate_one`.
+  The diagnostic is stateless: each call derives the frontier from the assessment's attempts (`diagnostic_frontier`); `POST /attempts/{id}`
+  returns `next_question` and `assessment_done`. Budget: `min(n, DIAGNOSTIC_MAX_QUESTIONS)`.
+- **Taxonomy versions**: an assessment stores its version; selection, grading, reports and learner updates only use concepts of that version.
+  A carried question keeps its v1 misconception ids in `options`; grading resolves them to the new version's copy (`migrated_from_id`).
+- **Errors**: 404 unknown student/course/attempt/assessment, 409 course state or already answered, 422 bad scope/response/intake, 503 model
+  or solver failure while grading (nothing is recorded; the attempt can be answered again).
+- New settings: `BANK_QUESTIONS_PER_CELL` (2), `BANK_MAX_TRIES` (3), `DIAGNOSTIC_MAX_QUESTIONS` (10). New prompts (v1): `gen_question`,
+  `blind_answer`, `mark_keypoints`, `pick_misconception`.
+- Tests use the lexical fakes in `tests/fakes.py`; hooks on `FakeChat` (`question_hook`, `blind_hook`, `marks_hook`, `pick_hook`) let a
+  test make the generator or verifier misbehave.
 
 ## Frontend (`frontend/`)
 
@@ -147,7 +190,10 @@ Screens: **Upload** (create course, drop a PDF, per-source progress polled every
 (claims with citation chips; click a chip to open the PDF page with the cited region highlighted; refusal state with nearest material;
 "Outside your course material" box when enabled; derived units labelled "AI description") and **Course map** (cytoscape: topics as
 groups, concepts coloured by mastery when a student is given, orange/dashed outlines for review and untagged status, taxonomy warnings,
-counts, migration table, tags needing review, rebuild button).
+counts, migration table, tags needing review, rebuild button). Slice 3 adds a **student bar** (pick or create a student, topic
+self-ratings), **Quiz** (diagnostic / quiz / exam, scope and type pickers, question runner with per-answer feedback, citation chips,
+misconception note and the verification level per question) and **Report** (score, weak concepts, misconceptions, next concepts,
+"Practice these"); a chat answer carries an inline micro-check.
 
 ## Running with real models
 

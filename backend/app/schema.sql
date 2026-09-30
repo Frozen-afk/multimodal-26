@@ -177,14 +177,15 @@ CREATE TABLE public.attempts (
     question_id integer NOT NULL,
     params jsonb,
     rendered_stem text NOT NULL,
-    predicted_p real,
+    predicted_p double precision,
     response jsonb,
-    score real,
+    score double precision,
     misconception_id integer,
     grading_run_id bigint,
     feedback jsonb,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     answered_at timestamp with time zone,
+    selection jsonb DEFAULT '{}'::jsonb NOT NULL,
     CONSTRAINT attempts_check CHECK (((score IS NULL) = (answered_at IS NULL))),
     CONSTRAINT attempts_score_check CHECK (((score >= (0)::double precision) AND (score <= (1)::double precision)))
 );
@@ -463,7 +464,7 @@ CREATE TABLE public.learner_events (
     attempt_id integer,
     answer_id integer,
     concept_migration_id integer,
-    evidence_weight real,
+    evidence_weight double precision,
     before jsonb,
     after jsonb NOT NULL,
     params_version integer NOT NULL,
@@ -614,8 +615,8 @@ CREATE TABLE public.questions (
     numeric_spec jsonb,
     explanation text NOT NULL,
     difficulty_label text NOT NULL,
-    b real NOT NULL,
-    b_var real NOT NULL,
+    b double precision NOT NULL,
+    b_var double precision NOT NULL,
     b_n integer DEFAULT 0 NOT NULL,
     signature text NOT NULL,
     stem_embedding public.vector(1024),
@@ -625,10 +626,13 @@ CREATE TABLE public.questions (
     status text DEFAULT 'pending'::text NOT NULL,
     supersedes_id integer,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    reason text,
+    dedup_threshold_id integer,
     CONSTRAINT questions_b_var_check CHECK ((b_var > (0)::double precision)),
     CONSTRAINT questions_check CHECK (((status <> ALL (ARRAY['verified'::text, 'rejected'::text])) OR (verification_id IS NOT NULL))),
     CONSTRAINT questions_check1 CHECK (((stem_embedding IS NULL) = (embedding_model_id IS NULL))),
     CONSTRAINT questions_difficulty_label_check CHECK ((difficulty_label = ANY (ARRAY['easy'::text, 'medium'::text, 'hard'::text]))),
+    CONSTRAINT questions_rejected_reason CHECK (((status <> 'rejected'::text) OR (reason IS NOT NULL))),
     CONSTRAINT questions_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'verified'::text, 'rejected'::text, 'retired'::text]))),
     CONSTRAINT questions_type_check CHECK ((type = ANY (ARRAY['mcq'::text, 'short'::text, 'numeric'::text])))
 );
@@ -723,11 +727,11 @@ ALTER SEQUENCE public.sources_id_seq OWNED BY public.sources.id;
 CREATE TABLE public.student_concepts (
     student_id integer NOT NULL,
     concept_id integer NOT NULL,
-    theta real NOT NULL,
-    theta_var real NOT NULL,
+    theta double precision NOT NULL,
+    theta_var double precision NOT NULL,
     n_obs integer DEFAULT 0 NOT NULL,
     exposure integer DEFAULT 0 NOT NULL,
-    half_life_days real NOT NULL,
+    half_life_days double precision NOT NULL,
     last_practiced timestamp with time zone,
     self_rating integer,
     last_event_id bigint,
@@ -1068,6 +1072,10 @@ ALTER TABLE ONLY public.unit_tagging
 ALTER TABLE ONLY public.verifications
     ADD CONSTRAINT verifications_pkey PRIMARY KEY (id);
 
+CREATE INDEX attempts_assessment ON public.attempts USING btree (assessment_id, id);
+
+CREATE INDEX attempts_student ON public.attempts USING btree (student_id, question_id);
+
 CREATE INDEX concept_edges_dst ON public.concept_edges USING btree (dst) WHERE (status = 'accepted'::text);
 
 CREATE INDEX concept_edges_src ON public.concept_edges USING btree (src) WHERE (status = 'accepted'::text);
@@ -1087,6 +1095,10 @@ CREATE INDEX jobs_leases ON public.jobs USING btree (lease_expires_at) WHERE (st
 CREATE INDEX learner_events_student ON public.learner_events USING btree (student_id, concept_id, id);
 
 CREATE INDEX model_runs_reuse ON public.model_runs USING btree (model_id, prompt_id, input_sha256) WHERE (status = 'ok'::text);
+
+CREATE INDEX question_concepts_concept ON public.question_concepts USING btree (concept_id);
+
+CREATE INDEX questions_course_status ON public.questions USING btree (course_id, status);
 
 CREATE UNIQUE INDEX questions_signature ON public.questions USING btree (course_id, signature) WHERE (status = ANY (ARRAY['pending'::text, 'verified'::text]));
 
@@ -1309,6 +1321,9 @@ ALTER TABLE ONLY public.question_sources
 
 ALTER TABLE ONLY public.questions
     ADD CONSTRAINT questions_course_id_fkey FOREIGN KEY (course_id) REFERENCES public.courses(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.questions
+    ADD CONSTRAINT questions_dedup_threshold_id_fkey FOREIGN KEY (dedup_threshold_id) REFERENCES public.thresholds(id);
 
 ALTER TABLE ONLY public.questions
     ADD CONSTRAINT questions_embedding_model_id_fkey FOREIGN KEY (embedding_model_id) REFERENCES public.model_configs(id);

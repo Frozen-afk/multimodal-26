@@ -4,9 +4,9 @@ compute_mappings() is pure: old concepts -> new concepts from accepted-tag overl
 falling back to embedding cosine, classified as same / renamed / merged / split / dropped / new.
 The `activate_taxonomy` job then runs ONE fenced transaction that: writes `concept_migrations`,
 carries student state (one `learner_events` row per new row), carries questions and misconceptions,
-switches `courses.active_taxonomy_version_id`, marks the version `activated` and moves the course on.
+switches `courses.active_taxonomy_version_id`, marks the version `activated`, moves the course on and queues `fill_bank`.
 Any failure rolls all of it back, so the old version keeps serving. Only `same`/`renamed`/`merged`
-carry questions; a question that touches a `split` or `dropped` concept is left for the bank fill.
+carry questions; a question that touches a `split` or `dropped` concept is left for the bank fill (`fill_bank`).
 """
 
 import logging
@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import psycopg
 from psycopg.types.json import Jsonb
 
-from app import courses, learner
+from app import courses, jobs, learner
 from app.config import Settings
 from app.llm import Models
 from app.models import MigrationOut
@@ -25,8 +25,6 @@ from app.worker import Handler, JobContext
 log = logging.getLogger("taxonomy")
 
 JACCARD_MIN = 0.3
-# Slice 3 fills the question bank between activation and `ready`. Until then activation goes straight on.
-BANK_STAGE = False
 CARRIED = ("same", "renamed", "merged")
 
 
@@ -174,17 +172,19 @@ def _activate(conn: psycopg.Connection, ctx: JobContext, settings: Settings, mod
         courses.transition(conn, course["id"], "ready", reason, from_state="updating", job_id=ctx.id)
     else:
         courses.transition(conn, course["id"], "filling_bank", reason, from_state="building_taxonomy", job_id=ctx.id)
-        if not BANK_STAGE:
-            courses.transition(conn, course["id"], "ready", "bank_fill_deferred_to_slice_3", from_state="filling_bank",
-                               job_id=ctx.id)
-    _catch_up(conn, settings, models, course["id"], version)
+    # The bank fill is the next pipeline step (SPEC §5.0). After the first build it moves filling_bank -> ready; after an
+    # update the course already serves, and the fill tops up the cells that carried questions did not cover.
+    jobs.enqueue(conn, "fill_bank", course["id"], f"fill_bank:version:{version['id']}", taxonomy_version_id=version["id"],
+                 max_attempts=settings.job_max_attempts)
+    catch_up(conn, settings, models, course["id"], version)
     ctx.finish(conn)
     log.info("taxonomy version %s activated for course %s (%d migration rows)", version["version"], course["id"],
              len(mappings))
 
 
-def _catch_up(conn: psycopg.Connection, settings: Settings, models: Models, course_id: int, version: dict) -> None:
-    """Sources that became ready while this version was being built are tagged by the next version (SPEC §3.2)."""
+def catch_up(conn: psycopg.Connection, settings: Settings, models: Models, course_id: int, version: dict) -> None:
+    """Sources that became ready while this version was being built are tagged by the next version (SPEC §3.2).
+    Runs once the course is `ready`: at activation after an update, and after the bank fill of a first build."""
     if courses.get_course(conn, course_id)["state"] != "ready":
         return
     covered = set((version["config"] or {}).get("source_ids", []))

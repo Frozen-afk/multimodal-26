@@ -5,6 +5,7 @@ Pydantic validates shape only; it is never treated as verification.
 Enum values mirror the CHECK constraints in migrations/0001_initial.sql.
 """
 
+from datetime import date
 from enum import IntEnum
 from typing import Literal
 
@@ -341,6 +342,8 @@ class QuestionOut(BaseModel):
     concept_names: list[str]
     difficulty: Difficulty
     verification_level: VerificationLevel
+    prerequisite_check: bool = False     # asked about a prerequisite of the concept that was due (SPEC §10.4)
+    for_concept: str | None = None       # the weak concept the prerequisite check stands in for
 
 
 class ConceptState(BaseModel):
@@ -357,14 +360,64 @@ class Graded(BaseModel):
     citations: list[Citation]
     misconception: str | None = None
     mastery_after: list[ConceptState]
+    assessment_done: bool = False
+    next_question: QuestionOut | None = None   # diagnostic only: the adaptive diagnostic picks the next one here
+
+
+class StudentIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    goals: str = Field(default="", max_length=2000)
+    exam_date: date | None = None
+    language: Literal["en", "hi"] = "en"
+
+
+class StudentOut(BaseModel):
+    id: int
+    name: str
+    goals: str
+    exam_date: date | None
+    language: Literal["en", "hi"]
+
+
+class IntakeIn(BaseModel):
+    course_id: int
+    self_ratings: dict[int, int]     # topic concept id -> 1..5
+
+
+class AssessmentIn(BaseModel):
+    student_id: int
+    course_id: int
+    kind: Literal["quiz", "exam", "diagnostic"]
+    scope: dict = {}                 # {concept_ids?, topic_ids?, source_ids?}
+    n: int = Field(default=5, ge=1, le=30)
+    types: list[QType] | None = None  # type mix; default all types the bank has
+
+
+class AssessmentOut(BaseModel):
+    id: int
+    kind: Literal["quiz", "exam", "diagnostic", "microcheck"]
+    taxonomy_version: int
+    questions: list[QuestionOut]
+
+
+class AttemptIn(BaseModel):
+    """The student's response. Exactly the field for the question type: mcq `choice`, numeric `value`, short `text`."""
+    choice: int | None = Field(default=None, ge=0, le=9)
+    value: float | None = Field(default=None, allow_inf_nan=False)
+    text: str | None = Field(default=None, max_length=4000)
 
 
 class Report(BaseModel):
     assessment_id: int
+    kind: str = "quiz"
+    taxonomy_version: int = 0
     score: float
+    answered: int = 0
+    total: int = 0
     weak_topics: list[dict]          # {concept_id, name, mastery, confidence}
-    misconceptions: list[dict]       # {concept, description, evidence_attempt_ids}
+    misconceptions: list[dict]       # {misconception_id, concept, description, evidence_attempt_ids, repeated}
     next_concepts: list[dict]        # {concept_id, name, reason}
+    items: list[dict] = []           # {attempt_id, concepts, score, verification_level, prerequisite_check}
 
 
 Answer.model_rebuild()

@@ -1,2 +1,476 @@
-"""Question bank: generate per concept x type x difficulty, cross-model blind
-verification, dedup signature + stem embedding. SPEC §10.1."""
+"""Question bank: generate per concept x type x difficulty, cross-model blind verification, dedup signature + stem
+embedding. SPEC §10.1.
+
+One question = gen (`gen_question`) -> structural checks by code -> blind verification by `verify` (fresh run, never sees
+the key) -> dedup (signature, stem cosine) -> stored as `verified` only if it passed and the DB-computed level reaches
+VERIFY_MIN_LEVEL, else `rejected` with a reason. Only `verified` questions at that level are served (`servable_sql`).
+
+The work is split so no database transaction is held open across a model call:
+  load_context()    read what the prompt needs (concept, evidence units, earlier stems)
+  build_candidate() all model calls and checks, no database connection
+  store_candidate() writes the verification row, the question and its links in the caller's transaction
+`generate_one` (synchronous, for a quiz that finds nothing) and the `fill_bank` job both use these.
+"""
+
+import hashlib
+import json
+import logging
+import random
+import re
+from dataclasses import dataclass, field
+
+import psycopg
+from psycopg import errors
+from psycopg.types.json import Jsonb
+
+from app import courses, learner, taxonomy_migration
+from app.assessment import numeric
+from app.config import Settings
+from app.llm import InvalidOutput, Models, vec_literal
+from app.models import BlindAnswer, GeneratedQuestion, KeyPointMarks
+from app.retrieval import get_threshold
+from app.worker import Handler, JobContext
+
+log = logging.getLogger("bank")
+
+TYPES = ("mcq", "short", "numeric")
+DIFFICULTIES = ("easy", "medium", "hard")
+DIFFICULTY_B = {"easy": -1.0, "medium": 0.0, "hard": 1.0}      # starting value of b; the data moves it (SPEC §3.4)
+MCQ_OPTIONS = 4
+UNITS_PER_QUESTION = 4
+SHORT_PASS = 0.75                                              # verifier's own short answer must score >= this
+AVOID_STEMS = 8
+ROLE_ORDER = {"definition": 0, "example": 1, "derivation": 2, "figure": 3, "mention": 4}
+# A unit "contains equations" if it has an assignment-like `=` next to a digit, an operator or a greek/math symbol.
+EQUATION = re.compile(r"(?:[A-Za-z_][\w ]*\s*=\s*\S*[\d+\-*/^(])|[∑√∫≈≤≥]|\d\s*[*/^]\s*\d")
+_NUMBER = re.compile(r"[-+]?\d[\d,]*\.?\d*(?:[eE][-+]?\d+)?|[-+]?\.\d+")
+
+TYPE_RULES = {
+    "mcq": ('Write a multiple-choice question with exactly 4 options in "options": exactly 1 has correct=true, and the other 3 '
+            'are plausible wrong answers, each with correct=false and a "misconception" naming the specific mistaken idea a '
+            'student who picks it holds (one short sentence). Leave "misconception" null on the correct option. '
+            'Set "type" to "mcq".'),
+    "short": ('Write a short-answer question. "rubric" lists 2 to 4 key points a complete answer states, each '
+              '{"point": "...", "unit_id": <passage id that supports it>}. Set "type" to "short".'),
+    "numeric": ('Write a numeric question with a parameterised stem. Put parameter slots in the stem as {name}. '
+                '"numeric" is {"params": {"name": [low, high, step]}, "solver": "def solve(**p):\\n    ...return a number", '
+                '"tolerance": 0.01}. The solver is a single Python function `solve(**p)` that may only `import math`, '
+                'uses no loops except `for` over range(), and computes the answer from the parameters using the formula in the '
+                'passages. Every {slot} in the stem must be a parameter. Set "type" to "numeric".'),
+}
+
+
+class BankError(RuntimeError):
+    """The bank cannot serve or build what was asked (no evidence, no servable question)."""
+
+
+@dataclass
+class Context:
+    concept_id: int
+    concept: str
+    definition: str
+    version_id: int
+    course_id: int
+    qtype: str
+    units: dict[int, str]                       # unit id -> text, evidence order
+    avoid: list[str]
+    variant: int                                # how many questions of this concept and type exist, all statuses
+
+
+@dataclass
+class Candidate:
+    ctx: Context
+    difficulty: str
+    gq: GeneratedQuestion
+    options: list[dict]                         # mcq, in the order shown to students
+    gen_run_id: int
+    gen_model_id: int
+    verifier_run_id: int | None = None
+    verifier_model_id: int | None = None
+    passed: bool = False
+    reason: str | None = None
+    details: dict = field(default_factory=dict)
+    stem_vec: list[float] | None = None
+    embed_model_id: int | None = None
+    signature: str = ""
+
+
+# --- What is servable ---------------------------------------------------------------------------------------------
+
+def servable_sql(alias: str = "q", ver: str = "v") -> str:
+    """WHERE fragment (needs JOIN verifications {ver} ON {ver}.id = {alias}.verification_id and %(min_level)s):
+    only verified questions whose DB-computed verification level reaches VERIFY_MIN_LEVEL are ever served."""
+    return f"{alias}.status = 'verified' AND {ver}.passed AND {ver}.level >= %(min_level)s"
+
+
+def servable_count(conn: psycopg.Connection, settings: Settings, concept_id: int, qtype: str, difficulty: str) -> int:
+    return conn.execute(
+        f"""SELECT count(DISTINCT q.id) AS n FROM questions q JOIN verifications v ON v.id = q.verification_id
+            JOIN question_concepts qc ON qc.question_id = q.id
+            WHERE qc.concept_id = %(c)s AND q.type = %(t)s AND q.difficulty_label = %(d)s AND {servable_sql()}""",
+        {"c": concept_id, "t": qtype, "d": difficulty, "min_level": int(settings.verify_min_level)}).fetchone()["n"]
+
+
+# --- Evidence ------------------------------------------------------------------------------------------------------
+
+def concept_units(conn: psycopg.Connection, concept_id: int, limit: int = UNITS_PER_QUESTION) -> dict[int, str]:
+    """The concept's best evidence: accepted tags on source/derived units, definitions and examples first."""
+    rows = conn.execute(
+        """SELECT u.id, u.text, uc.role, uc.weight FROM unit_concepts uc JOIN content_units u ON u.id = uc.unit_id
+           JOIN sources s ON s.id = u.source_id
+           WHERE uc.concept_id = %s AND uc.status = 'accepted' AND u.origin IN ('source', 'derived')
+                 AND u.retired_at IS NULL AND s.state = 'ready' AND s.retired_at IS NULL""", (concept_id,)).fetchall()
+    rows.sort(key=lambda r: (ROLE_ORDER[r["role"]], -r["weight"], r["id"]))
+    return {r["id"]: r["text"] for r in rows[:limit]}
+
+
+def has_numeric_content(conn: psycopg.Connection, concept_id: int) -> bool:
+    """SPEC §10.1: a concept has numeric content if its tagged units contain equations."""
+    rows = conn.execute(
+        """SELECT u.text FROM unit_concepts uc JOIN content_units u ON u.id = uc.unit_id
+           WHERE uc.concept_id = %s AND uc.status = 'accepted' AND u.origin IN ('source', 'derived')
+                 AND u.retired_at IS NULL""", (concept_id,)).fetchall()
+    return any(EQUATION.search(r["text"]) for r in rows)
+
+
+def concept_types(conn: psycopg.Connection, concept_id: int) -> list[str]:
+    return [t for t in TYPES if t != "numeric" or has_numeric_content(conn, concept_id)]
+
+
+def load_context(conn: psycopg.Connection, concept_id: int, qtype: str) -> Context | None:
+    c = conn.execute(
+        """SELECT c.id, c.name, c.definition, c.taxonomy_version_id, v.course_id FROM concepts c
+           JOIN taxonomy_versions v ON v.id = c.taxonomy_version_id WHERE c.id = %s AND c.kind = 'concept'""",
+        (concept_id,)).fetchone()
+    if c is None:
+        raise BankError(f"concept {concept_id} does not exist")
+    units = concept_units(conn, concept_id)
+    if not units:
+        return None
+    stems = conn.execute(
+        """SELECT q.stem FROM questions q JOIN question_concepts qc ON qc.question_id = q.id
+           WHERE qc.concept_id = %s AND q.type = %s ORDER BY q.id DESC""", (concept_id, qtype)).fetchall()
+    return Context(c["id"], c["name"], c["definition"], c["taxonomy_version_id"], c["course_id"], qtype, units,
+                   [r["stem"] for r in stems[:AVOID_STEMS]], len(stems))
+
+
+# --- Checks and keys -----------------------------------------------------------------------------------------------
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def _rng(*parts: object) -> random.Random:
+    return random.Random(int(hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()[:12], 16))
+
+
+def structural_check(gq: GeneratedQuestion, qtype: str, allowed: set[int], rng: random.Random) -> str | None:
+    """SPEC §10.1 step 2. Returns the reason the draft is unusable, or None."""
+    if gq.type != qtype:
+        return f"type {gq.type!r} is not the requested {qtype!r}"
+    if len(gq.stem.strip()) < 10 or not gq.explanation.strip():
+        return "stem or explanation is empty"
+    if not set(gq.source_unit_ids) <= allowed:
+        return "source_unit_ids names a unit that was not given"
+    if qtype == "mcq":
+        opts = gq.options or []
+        if len(opts) != MCQ_OPTIONS:
+            return f"mcq needs exactly {MCQ_OPTIONS} options, got {len(opts)}"
+        if sum(o.correct for o in opts) != 1:
+            return "mcq needs exactly one correct option"
+        if any(not o.correct and not (o.misconception or "").strip() for o in opts):
+            return "every distractor must name a misconception"
+        if len({_norm(o.text) for o in opts}) != len(opts) or any(not o.text.strip() for o in opts):
+            return "options must be distinct and non-empty"
+    elif qtype == "short":
+        rubric = gq.rubric or []
+        if not 1 <= len(rubric) <= 6:
+            return "short answer needs 1 to 6 rubric points"
+        if any(r.unit_id not in set(gq.source_unit_ids) for r in rubric) or any(not r.point.strip() for r in rubric):
+            return "rubric points must cite the question's source units"
+    else:
+        if gq.numeric is None:
+            return "numeric question without a numeric spec"
+        try:
+            numeric.validate_spec(gq.numeric.solver, {k: tuple(v) for k, v in gq.numeric.params.items()}, gq.stem, rng)
+        except (numeric.SolverRejected, numeric.SolverError) as e:
+            return f"numeric spec rejected: {e}"
+        if not 0 < gq.numeric.tolerance <= 0.5:
+            return "tolerance must be in (0, 0.5]"
+    return None
+
+
+def signature(concept_names: list[str], unit_ids: list[int], answer: str) -> str:
+    """sha1(sorted concept names, sorted source unit ids, normalized answer) (SPEC §10.1 step 4)."""
+    doc = json.dumps([sorted(concept_names), sorted(unit_ids), answer], ensure_ascii=False)
+    return hashlib.sha1(doc.encode()).hexdigest()
+
+
+def normalized_answer(gq: GeneratedQuestion, options: list[dict]) -> str:
+    if gq.type == "mcq":
+        return _norm(next(o["text"] for o in options if o["correct"]))
+    if gq.type == "short":
+        return "|".join(sorted(_norm(r.point) for r in gq.rubric or []))
+    return _norm(gq.numeric.solver)
+
+
+# --- Build: model calls only ----------------------------------------------------------------------------------------
+
+def parse_letter(answer: str) -> int | None:
+    m = re.match(r"^\W*([A-Za-z])\b", answer.strip())
+    if not m:
+        return None
+    i = ord(m.group(1).upper()) - ord("A")
+    return i if 0 <= i < MCQ_OPTIONS else None
+
+
+def parse_number(answer: str) -> float | None:
+    m = _NUMBER.search(answer.replace(" ", ""))
+    try:
+        return float(m.group(0).replace(",", "")) if m else None
+    except ValueError:
+        return None
+
+
+def _passages(units: dict[int, str]) -> str:
+    return "\n\n".join(f"[U{i}] {t}" for i, t in units.items())
+
+
+def build_candidate(models: Models, settings: Settings, ctx: Context, difficulty: str, attempt: int,
+                    job_id: int | None = None) -> tuple[Candidate | None, str | None]:
+    """Generate and blind-verify one question. Returns (candidate, None) or (None, why it was dropped before
+    verification). Infrastructure failures (LLMError) propagate so a job retries; invalid model output is a failed try."""
+    variant = ctx.variant + attempt
+    try:
+        gen = models.complete("gen", "gen_question", {
+            "qtype": ctx.qtype, "difficulty": difficulty, "rules": TYPE_RULES[ctx.qtype], "concept": ctx.concept,
+            "definition": ctx.definition, "passages": _passages(ctx.units), "variant": str(variant),
+            "avoid": "\n".join(f"- {s}" for s in ctx.avoid) or "(none)"}, GeneratedQuestion, seed=variant, job_id=job_id)
+    except InvalidOutput:
+        return None, "generator output invalid"
+    gq: GeneratedQuestion = gen.output
+    rng = _rng(ctx.concept_id, ctx.qtype, gq.stem)
+    if (why := structural_check(gq, ctx.qtype, set(ctx.units), rng)):
+        return None, why
+    options: list[dict] = []
+    if ctx.qtype == "mcq":
+        options = [{"text": o.text.strip(), "correct": o.correct, "misconception": (o.misconception or "").strip() or None}
+                   for o in gq.options or []]
+        rng.shuffle(options)                                # generators favour a fixed position for the key
+    cand = Candidate(ctx, difficulty, gq, options, gen.run_id, gen.model_id)
+    cand.signature = signature([ctx.concept], list(gq.source_unit_ids), normalized_answer(gq, options))
+
+    shown_stem, params, truth = gq.stem, None, None
+    if ctx.qtype == "numeric":
+        params = numeric.draw_params({k: tuple(v) for k, v in gq.numeric.params.items()}, rng) or {}
+        shown_stem = numeric.render_stem(gq.stem, params)
+        truth = numeric.run_solver(gq.numeric.solver, params)
+    texts = {u: ctx.units[u] for u in gq.source_unit_ids}
+    try:
+        blind = models.complete("verify", "blind_answer", {
+            "question": shown_stem,
+            "options": "\n".join(f"{chr(65 + i)}. {o['text']}" for i, o in enumerate(options)) or "(none)",
+            "passages": _passages(texts)}, BlindAnswer, fresh=True, job_id=job_id)
+    except InvalidOutput:
+        return None, "verifier output invalid"
+    cand.verifier_run_id, cand.verifier_model_id = blind.run_id, blind.model_id
+    b: BlindAnswer = blind.output
+    cand.details = {"answerable": b.answerable, "blind_answer": b.answer[:500], "type": ctx.qtype}
+    if not b.answerable:
+        cand.reason = "verifier could not answer from the cited passages"
+    elif ctx.qtype == "mcq":
+        got = parse_letter(b.answer)
+        want = next(i for i, o in enumerate(options) if o["correct"])
+        cand.passed = got == want
+        cand.details.update(verifier_choice=got, key_choice=want)
+        cand.reason = None if cand.passed else "verifier's option differs from the key"
+    elif ctx.qtype == "numeric":
+        got_n = parse_number(b.answer)
+        cand.passed = got_n is not None and numeric.within_tolerance(got_n, truth, gq.numeric.tolerance)
+        cand.details.update(verifier_value=got_n, solver_value=truth, params=params)
+        cand.reason = None if cand.passed else "verifier's number differs from the solver"
+    else:
+        rubric = gq.rubric or []
+        try:
+            marks = models.complete("verify", "mark_keypoints", {
+                "question": gq.stem, "points": "\n".join(f"{i + 1}. {r.point}" for i, r in enumerate(rubric)),
+                "answer": b.answer}, KeyPointMarks, fresh=True, job_id=job_id)
+        except InvalidOutput:
+            return None, "verifier marking output invalid"
+        hits = marks.output.hits
+        if len(hits) != len(rubric):
+            cand.reason = "verifier marks do not match the rubric"            # fail closed
+        else:
+            score = sum(hits) / len(hits)
+            cand.passed = score >= SHORT_PASS
+            cand.details.update(verifier_score=score, mark_run_id=marks.run_id)
+            cand.reason = None if cand.passed else f"verifier's own answer scored {score:.2f} < {SHORT_PASS}"
+    [vec] = models.embed([gq.stem], job_id=job_id)
+    cand.stem_vec, cand.embed_model_id = vec, models.model_id("embed")
+    return cand, None
+
+
+# --- Store: one transaction ------------------------------------------------------------------------------------------
+
+def _misconception(conn: psycopg.Connection, concept_id: int, description: str, run_id: int) -> int:
+    row = conn.execute("SELECT id FROM misconceptions WHERE concept_id = %s AND lower(description) = lower(%s)"
+                       " ORDER BY id LIMIT 1", (concept_id, description)).fetchone()
+    if row:
+        return row["id"]
+    return conn.execute("INSERT INTO misconceptions (concept_id, description, created_by_run_id)"
+                        " VALUES (%s, %s, %s) RETURNING id", (concept_id, description, run_id)).fetchone()["id"]
+
+
+def store_candidate(conn: psycopg.Connection, settings: Settings, cand: Candidate) -> tuple[int, str, str | None]:
+    """Write the verification row and the question. Returns (question id, status, reason). Dedup runs here, in the
+    same transaction as the insert, so two fills cannot both store the same question."""
+    ctx, gq = cand.ctx, cand.gq
+    thr = get_threshold(conn, settings, "dedup_stem_cosine", cand.embed_model_id)
+    status, reason = "verified", None
+    if not cand.passed:
+        status, reason = "rejected", cand.reason or "verification failed"
+    else:
+        if conn.execute("SELECT 1 FROM questions WHERE course_id = %s AND signature = %s"
+                        " AND status IN ('pending', 'verified')", (ctx.course_id, cand.signature)).fetchone():
+            status, reason = "rejected", "duplicate signature"
+        else:
+            near = conn.execute(
+                """SELECT max(1 - (q.stem_embedding <=> %s::vector)) AS cos FROM questions q
+                   JOIN question_concepts qc ON qc.question_id = q.id
+                   WHERE qc.concept_id = %s AND q.status IN ('pending', 'verified') AND q.stem_embedding IS NOT NULL""",
+                (vec_literal(cand.stem_vec), ctx.concept_id)).fetchone()["cos"]
+            if near is not None and near >= thr["value"]:
+                status, reason = "rejected", f"duplicate stem (cosine {near:.3f} >= {thr['value']:g})"
+    ver = conn.execute(
+        """INSERT INTO verifications (target_kind, generator_run_id, generator_model_id, generator_family,
+                                      verifier_run_id, verifier_model_id, verifier_family, passed, details)
+           VALUES ('question', %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id, level""",
+        (cand.gen_run_id, cand.gen_model_id, settings.gen.family, cand.verifier_run_id, cand.verifier_model_id,
+         settings.verify.family, cand.passed, Jsonb(cand.details))).fetchone()
+    if status == "verified" and ver["level"] < int(settings.verify_min_level):
+        status, reason = "rejected", f"verification level {ver['level']} < VERIFY_MIN_LEVEL {int(settings.verify_min_level)}"
+
+    options = None
+    if ctx.qtype == "mcq":
+        options = [{"text": o["text"], "correct": o["correct"],
+                    "misconception_id": None if o["correct"] else _misconception(
+                        conn, ctx.concept_id, o["misconception"], cand.gen_run_id)} for o in cand.options]
+    params = learner.load_params(conn, settings.learner_params_version)
+    row = None
+    for final_status, final_reason in ((status, reason), ("rejected", "duplicate signature")):
+        try:
+            with conn.transaction():
+                row = conn.execute(
+                    """INSERT INTO questions (course_id, taxonomy_version_id, type, stem, options, rubric, numeric_spec,
+                                              explanation, difficulty_label, b, b_var, signature, stem_embedding,
+                                              embedding_model_id, generator_run_id, verification_id, status, reason,
+                                              dedup_threshold_id)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector, %s, %s, %s, %s, %s, %s)
+                       RETURNING id""",
+                    (ctx.course_id, ctx.version_id, ctx.qtype, gq.stem, Jsonb(options) if options else None,
+                     Jsonb([r.model_dump() for r in gq.rubric]) if ctx.qtype == "short" else None,
+                     Jsonb(gq.numeric.model_dump(mode="json")) if ctx.qtype == "numeric" else None,
+                     gq.explanation, cand.difficulty, DIFFICULTY_B[cand.difficulty], params["var_b0"], cand.signature,
+                     vec_literal(cand.stem_vec), cand.embed_model_id, cand.gen_run_id, ver["id"], final_status,
+                     final_reason, thr["id"])).fetchone()
+            status, reason = final_status, final_reason
+            break
+        except errors.UniqueViolation:                       # lost a race on the signature: keep it as a rejected row
+            continue
+    qid = row["id"]
+    conn.execute("INSERT INTO question_concepts (question_id, concept_id, weight) VALUES (%s, %s, 1.0)",
+                 (qid, ctx.concept_id))
+    for u in dict.fromkeys(gq.source_unit_ids):
+        conn.execute("INSERT INTO question_sources (question_id, unit_id, unit_origin)"
+                     " SELECT %s, id, origin FROM content_units WHERE id = %s", (qid, u))
+    return qid, status, reason
+
+
+def generate_one(conn: psycopg.Connection, models: Models, settings: Settings, concept_id: int, qtype: str,
+                 difficulty: str) -> int | None:
+    """Synchronously make one servable question (same steps as the fill). Up to `bank_max_tries` tries.
+    Returns the question id, or None if every try was dropped or rejected."""
+    if qtype not in TYPES or difficulty not in DIFFICULTIES:
+        raise BankError(f"unknown type/difficulty {qtype!r}/{difficulty!r}")
+    ctx = load_context(conn, concept_id, qtype)
+    if ctx is None:
+        return None
+
+    def store(cand: Candidate):
+        with conn.transaction():
+            return store_candidate(conn, settings, cand)
+    return _try_loop(models, settings, ctx, difficulty, None, store)
+
+
+def _try_loop(models: Models, settings: Settings, ctx: Context, difficulty: str, job_id: int | None, store
+              ) -> int | None:
+    for attempt in range(settings.bank_max_tries):
+        cand, why = build_candidate(models, settings, ctx, difficulty, attempt, job_id)
+        if cand is None:
+            log.info("concept %s %s/%s try %d dropped: %s", ctx.concept_id, ctx.qtype, difficulty, attempt + 1, why)
+            continue
+        qid, status, reason = store(cand)
+        if status == "verified":
+            return qid
+        log.info("concept %s %s/%s try %d rejected: %s", ctx.concept_id, ctx.qtype, difficulty, attempt + 1, reason)
+        ctx.avoid = [cand.gq.stem, *ctx.avoid][:AVOID_STEMS]
+        ctx.variant += 1
+    return None
+
+
+# --- fill_bank job -----------------------------------------------------------------------------------------------------
+
+def make_fill_bank(settings: Settings, models: Models) -> Handler:
+    def fill_bank(ctx: JobContext) -> None:
+        _fill(ctx, settings, models)
+    return fill_bank
+
+
+def _fill(jc: JobContext, settings: Settings, models: Models) -> None:
+    """For every concept of the version, every type and difficulty, generate until `bank_questions_per_cell` servable
+    questions exist (carried ones count). Idempotent: full cells are skipped, so a retry resumes where it stopped.
+    A cell that still fails after `bank_max_tries` is logged and skipped (SPEC §10.1). Then the course leaves
+    `filling_bank`."""
+    job = jc.job
+    with models.pool.connection() as conn:
+        concepts = conn.execute("SELECT id FROM concepts WHERE taxonomy_version_id = %s AND kind = 'concept'"
+                                " ORDER BY syllabus_order, id", (job["taxonomy_version_id"],)).fetchall()
+        types = {c["id"]: concept_types(conn, c["id"]) for c in concepts}
+    skipped: list[str] = []
+    made = 0
+    for i, c in enumerate(concepts):
+        jc.check_lease()
+        with models.pool.connection() as conn:
+            active = courses.get_course(conn, job["course_id"])["active_taxonomy_version_id"]
+        if active != job["taxonomy_version_id"]:
+            log.info("fill_bank: version %s is no longer active; stopping", job["taxonomy_version_id"])
+            break
+        for qtype in types[c["id"]]:
+            for difficulty in DIFFICULTIES:
+                while True:
+                    with models.pool.connection() as conn:
+                        need = settings.bank_questions_per_cell - servable_count(conn, settings, c["id"], qtype, difficulty)
+                        ctx = load_context(conn, c["id"], qtype) if need > 0 else None
+                    if need <= 0 or ctx is None:
+                        break
+
+                    def store(cand: Candidate):
+                        with jc.transaction() as conn:
+                            return store_candidate(conn, settings, cand)
+                    if _try_loop(models, settings, ctx, difficulty, jc.id, store) is None:
+                        skipped.append(f"{ctx.concept}/{qtype}/{difficulty}")
+                        break
+                    made += 1
+        jc.progress((i + 1) / len(concepts))
+    with jc.transaction() as conn:
+        course = courses.get_course(conn, job["course_id"], lock=True)
+        if course["state"] == "filling_bank":
+            courses.transition(conn, course["id"], "ready", f"bank_filled:{job['taxonomy_version_id']}",
+                               from_state="filling_bank", job_id=jc.id)
+            version = conn.execute("SELECT * FROM taxonomy_versions WHERE id = %s", (job["taxonomy_version_id"],)).fetchone()
+            taxonomy_migration.catch_up(conn, settings, models, course["id"], version)
+        conn.execute("UPDATE jobs SET checkpoint = %s WHERE id = %s",
+                     (Jsonb({"made": made, "skipped_cells": skipped[:200]}), jc.id))
+        jc.finish(conn)
+    if skipped:
+        log.warning("fill_bank: %d cells left below target: %s", len(skipped), skipped[:10])

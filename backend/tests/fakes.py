@@ -75,11 +75,17 @@ class FakeChat:
         self.verdict_hook = None      # (claims: list[dict], default_verdicts) -> verdicts list
         self.sufficient_hook = None
         self.raw_hook = None          # (schema_name) -> raw text or None
+        self.question_hook = None     # (qtype, difficulty, variant, default dict) -> GeneratedQuestion dict
+        self.blind_hook = None        # (question text, default dict) -> BlindAnswer dict
+        self.marks_hook = None        # (points, answer, default hits) -> hits
+        self.pick_hook = None         # (misconceptions: list[(id, text)], answer, default) -> dict
+        self._messages: list[dict] = []
 
     def chat(self, *, model, messages, response_format, temperature, seed):
         name = response_format["json_schema"]["name"]
         user = messages[-1]["content"]
         self.calls.append({"model": model, "schema": name, "user": user})
+        self._messages = messages
         if self.raw_hook and (raw := self.raw_hook(name)) is not None:
             return ChatReply(raw, 10, 10)
         return ChatReply(json.dumps(getattr(self, f"_{name}")(user)), 10, 10)
@@ -191,3 +197,66 @@ class FakeChat:
             verdicts.append({"idx": idx, "relation": rel, "confidence": conf,
                              "evidence_unit_ids": ev[:1] if rel != "none" else [], "reason": "fake"})
         return {"verdicts": self.edge_hook(cands, verdicts) if self.edge_hook else verdicts}
+
+
+    # --- assessment prompts (slice 3) ------------------------------------------------------------
+    def _GeneratedQuestion(self, user):
+        system = self._messages[0]["content"]
+        qtype = re.search(r"Question type: (\w+)\.", system).group(1)
+        difficulty = re.search(r"Difficulty: (\w+)", system).group(1)
+        variant = int(re.search(r"Variant number: (\d+)", system).group(1))
+        concept = re.search(r"^Concept: (.*)$", user, re.M).group(1)
+        body = user.split("Passages:\n", 1)[1].split("\n\nExisting stems:", 1)[0]
+        passages = {int(i): t.strip() for i, t in re.findall(r"\[U(\d+)\] (.*?)(?=\n\n\[U|\Z)", body, re.S)}
+        sentences = [(uid, s) for uid, t in passages.items() for s in re.split(r"(?<=[.!?])\s+", t) if s.strip()]
+        uid, sent = sentences[variant % len(sentences)]
+        tag = f"(v{variant}, {difficulty})"
+        if qtype == "mcq":
+            q = {"type": "mcq", "stem": f"Which statement about {concept} is correct? {tag}",
+                 "options": [{"text": f"{sent} Note {variant}", "correct": True, "misconception": None}] + [
+                     {"text": f"Nothing of this is covered anywhere {variant}{chr(97 + i)}", "correct": False,
+                      "misconception": f"Confuses {concept} with something else ({chr(97 + i)})"} for i in range(3)],
+                 "rubric": None, "numeric": None}
+            q["source_unit_ids"] = [uid]
+        elif qtype == "short":
+            picks = [sentences[(variant + k) % len(sentences)] for k in range(2)]
+            rubric = [{"point": p + (f" (point {variant})" if k == 0 else ""), "unit_id": u} for k, (u, p) in enumerate(picks)]
+            q = {"type": "short", "stem": f"Explain {concept}. {tag}", "options": None, "rubric": rubric, "numeric": None,
+                 "source_unit_ids": sorted({u for u, _ in picks})}
+        else:
+            q = {"type": "numeric", "stem": f"Compute {{a}} times {{b}} for {concept} {tag}.", "options": None,
+                 "rubric": None, "source_unit_ids": [uid],
+                 "numeric": {"params": {"a": [1, 9, 1], "b": [1, 9, 1]},
+                             "solver": f"def solve(**p):\n    return p['a'] * p['b'] + {variant}", "tolerance": 0.01}}
+        q.update(explanation=f"Because: {sent}", difficulty=difficulty)
+        return self.question_hook(qtype, difficulty, variant, q) if self.question_hook else q
+
+    def _BlindAnswer(self, user):
+        question = re.search(r"Question: (.*?)\n\nOptions:", user, re.S).group(1)
+        options = re.search(r"Options:\n(.*?)\n\nPassages:", user, re.S).group(1)
+        passages = user.split("Passages:\n", 1)[1]
+        pw = set(words(passages))
+        if options.strip() != "(none)":
+            lines = [ln for ln in options.splitlines() if ln.strip()]
+            scores = [len(set(words(ln[3:])) & pw) for ln in lines]
+            best = max(range(len(lines)), key=lambda i: (scores[i], -i))
+            out = {"answer": chr(65 + best), "answerable": scores[best] > 0}
+        elif (m := re.search(r"Compute (\S+) times (\S+) for .*\(v(\d+)", question)):
+            out = {"answer": f"{float(m.group(1)) * float(m.group(2)) + int(m.group(3)):g}", "answerable": True}
+        else:
+            out = {"answer": " ".join(re.sub(r"\[U\d+\] ", "", passages).split())[:600], "answerable": bool(pw)}
+        return self.blind_hook(question, out) if self.blind_hook else out
+
+    def _KeyPointMarks(self, user):
+        points = re.findall(r"^\d+\. (.*)$", user.split("Key points:\n", 1)[1].split("\n\nStudent answer:", 1)[0], re.M)
+        answer = set(words(user.split("Student answer:\n", 1)[1]))
+        hits = [bool(words(p)) and len(set(words(p)) & answer) / len(set(words(p))) >= 0.6 for p in points]
+        return {"hits": self.marks_hook(points, answer, hits) if self.marks_hook else hits}
+
+    def _MisconceptionPick(self, user):
+        listed = [(int(i), t) for i, t in re.findall(r"^(\d+): (.*)$", user.split("Known misconceptions:\n", 1)[1]
+                                                     .split("\n\nStudent answer:", 1)[0], re.M)]
+        answer = set(words(user.split("Student answer:\n", 1)[1]))
+        pick = next((i for i, t in listed if words(t) and len(set(words(t)) & answer) / len(set(words(t))) >= 0.5), None)
+        out = {"misconception_id": pick}
+        return self.pick_hook(listed, answer, out) if self.pick_hook else out

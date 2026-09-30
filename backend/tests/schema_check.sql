@@ -99,6 +99,26 @@ DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM learner_params WHERE version = 1) THEN RAISE EXCEPTION 'learner_params v1 is not seeded'; END IF;
 END $$;
 
+-- Migration 0003: exact learner values, question rejection reason, attempt selection record
+INSERT INTO students (id, name) VALUES (50, 's');
+INSERT INTO student_concepts (student_id, concept_id, theta, theta_var, half_life_days) VALUES (50, 1, 0.1000000000000001, 0.3, 2);
+DO $$ BEGIN
+    IF (SELECT theta FROM student_concepts WHERE student_id = 50 AND concept_id = 1) <> 0.1000000000000001::float8 THEN
+        RAISE EXCEPTION 'theta is not stored as a double';
+    END IF;
+END $$;
+SELECT pg_temp.expect_error($$INSERT INTO questions (id, course_id, taxonomy_version_id, type, stem, explanation, difficulty_label, b, b_var, signature, generator_run_id, verification_id, status) VALUES (50, 1, 1, 'short', 's', 'e', 'easy', -1, 1, 'sig50', 1, 3, 'rejected')$$, 'questions_rejected_reason');
+INSERT INTO questions (id, course_id, taxonomy_version_id, type, stem, explanation, difficulty_label, b, b_var, signature, generator_run_id, verification_id, status, reason)
+    VALUES (50, 1, 1, 'short', 's', 'e', 'easy', -1, 1, 'sig50', 1, 3, 'rejected', 'duplicate signature');
+INSERT INTO assessments (id, student_id, course_id, taxonomy_version_id, kind, scope, selection_params) VALUES (50, 50, 1, 1, 'quiz', '{}', '{}');
+INSERT INTO attempts (id, assessment_id, student_id, question_id, rendered_stem) VALUES (50, 50, 50, 1, 's');
+DO $$ BEGIN
+    IF (SELECT selection FROM attempts WHERE id = 50) <> '{}'::jsonb THEN RAISE EXCEPTION 'attempts.selection should default to {}'; END IF;
+END $$;
+SELECT pg_temp.expect_error($$INSERT INTO learner_events (student_id, concept_id, kind, after, params_version) VALUES (50, 1, 'observation', '{}', 1)$$, 'check constraint');
+INSERT INTO learner_events (id, student_id, concept_id, kind, attempt_id, evidence_weight, after, params_version) VALUES (50, 50, 1, 'observation', 50, 1, '{}', 1);
+SELECT pg_temp.expect_error($$UPDATE learner_events SET kind = 'prior' WHERE id = 50$$, 'append-only');
+
 -- Jobs: one active job per dedupe key; running requires a lease
 INSERT INTO jobs (id, kind, course_id, taxonomy_version_id, dedupe_key) VALUES (1, 'fill_bank', 1, 1, 'k');
 SELECT pg_temp.expect_error($$INSERT INTO jobs (id, kind, course_id, taxonomy_version_id, dedupe_key) VALUES (99, 'fill_bank', 1, 1, 'k')$$, 'jobs_dedupe_active');

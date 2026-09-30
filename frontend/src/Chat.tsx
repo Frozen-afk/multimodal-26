@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, ApiError, type Answer, type Citation } from "./api";
 import { CitationPanel } from "./CitationPanel";
+import { QuestionCard } from "./QuestionCard";
 
 type Turn = { q: string; a?: Answer; error?: string };
 
@@ -52,11 +53,17 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
         </div>
       )}
       <p className="muted">Verification level {a.verification_level}</p>
+      {a.micro_check && (
+        <div className="microcheck">
+          <strong>Quick check</strong>
+          <QuestionCard q={a.micro_check} onOpen={onOpen} />
+        </div>
+      )}
     </div>
   );
 }
 
-export function Chat({ courseId }: { courseId: number | null }) {
+export function Chat({ courseId, studentId }: { courseId: number | null; studentId: number | null }) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -71,7 +78,7 @@ export function Chat({ courseId }: { courseId: number | null }) {
     const idx = turns.length;
     setTurns((t) => [...t, { q }]);
     try {
-      const a = await api.chat(courseId, q);
+      const a = await api.chat(courseId, q, studentId ?? undefined);
       setTurns((t) => t.map((x, i) => (i === idx ? { ...x, a } : x)));
     } catch (e) {
       const msg = e instanceof ApiError && e.status === 409 ? "This course is not ready for questions yet." : (e as Error).message;

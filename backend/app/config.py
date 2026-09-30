@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     concept_count_range: tuple[int, int] = (30, 80)
     topic_count_range: tuple[int, int] = (5, 12)
 
+    # Question bank (SPEC §10.1): servable questions wanted per concept x type x difficulty, and tries per question.
+    bank_questions_per_cell: int = 2
+    bank_max_tries: int = 3
+    diagnostic_max_questions: int = 10
+
     # Learner-model constant set, stored in learner_params (SPEC §9).
     learner_params_version: int = 1
 
