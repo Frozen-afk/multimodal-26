@@ -1,4 +1,4 @@
-.PHONY: setup dev test lint up down
+.PHONY: setup dev test lint up down start
 setup:
 	uv sync --extra dev
 
@@ -16,3 +16,6 @@ up:
 
 down:
 	docker compose down
+
+start:
+	./start.sh
