@@ -101,7 +101,7 @@ class Models:
         body = {"model": self.roles[role], "stream": False,
                 "messages": [{"role": "system", "content": system}, message]}
         if ollama:
-            body.update(format=schema.model_json_schema(), think=self.settings.ollama_think, options={"temperature": 0,
+            body.update(format=schema.model_json_schema(), options={"temperature": 0,
                         "num_ctx": self.settings.model_context, "num_predict": self.settings.model_max_tokens})
         else:
             body.update(temperature=0, max_tokens=self.settings.model_max_tokens,

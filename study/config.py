@@ -30,7 +30,6 @@ class Settings(BaseSettings):
     embedding_model: str = ""
     model_context: int = Field(default=16384, ge=2048)
     model_max_tokens: int = Field(default=4096, ge=128)
-    ollama_think: bool = False  # Reasoning traces multiply latency; enable only on fast hardware.
     reranker_url: str = ""
     reranker_model: str = ""
     reranker_api_key: SecretStr = SecretStr("")
