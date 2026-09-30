@@ -2,7 +2,9 @@
 
 The upload is streamed to a temp file under DATA_DIR while the size cap is enforced and
 the sha256 is computed. Before anything is stored it must pass: extension allow-list, magic
-bytes (not just the extension), an actual parse-open (not encrypted, 1..MAX_PAGES pages).
+bytes (not just the extension), and an open check per kind: PDF parses (not encrypted, 1..MAX_PAGES pages);
+PPTX is a sane OOXML zip (no path tricks, no macros, bounded size and entry count, slides present); video is
+accepted by the probe (a picture track, a bounded duration).
 The stored path is generated (`{course}/{source}/original.pdf`); the client filename is only
 a sanitised display label and never touches a path. A duplicate (same sha256 in the course)
 returns the existing source. The source row, the course transition and the ingest job are
@@ -14,6 +16,7 @@ import hashlib
 import os
 import re
 import uuid
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -22,11 +25,31 @@ from psycopg import errors
 
 from app import courses, jobs
 from app.config import Settings
+from app.ingest.media import Media, MediaError
 
 MB = 1024 * 1024
 MAX_PAGES = 2000
-# extension -> (kind, magic check, size cap). Slice 4 adds pptx and video.
-ALLOWED = {".pdf": ("pdf", lambda head: b"%PDF-" in head[:1024], 200 * MB)}
+MAX_ZIP_ENTRIES = 5000
+MAX_UNCOMPRESSED = 1024 * MB       # a deck that expands past this is a zip bomb
+MAX_RATIO = 200                        # uncompressed / compressed, over the whole archive
+
+
+def _is_mp4(head: bytes) -> bool:
+    return head[4:8] == b"ftyp"
+
+
+def _is_ebml(head: bytes) -> bool:     # webm and mkv
+    return head[:4] == b"\x1a\x45\xdf\xa3"
+
+
+# extension -> (kind, magic check, size cap)
+ALLOWED = {
+    ".pdf": ("pdf", lambda head: b"%PDF-" in head[:1024], 200 * MB),
+    ".pptx": ("pptx", lambda head: head[:4] == b"PK\x03\x04", 200 * MB),
+    ".mp4": ("video", _is_mp4, 2048 * MB),
+    ".webm": ("video", _is_ebml, 2048 * MB),
+    ".mkv": ("video", _is_ebml, 2048 * MB),
+}
 
 
 class UploadError(Exception):
@@ -85,16 +108,60 @@ def _check_pdf(path: Path) -> None:
         raise UploadError(422, "file is not a readable PDF") from e
 
 
-def save_upload(pool, settings: Settings, course_id: int, filename: str | None, stream: BinaryIO) -> Uploaded:
+def _check_pptx(path: Path) -> None:
+    try:
+        with zipfile.ZipFile(path) as z:
+            infos = z.infolist()
+            names = {i.filename for i in infos}
+            if len(infos) > MAX_ZIP_ENTRIES:
+                raise UploadError(422, "presentation has too many parts")
+            total = sum(i.file_size for i in infos)
+            if total > MAX_UNCOMPRESSED or total > MAX_RATIO * max(1, path.stat().st_size):
+                raise UploadError(422, "presentation expands to an unreasonable size")
+            for i in infos:
+                n = i.filename
+                if n.startswith(("/", "\\")) or ".." in n.replace("\\", "/").split("/") or i.flag_bits & 0x1:
+                    raise UploadError(422, "presentation contains an unsafe or encrypted part")
+            if "[Content_Types].xml" not in names or "ppt/presentation.xml" not in names:
+                raise UploadError(422, "file is not a PowerPoint presentation")
+            if any(n.lower().endswith("vbaproject.bin") for n in names):
+                raise UploadError(422, "presentations with macros are not supported")
+            slides = [n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]
+            if not 1 <= len(slides) <= MAX_PAGES:
+                raise UploadError(422, f"presentation must have between 1 and {MAX_PAGES} slides")
+            if z.testzip() is not None:
+                raise UploadError(422, "presentation is corrupt")
+    except UploadError:
+        raise
+    except (zipfile.BadZipFile, OSError, EOFError, NotImplementedError, RuntimeError) as e:
+        raise UploadError(422, "file is not a readable PowerPoint presentation") from e
+
+
+def _check_video(path: Path, settings: Settings, media: Media | None) -> None:
+    if media is None:
+        raise UploadError(503, "video support is not configured")
+    try:
+        info = media.prober.probe(path)
+    except MediaError as e:
+        raise UploadError(422, "file is not a readable video") from e
+    if not info.has_video:
+        raise UploadError(422, "video has no picture track")
+    if not 0 < info.duration <= settings.max_video_seconds:
+        raise UploadError(422, f"video must be at most {settings.max_video_seconds // 60} minutes long")
+
+
+def save_upload(pool, settings: Settings, course_id: int, filename: str | None, stream: BinaryIO,
+                media: Media | None = None) -> Uploaded:
     ext = Path(filename or "").suffix.lower()
     if ext not in ALLOWED:
-        raise UploadError(415, f"unsupported file type {ext or '(none)'}; allowed now: {', '.join(ALLOWED)}")
+        raise UploadError(415, f"unsupported file type {ext or '(none)'}; allowed: {', '.join(ALLOWED)}")
     kind, magic, cap = ALLOWED[ext]
     root = Path(settings.data_dir)
     tmp, digest, size = _stream_to_temp(stream, root / ".tmp", cap, magic)
     final: Path | None = None
     try:
-        _check_pdf(tmp)
+        {"pdf": lambda: _check_pdf(tmp), "pptx": lambda: _check_pptx(tmp),
+         "video": lambda: _check_video(tmp, settings, media)}[kind]()
         with pool.connection() as conn:
             try:
                 course = courses.get_course(conn, course_id, lock=True)

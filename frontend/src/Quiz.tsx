@@ -81,7 +81,7 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
             <button onClick={() => { setRun(null); setCurrent(null); }}>New quiz</button>
           </div>
         </section>
-        {open && <CitationPanel citation={open} onClose={() => setOpen(null)} />}
+        {open && <CitationPanel citation={open} courseId={courseId} onClose={() => setOpen(null)} />}
       </div>
     );
   }

@@ -5,11 +5,20 @@ chat model that reads the same prompt sections the real models see. What they pr
 (ids, citations, persistence, fail-closed rules), not answer quality.
 """
 
+import base64
 import hashlib
+import io
 import json
 import math
 import re
+import struct
+import zipfile
+import zlib
+from pathlib import Path
 
+import pymupdf
+
+from app.ingest.media import ConversionError, Media, MediaError, MediaInfo, Transcript, Word
 from app.llm import EMBED_DIM, ChatReply
 
 STOP = {"a", "an", "the", "is", "are", "was", "of", "to", "in", "on", "and", "or", "for", "what", "how", "does", "do", "why", "which", "who", "this", "that", "it", "its", "with", "by", "as", "at", "be", "from", "can", "you", "me", "my", "i", "about", "between", "explain", "define", "mean", "means"}
@@ -76,6 +85,8 @@ class FakeChat:
         self.sufficient_hook = None
         self.raw_hook = None          # (schema_name) -> raw text or None
         self.question_hook = None     # (qtype, difficulty, variant, default dict) -> GeneratedQuestion dict
+        self.vlm_hook = None          # (image bytes, context, default description) -> description
+        self.images: list[bytes] = []  # every image the VLM was sent, in order
         self.blind_hook = None        # (question text, default dict) -> BlindAnswer dict
         self.marks_hook = None        # (points, answer, default hits) -> hits
         self.pick_hook = None         # (misconceptions: list[(id, text)], answer, default) -> dict
@@ -84,6 +95,10 @@ class FakeChat:
     def chat(self, *, model, messages, response_format, temperature, seed):
         name = response_format["json_schema"]["name"]
         user = messages[-1]["content"]
+        if isinstance(user, list):          # multimodal message: text part + image parts
+            self._image = next(base64.b64decode(p["image_url"]["url"].split(",", 1)[1]) for p in user if p["type"] == "image_url")
+            self.images.append(self._image)
+            user = "".join(p["text"] for p in user if p["type"] == "text")
         self.calls.append({"model": model, "schema": name, "user": user})
         self._messages = messages
         if self.raw_hook and (raw := self.raw_hook(name)) is not None:
@@ -199,6 +214,12 @@ class FakeChat:
         return {"verdicts": self.edge_hook(cands, verdicts) if self.edge_hook else verdicts}
 
 
+    # --- figures (slice 4) ------------------------------------------------------------------------
+    def _FigureDescription(self, user):
+        context = re.search(r"Image context: (.*)", user).group(1)
+        out = f"Illustration of {context}."
+        return {"description": self.vlm_hook(self._image, context, out) if self.vlm_hook else out}
+
     # --- assessment prompts (slice 3) ------------------------------------------------------------
     def _GeneratedQuestion(self, user):
         system = self._messages[0]["content"]
@@ -260,3 +281,163 @@ class FakeChat:
         pick = next((i for i, t in listed if words(t) and len(set(words(t)) & answer) / len(set(words(t))) >= 0.5), None)
         out = {"misconception_id": pick}
         return self.pick_hook(listed, answer, out) if self.pick_hook else out
+
+
+# --- media fakes (slice 4) ----------------------------------------------------------------------------
+
+def png(seed: int, size: int = 8) -> bytes:
+    """A tiny valid PNG whose pixels depend on `seed`: stands in for a video frame."""
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    rows = b"".join(b"\x00" + bytes((seed * 7 + x * 3 + y) % 256 for x in range(size) for _ in range(3)) for y in range(size))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def make_pptx(slides: list[list[str]], *, extra: dict[str, bytes] | None = None) -> bytes:
+    """A minimal valid OOXML presentation: one slide part per list of text lines."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("ppt/presentation.xml", "<p:presentation/>")
+        for i, lines in enumerate(slides, 1):
+            body = "".join(f"<a:p><a:t>{t}</a:t></a:p>" for t in lines)
+            z.writestr(f"ppt/slides/slide{i}.xml", f"<p:sld>{body}</p:sld>")
+        for name, data in (extra or {}).items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+DIAGRAM = "[diagram]"
+
+
+class FakeConverter:
+    """PPTX -> PDF with PyMuPDF: one page per slide part, its text in a box. A line `[diagram]` draws a vector
+    figure (box plus arrows) instead of text."""
+
+    def __init__(self):
+        self.calls = 0
+        self.fail: str | None = None       # message to raise ConversionError with
+        self.garbage = False               # write a file that is not a PDF
+
+    def to_pdf(self, src: Path, out: Path) -> None:
+        self.calls += 1
+        if self.fail:
+            out.write_bytes(b"%PDF-partial")      # a half-written output must not survive
+            raise ConversionError(self.fail)
+        if self.garbage:
+            out.write_bytes(b"not a pdf at all")
+            return
+        with zipfile.ZipFile(src) as z:
+            names = sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
+                           key=lambda n: int(re.findall(r"\d+", n)[0]))
+            slides = [re.findall(r"<a:t>(.*?)</a:t>", z.read(n).decode()) for n in names]
+        doc = pymupdf.open()
+        for lines in slides:
+            page = doc.new_page(width=720, height=405)
+            y = 30
+            for line in lines:
+                if line == DIAGRAM:
+                    shape = page.new_shape()
+                    shape.draw_rect(pymupdf.Rect(120, 140, 360, 330))
+                    shape.draw_line((360, 235), (520, 235))
+                    shape.draw_rect(pymupdf.Rect(520, 190, 660, 280))
+                    shape.finish(color=(0, 0, 0), width=2)
+                    shape.commit()
+                elif line.startswith("[table] "):          # "a|b;c|d": a ruled grid with one text cell per entry
+                    rows = [r.split("|") for r in line[8:].split(";")]
+                    x0, y0, cw, ch = 60, 120, 140, 40
+                    shape = page.new_shape()
+                    for i, row in enumerate(rows):
+                        for j, cell in enumerate(row):
+                            r = pymupdf.Rect(x0 + j * cw, y0 + i * ch, x0 + (j + 1) * cw, y0 + (i + 1) * ch)
+                            shape.draw_rect(r)
+                            page.insert_textbox(pymupdf.Rect(r.x0 + 6, r.y0 + 8, r.x1 - 2, r.y1), cell, fontsize=14, fontname="helv")
+                    shape.finish(color=(0, 0, 0), width=1)
+                    shape.commit()
+                elif line.startswith("[dense] "):         # a text-only slide: words fill almost the whole page
+                    assert page.insert_textbox(pymupdf.Rect(5, 5, 715, 400), line[8:], fontsize=14, fontname="helv") > 0
+                else:
+                    page.insert_textbox(pymupdf.Rect(40, y, 680, y + 40), line, fontsize=16, fontname="helv")
+                    y += 44
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(doc.tobytes())
+
+
+MP4_HEAD = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00"
+EBML_HEAD = b"\x1a\x45\xdf\xa3" + b"\x00" * 8            # webm / mkv
+
+
+def make_video(script: dict | None = None, *, head: bytes = MP4_HEAD, raw: bytes | None = None) -> bytes:
+    """A file with a real container signature and a JSON 'script' the fake media tools read back:
+    {duration, words: [[start, end, text]], cuts: [seconds], video: bool}."""
+    return head + (raw if raw is not None else json.dumps(script or {"duration": 10, "words": [], "cuts": []}).encode())
+
+
+def _script(path: Path) -> dict:
+    raw = path.read_bytes()
+    try:
+        return json.loads(raw[raw.index(b"{"):])          # whatever container head precedes the script
+    except ValueError as e:                               # no "{" (index) or broken JSON
+        raise MediaError("corrupt media") from e
+
+
+class FakeProber:
+    def __init__(self):
+        self.calls = 0
+
+    def probe(self, path: Path) -> MediaInfo:
+        self.calls += 1
+        sc = _script(path)
+        return MediaInfo(float(sc["duration"]), bool(sc.get("video", True)), True)
+
+
+class FakeTranscriber:
+    def __init__(self):
+        self.calls = 0
+        self.hook = None                   # optional callable run before transcribing (raise, stall, ...)
+
+    def transcribe(self, path: Path) -> Transcript:
+        self.calls += 1
+        if self.hook:
+            self.hook()
+        return Transcript([Word(float(a), float(b), t) for a, b, t in _script(path)["words"]], "en")
+
+
+class FakeScenes:
+    def __init__(self):
+        self.calls = 0
+
+    def cuts(self, path: Path) -> list[float]:
+        self.calls += 1
+        return [float(c) for c in _script(path)["cuts"]]
+
+
+class FakeFrames:
+    def __init__(self):
+        self.calls: list[float] = []
+
+    def frame(self, path: Path, t: float) -> bytes:
+        self.calls.append(t)
+        return png(int(t * 10))
+
+
+def fake_media() -> Media:
+    return Media(FakeConverter(), FakeProber(), FakeTranscriber(), FakeScenes(), FakeFrames())
+
+
+def make_pdf(pages: list[tuple[str, bool]]) -> bytes:
+    """A4 pages: (text, has_diagram). The diagram is vector art (boxes and arrows) with no text, so nothing in the
+    page text describes it: only a VLM description can make it findable."""
+    doc = pymupdf.open()
+    for text, diagram in pages:
+        page = doc.new_page()
+        page.insert_textbox(pymupdf.Rect(72, 72, 523, 300), text, fontsize=11, fontname="helv")
+        if diagram:
+            shape = page.new_shape()
+            shape.draw_rect(pymupdf.Rect(122, 430, 260, 590))
+            shape.draw_line((260, 510), (360, 510))
+            shape.draw_rect(pymupdf.Rect(360, 430, 503, 590))
+            shape.finish(color=(0, 0, 0), width=2)
+            shape.commit()
+    return doc.tobytes()

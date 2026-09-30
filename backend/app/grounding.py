@@ -40,14 +40,21 @@ def build_citations(conn: psycopg.Connection, unit_ids: list[int]) -> dict[int, 
     if not unit_ids:
         return {}
     rows = conn.execute(
-        """SELECT c.id, c.origin, c.source_id, s.kind, s.filename, c.page, c.bbox, c.t_start, c.t_end, c.text,
-                  coalesce((SELECT array_agg(DISTINCT CASE WHEN l.unit_a = c.id THEN l.unit_b ELSE l.unit_a END)
-                            FROM unit_links l WHERE c.id IN (l.unit_a, l.unit_b)), '{}') AS linked
+        """SELECT c.id, c.origin, c.modality, a.kind AS image_kind, c.source_id, s.kind, s.filename, c.page, c.bbox, c.t_start, c.t_end, c.text,
+                  coalesce((SELECT array_agg(t.id ORDER BY t.score DESC, t.id)
+                            FROM (SELECT DISTINCT ON (o.id) o.id, l.score
+                                  FROM unit_links l
+                                  JOIN content_units o ON o.id = CASE WHEN l.unit_a = c.id THEN l.unit_b ELSE l.unit_a END
+                                  JOIN sources os ON os.id = o.source_id
+                                  WHERE c.id IN (l.unit_a, l.unit_b) AND o.course_id = c.course_id
+                                        AND o.retired_at IS NULL AND os.state = 'ready' AND os.retired_at IS NULL
+                                  ORDER BY o.id, l.score DESC) t), '{}') AS linked
            FROM content_units c JOIN sources s ON s.id = c.source_id
+                LEFT JOIN source_artifacts a ON a.unit_id = c.id
            WHERE c.id = ANY(%s) AND c.origin IN ('source', 'derived')""", (unit_ids,)).fetchall()
     return {r["id"]: Citation(
-        unit_id=r["id"], origin=r["origin"], source_id=r["source_id"], source_kind=r["kind"], filename=r["filename"],
-        page=r["page"], bbox=[float(x) for x in r["bbox"]] if r["bbox"] else None,
+        unit_id=r["id"], origin=r["origin"], modality=r["modality"], image_kind=r["image_kind"], source_id=r["source_id"], source_kind=r["kind"],
+        filename=r["filename"], page=r["page"], bbox=[float(x) for x in r["bbox"]] if r["bbox"] else None,
         t_start=r["t_start"], t_end=r["t_end"], excerpt=r["text"][:EXCERPT_CHARS], linked=list(r["linked"]))
         for r in rows}
 

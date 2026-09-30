@@ -49,7 +49,8 @@ def test_upload_to_answer(stack):
         assert any("concept count 20 is outside the advisory range 30-80" in w for w in course["taxonomy_warnings"])
 
         tax = client.get(f"/courses/{cid}/taxonomy").json()
-        assert tax["stats"]["concepts"] == 20 and tax["stats"]["units"] == 21 and tax["stats"]["untagged"] == 1   # contents page
+        assert tax["stats"]["concepts"] == 20 and tax["stats"]["units"] == 41 and tax["stats"]["untagged"] == 21
+        # 21 text units (the contents page has no concept) + one derived figure unit per plotted page; the fake VLM names no concept
         assert tax["stats"]["accepted_edges"] == len([t for t in gold.TOPICS if t[6]])
         names = {c["name"] for c in tax["concepts"] if c["kind"] == "concept"}
         assert names == {t[0] for t in gold.TOPICS}

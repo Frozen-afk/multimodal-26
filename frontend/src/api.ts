@@ -15,7 +15,9 @@ export interface Course {
   id: number; name: string; state: CourseState; taxonomy_warnings: string[]; sources: Source[]; jobs: Job[];
 }
 export interface Citation {
-  unit_id: number; origin: "source" | "derived"; source_id: number; source_kind: "pdf" | "pptx" | "video";
+  unit_id: number; origin: "source" | "derived"; modality: "text" | "table" | "figure" | "transcript";
+  image_kind: "figure" | "slide" | "keyframe" | null;
+  source_id: number; source_kind: "pdf" | "pptx" | "video";
   filename: string; page: number | null; bbox: number[] | null; t_start: number | null; t_end: number | null;
   excerpt: string; linked: number[];
 }
@@ -124,4 +126,6 @@ export const api = {
   answer: (attemptId: number, body: AttemptBody) => call<Graded>(`/attempts/${attemptId}`, json(body)),
   report: (assessmentId: number) => call<Report>(`/assessments/${assessmentId}/report`),
   fileUrl: (sourceId: number) => `/api/sources/${sourceId}/file`,
+  imageUrl: (unitId: number) => `/api/units/${unitId}/image`,
+  unit: (unitId: number, courseId?: number) => call<Citation>(`/units/${unitId}${courseId ? `?course_id=${courseId}` : ""}`),
 };

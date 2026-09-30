@@ -1,0 +1,170 @@
+"""Media tool providers: PPTX -> PDF conversion, video probe, speech transcription, scene cuts, frame grab. SPEC §5.1, §5.3.
+
+Each provider is a small Protocol. The real ones wrap `soffice`, `ffprobe`/`ffmpeg`, faster-whisper and PySceneDetect,
+import lazily and run external tools with a timeout and an argument list (never a shell). Tests inject deterministic
+fakes, so nothing here loads a model or starts a tool unless a real provider is used.
+"""
+
+import json
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+
+class MediaError(RuntimeError):
+    """The file is not usable media, or a media tool failed."""
+
+
+class ConversionError(MediaError):
+    pass
+
+
+@dataclass(frozen=True)
+class Word:
+    start: float
+    end: float
+    text: str
+
+
+@dataclass(frozen=True)
+class MediaInfo:
+    duration: float
+    has_video: bool
+    has_audio: bool
+
+
+@dataclass(frozen=True)
+class Transcript:
+    words: list[Word]
+    language: str | None = None
+
+
+class Converter(Protocol):
+    def to_pdf(self, src: Path, out: Path) -> None:
+        """Write a PDF of `src` (one page per slide) to `out`, or raise ConversionError."""
+
+
+class Prober(Protocol):
+    def probe(self, path: Path) -> MediaInfo: ...
+
+
+class Transcriber(Protocol):
+    def transcribe(self, path: Path) -> Transcript: ...
+
+
+class SceneDetector(Protocol):
+    def cuts(self, path: Path) -> list[float]:
+        """Seconds at which a new scene starts (the start of the file is not a cut)."""
+
+
+class FrameGrabber(Protocol):
+    def frame(self, path: Path, t: float) -> bytes:
+        """PNG bytes of the frame at `t` seconds."""
+
+
+def _run(cmd: list[str], timeout: float, **kw) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=timeout, check=False, **kw)
+    except FileNotFoundError as e:
+        raise MediaError(f"{cmd[0]} is not installed") from e
+    except subprocess.TimeoutExpired as e:
+        raise MediaError(f"{cmd[0]} timed out after {timeout:.0f} s") from e
+
+
+class SofficeConverter:
+    """`soffice --headless --convert-to pdf` in a throw-away directory with its own profile."""
+
+    def __init__(self, timeout: float = 300):
+        self.timeout = timeout
+
+    def to_pdf(self, src: Path, out: Path) -> None:
+        with tempfile.TemporaryDirectory(prefix="soffice-") as tmp:
+            work = Path(tmp)
+            deck = work / "deck.pptx"
+            shutil.copyfile(src, deck)
+            try:
+                r = _run(["soffice", f"-env:UserInstallation=file://{work / 'profile'}", "--headless", "--norestore",
+                          "--convert-to", "pdf", "--outdir", str(work / "out"), str(deck)], self.timeout)
+            except MediaError as e:
+                raise ConversionError(str(e)) from e
+            produced = work / "out" / "deck.pdf"
+            if r.returncode != 0 or not produced.is_file() or produced.stat().st_size == 0:
+                raise ConversionError(f"soffice failed (exit {r.returncode}): {r.stderr.decode(errors='replace')[:300]}")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(produced, out)
+
+
+class FfprobeProber:
+    def __init__(self, timeout: float = 60):
+        self.timeout = timeout
+
+    def probe(self, path: Path) -> MediaInfo:
+        r = _run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+                 self.timeout)
+        if r.returncode != 0:
+            raise MediaError(f"ffprobe rejected the file: {r.stderr.decode(errors='replace')[:200]}")
+        try:
+            info = json.loads(r.stdout)
+            kinds = {s.get("codec_type") for s in info.get("streams", [])}
+            return MediaInfo(float(info["format"]["duration"]), "video" in kinds, "audio" in kinds)
+        except (ValueError, KeyError, TypeError) as e:
+            raise MediaError("ffprobe output has no duration") from e
+
+
+class WhisperTranscriber:
+    """faster-whisper with word timestamps; the model loads on first use."""
+
+    def __init__(self, name: str):
+        self.name, self._model = name, None
+
+    def transcribe(self, path: Path) -> Transcript:
+        if self._model is None:
+            try:
+                from faster_whisper import WhisperModel
+            except ImportError as e:
+                raise MediaError("faster-whisper is not installed") from e
+            self._model = WhisperModel(self.name)
+        segments, info = self._model.transcribe(str(path), word_timestamps=True)
+        words = [Word(float(w.start), float(w.end), w.word.strip()) for seg in segments for w in (seg.words or [])
+                 if w.word.strip()]
+        return Transcript(words, getattr(info, "language", None))
+
+
+class ContentSceneDetector:
+    """PySceneDetect ContentDetector: slide-change boundaries."""
+
+    def cuts(self, path: Path) -> list[float]:
+        try:
+            from scenedetect import ContentDetector, detect
+        except ImportError as e:
+            raise MediaError("scenedetect is not installed") from e
+        return [float(start.get_seconds()) for start, _end in detect(str(path), ContentDetector())[1:]]
+
+
+class FfmpegFrames:
+    def __init__(self, timeout: float = 60):
+        self.timeout = timeout
+
+    def frame(self, path: Path, t: float) -> bytes:
+        r = _run(["ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", str(path), "-frames:v", "1",
+                  "-f", "image2pipe", "-vcodec", "png", "-"], self.timeout)
+        if r.returncode != 0 or not r.stdout.startswith(b"\x89PNG"):
+            raise MediaError(f"could not read the frame at {t:.1f} s")
+        return r.stdout
+
+
+@dataclass
+class Media:
+    converter: Converter
+    prober: Prober
+    transcriber: Transcriber
+    scenes: SceneDetector
+    frames: FrameGrabber
+
+    @classmethod
+    def real(cls, settings) -> "Media":
+        return cls(SofficeConverter(settings.conversion_timeout_seconds), FfprobeProber(),
+                   WhisperTranscriber(settings.asr.name), ContentSceneDetector(), FfmpegFrames())

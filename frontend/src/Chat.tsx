@@ -1,15 +1,17 @@
 import { useState } from "react";
 import { api, ApiError, type Answer, type Citation } from "./api";
+import { aiLabel, locationLabel } from "./citation";
 import { CitationPanel } from "./CitationPanel";
 import { QuestionCard } from "./QuestionCard";
 
 type Turn = { q: string; a?: Answer; error?: string };
 
 function Chip({ c, n, onOpen }: { c: Citation; n: number; onOpen: (c: Citation) => void }) {
+  const ai = aiLabel(c);
   return (
     <button className={`chip ${c.origin}`} onClick={() => onOpen(c)}
-            aria-label={`Open ${c.filename} page ${c.page ?? ""}${c.origin === "derived" ? " (AI description)" : ""}`}>
-      [{n}] {c.filename}{c.page != null ? ` p.${c.page}` : ""}{c.origin === "derived" ? " · AI description" : ""}
+            aria-label={`Open ${c.filename} ${locationLabel(c)}${ai ? ` (${ai})` : ""}`}>
+      [{n}] {c.filename}{locationLabel(c) ? ` ${locationLabel(c)}` : ""}{ai ? ` · ${ai}` : ""}
     </button>
   );
 }
@@ -69,7 +71,7 @@ export function Chat({ courseId, studentId }: { courseId: number | null; student
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState<Citation | null>(null);
 
-  if (courseId == null) return <p>Create a course and upload a PDF first.</p>;
+  if (courseId == null) return <p>Create a course and upload a PDF, slide deck or lecture video first.</p>;
 
   async function ask() {
     const q = text.trim();
@@ -106,7 +108,7 @@ export function Chat({ courseId, studentId }: { courseId: number | null; student
           <button disabled={busy || !text.trim()}>Ask</button>
         </form>
       </section>
-      {open && <CitationPanel citation={open} onClose={() => setOpen(null)} />}
+      {open && <CitationPanel citation={open} courseId={courseId} onClose={() => setOpen(null)} />}
     </div>
   );
 }

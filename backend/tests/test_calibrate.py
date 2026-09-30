@@ -83,3 +83,24 @@ def test_edge_calibration_uses_verifier_direction_and_confidence():
     with pytest.raises(cal.CalibrationError):
         cal.calibrate_edge_confidence(rows[3:5], lambda text: ("none", 0.0))
     json.dumps(r)
+
+
+def test_crosslink_calibration_and_the_link_job_uses_the_calibrated_row(stack, conn):
+    rows = [{"keyframe": "plot of loss against training steps falling steadily", "page": "plot of loss against training steps falling", "linked": True},
+            {"keyframe": "network diagram with hidden layers and arrows", "page": "network diagram hidden layers arrows between layers", "linked": True},
+            {"keyframe": "plot of loss against training steps falling steadily", "page": "definition of entropy as impurity of labels", "linked": False},
+            {"keyframe": "network diagram with hidden layers and arrows", "page": "a table of course dates and deadlines", "linked": False}]
+    r = cal.calibrate_crosslink_cosine(rows, stack.embedder.embed)
+    assert r["n"] == 4 and r["metrics"]["f1"] == pytest.approx(1.0) and r["objective"] == "max_f1"
+    assert r["distribution"]["linked"]["n"] == 2 and r["distribution"]["unlinked"]["n"] == 2
+    assert max(x for x in [r["distribution"]["unlinked"]["q95"]]) < r["value"] <= r["distribution"]["linked"]["q5"]
+    with pytest.raises(cal.CalibrationError):
+        cal.calibrate_crosslink_cosine([{**rows[0]}, {**rows[1]}], stack.embedder.embed)        # no negatives
+    with pytest.raises(cal.CalibrationError):
+        cal.calibrate_crosslink_cosine([], stack.embedder.embed)
+    from app import retrieval
+    embed_id = stack.models.model_id("embed")
+    tid = cal.store(conn, "crosslink_cosine", embed_id, r, "b" * 64)
+    conn.commit()
+    assert retrieval.get_threshold(conn, stack.settings, "crosslink_cosine", embed_id)["id"] == tid   # beats the provisional 0.80
+    assert cal.main(["crosslink_cosine", str(cal.HERE / "gold" / "heldout" / "rag.jsonl")]) == 2      # heldout is refused

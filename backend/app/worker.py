@@ -66,6 +66,12 @@ class JobContext:
         if self.lost.is_set():
             raise jobs.LeaseLost(self.id)
 
+    def fence(self) -> None:
+        """Ask the database, not the heartbeat flag, whether the lease is still ours: raises LeaseLost if not.
+        Call it before side effects that cannot be rolled back (files, model calls)."""
+        with self.transaction():
+            pass
+
     @contextmanager
     def transaction(self) -> Iterator[psycopg.Connection]:
         """A fenced transaction: the handler's own writes plus, for example, the next enqueue."""
@@ -172,6 +178,7 @@ def main() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
     from app.assessment.bank import make_fill_bank
+    from app.ingest.crosslink import make_crosslink
     from app.ingest.jobs import make_ingest_source
     from app.llm import Models
     from app.taxonomy import make_build_taxonomy
@@ -179,6 +186,7 @@ def main() -> None:
 
     models = Models(settings, pool)  # registry sync: fails startup on a model/prompt mismatch
     handlers = {**HANDLERS, "ingest_source": make_ingest_source(settings, models),
+                "crosslink": make_crosslink(settings, models),
                 "build_taxonomy": make_build_taxonomy(settings, models),
                 "activate_taxonomy": make_activate_taxonomy(settings, models),
                 "fill_bank": make_fill_bank(settings, models)}

@@ -71,12 +71,21 @@ class Citation(BaseModel):
     source_id: int
     source_kind: Literal["pdf", "pptx", "video"]
     filename: str
+    modality: Literal["text", "table", "figure", "transcript"] = "text"
+    image_kind: Literal["figure", "slide", "keyframe"] | None = None   # derived units: what image the description is of
     page: int | None = None          # pdf page or slide number
     bbox: list[float] | None = None  # x0,y0,x1,y1 PDF points
     t_start: float | None = None     # video seconds
     t_end: float | None = None
     excerpt: str
     linked: list[int] = []           # cross-modal unit_ids for the same idea
+
+
+# --- Figures (VLM output) --------------------------------------------------
+
+class FigureDescription(BaseModel):
+    """What the VLM says an image shows. Stored as a `derived` unit: an AI description, never source text."""
+    description: str = Field(min_length=1, max_length=4000)
 
 
 # --- Taxonomy (LLM output) -------------------------------------------------

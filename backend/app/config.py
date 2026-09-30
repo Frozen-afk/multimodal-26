@@ -87,6 +87,11 @@ class Settings(BaseSettings):
     # Learner-model constant set, stored in learner_params (SPEC §9).
     learner_params_version: int = 1
 
+    # Media (SPEC §5.1-5.3). Figure extraction costs one VLM call per figure; turn it off to ingest text only.
+    extract_figures: bool = True
+    max_video_seconds: int = 4 * 3600
+    conversion_timeout_seconds: int = 300
+
     # Durable jobs (SPEC §5.0).
     job_lease_seconds: int = 120
     job_heartbeat_seconds: int = 30

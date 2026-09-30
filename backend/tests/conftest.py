@@ -104,9 +104,10 @@ CORPUS = ROOT / "eval" / "gold" / "corpus" / "intro_ml.pdf"
 @pytest.fixture
 def stack(dsn, pool, make_settings, tmp_path):
     """Settings + Models wired to the fakes, a worker for ingest_source, and the course PDF."""
-    from fakes import FakeChat, FakeEmbedder, FakeReranker
+    from fakes import FakeChat, FakeEmbedder, FakeReranker, fake_media
 
     from app.assessment.bank import make_fill_bank
+    from app.ingest.crosslink import make_crosslink
     from app.ingest.jobs import make_ingest_source
     from app.llm import Models
     from app.taxonomy import make_build_taxonomy
@@ -122,16 +123,18 @@ def stack(dsn, pool, make_settings, tmp_path):
         parser={"kind": "parser", "name": "pymupdf", "family": "pymupdf", "version": "1"},
         job_lease_seconds=4, job_heartbeat_seconds=1, job_backoff_base_seconds=0)
     st.pool, st.chat, st.embedder, st.reranker = pool, FakeChat(), FakeEmbedder(), FakeReranker()
-    st.models = Models(st.settings, pool, chat=st.chat, embedder=st.embedder, reranker=st.reranker)
+    st.media = fake_media()
+    st.models = Models(st.settings, pool, chat=st.chat, embedder=st.embedder, reranker=st.reranker, media=st.media)
     st.worker = Worker(pool, st.settings, handlers={"ingest_source": make_ingest_source(st.settings, st.models)},
                        name="test-worker")
     # the whole pipeline: ingest -> build_taxonomy -> activate_taxonomy -> fill_bank
     st.pipeline = Worker(pool, st.settings, name="test-pipeline", handlers={
         "ingest_source": make_ingest_source(st.settings, st.models),
+        "crosslink": make_crosslink(st.settings, st.models),
         "build_taxonomy": make_build_taxonomy(st.settings, st.models),
         "activate_taxonomy": make_activate_taxonomy(st.settings, st.models),
         "fill_bank": make_fill_bank(st.settings, st.models)})
-    st.factory = lambda s, p: Models(s, p, chat=st.chat, embedder=st.embedder, reranker=st.reranker)
+    st.factory = lambda s, p: Models(s, p, chat=st.chat, embedder=st.embedder, reranker=st.reranker, media=st.media)
     st.pdf = CORPUS
     return st
 
@@ -186,7 +189,7 @@ def ingest(stack):
         with stack.pool.connection() as c:
             if course_id is None:
                 course_id = c.execute("INSERT INTO courses (name) VALUES ('c') RETURNING id").fetchone()["id"]
-        up = sources.save_upload(stack.pool, stack.settings, course_id, name, io.BytesIO(data))
+        up = sources.save_upload(stack.pool, stack.settings, course_id, name, io.BytesIO(data), stack.media)
         while stack.worker.run_once():
             pass
         serve(stack.pool, course_id)
@@ -354,3 +357,23 @@ def set_theta(conn, student_id: int, course_id: int, concept: str, theta: float,
            theta_var = EXCLUDED.theta_var, n_obs = EXCLUDED.n_obs, half_life_days = EXCLUDED.half_life_days,
            last_practiced = EXCLUDED.last_practiced""", (student_id, cid, theta, var, n, h, last))
     return cid
+
+
+@pytest.fixture
+def api(stack):
+    """TestClient on the real app with the fakes; `api.cid` is a new course, `api.stack` the stack.
+    `api.up(data, name)` uploads to that course."""
+    import io
+
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    # the lexical fake reranker scores a word mentioned once as 1/3, so a question whose words each occur once scores 0.33
+    stack.settings.provisional_thresholds["sufficiency"] = 0.3
+    with TestClient(create_app(stack.settings, stack.factory)) as c:
+        c.stack = stack
+        c.cid = c.post("/courses", json={"name": "c"}).json()["id"]
+        c.up = lambda data, name, cid=None: c.post(f"/courses/{cid or c.cid}/sources",
+                                                    files={"file": (name, io.BytesIO(data), "application/octet-stream")})
+        yield c

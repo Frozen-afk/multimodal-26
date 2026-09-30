@@ -110,12 +110,35 @@ def start_build(conn: psycopg.Connection, settings: Settings, models: Models, co
     return version, job
 
 
+def needs_crosslink(conn: psycopg.Connection, course_id: int) -> bool:
+    """A ready video with keyframe descriptions and a ready PDF/slide source with units: there is something to link."""
+    return conn.execute(
+        """SELECT EXISTS (SELECT 1 FROM content_units k JOIN sources s ON s.id = k.source_id
+                          WHERE k.course_id = %(c)s AND k.origin = 'derived' AND k.t_start IS NOT NULL
+                                AND k.retired_at IS NULL AND s.state = 'ready')
+              AND EXISTS (SELECT 1 FROM content_units p JOIN sources s ON s.id = p.source_id
+                          WHERE p.course_id = %(c)s AND p.page IS NOT NULL AND p.retired_at IS NULL
+                                AND s.state = 'ready' AND s.kind IN ('pdf', 'pptx')) AS n""", {"c": course_id}
+    ).fetchone()["n"]
+
+
 def after_source_ready(conn: psycopg.Connection, settings: Settings, models: Models, course_id: int,
-                       job_id: int) -> None:
-    """Pipeline step after `ingest_source` (SPEC §5.0): once no source of an `ingesting` course is left to
-    process, move it to `building_taxonomy` and queue the first build. Runs in the ingest job's final
-    transaction, under the course row lock, so two finishing sources cannot both start it or both miss it.
-    A course in any other state is left alone: a late source is picked up by the next version."""
+                       job_id: int | None, source_id: int | None = None) -> None:
+    """Pipeline step after `ingest_source` (SPEC §5.0). Runs in the ingest job's final transaction.
+    With a video and page/slide material to link, queue `crosslink` (it advances the course when it finishes);
+    otherwise advance now."""
+    if needs_crosslink(conn, course_id):
+        jobs.enqueue(conn, "crosslink", course_id, f"crosslink:course:{course_id}:source:{source_id}",
+                     max_attempts=settings.job_max_attempts)
+        return
+    advance_after_ingest(conn, settings, models, course_id, job_id)
+
+
+def advance_after_ingest(conn: psycopg.Connection, settings: Settings, models: Models, course_id: int,
+                         job_id: int | None) -> None:
+    """Once no source of an `ingesting` course is left to process, move it to `building_taxonomy` and queue the
+    first build. Runs under the course row lock, so two finishing jobs cannot both start it or both miss it. A course
+    in any other state is left alone: a late source is picked up by the next version."""
     course = courses.get_course(conn, course_id, lock=True)
     if course["state"] != "ingesting":
         return

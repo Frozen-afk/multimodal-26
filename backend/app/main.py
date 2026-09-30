@@ -1,7 +1,7 @@
 """FastAPI app. Routes listed in SPEC.md §11. Thin: validate, call module, return.
 
 Routes: courses, sources (upload + file), taxonomy (rebuild, read), graph, jobs retry, chat, units, students
-(+ intake), assessments, attempts, reports, plus /health and /ready. (The dashboard is slice 6.)
+(+ intake), assessments, attempts, reports, unit images, plus /health and /ready. (The dashboard is slice 6.)
 `/health` says the process is up; `/ready` says the database answers and every migration is applied
 with intact checksums. Routes are sync functions, so FastAPI runs them in a threadpool.
 """
@@ -36,6 +36,8 @@ from app.models import (
     StudentOut,
     TaxonomyOut,
 )
+
+VIDEO_TYPES = {".mp4": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matroska"}
 
 
 class CreateCourse(BaseModel):
@@ -223,11 +225,12 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
 
     @app.post("/courses/{course_id}/sources")
     def upload_source(course_id: int, request: Request, file: UploadFile = File(...)):
-        cap = max(cap for _, _, cap in sources.ALLOWED.values())
+        cap = sources.ALLOWED.get(Path(file.filename or "").suffix.lower(), (None, None, 200 * sources.MB))[2]
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > cap + 1024 * 1024:
             raise sources.UploadError(413, f"file exceeds the {cap // sources.MB} MB limit")
-        up = sources.save_upload(request.app.state.pool, request.app.state.settings, course_id, file.filename, file.file)
+        up = sources.save_upload(request.app.state.pool, request.app.state.settings, course_id, file.filename, file.file,
+                                 request.app.state.models.media)
         with request.app.state.pool.connection() as conn:
             out = courses.course_out(conn, course_id)
         src = next(s for s in out.sources if s.id == up.source["id"])
@@ -235,19 +238,40 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                                       duplicate=not up.created).model_dump(mode="json"),
                             status_code=201 if up.created else 200)
 
+    def _served(root: Path, rel: str) -> Path:
+        path = (root / rel).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise HTTPException(404, "file not found")
+        return path
+
     @app.get("/sources/{source_id}/file")
     def source_file(source_id: int, request: Request):
+        """The PDF, the PDF converted from a deck (slide = page), or the video. Starlette answers Range requests, so a
+        viewer can seek inside a video without downloading all of it."""
         s = request.app.state.settings
         with request.app.state.pool.connection() as conn:
             row = conn.execute("SELECT * FROM sources WHERE id = %s", (source_id,)).fetchone()
         if row is None:
             raise HTTPException(404, "source not found")
-        root = Path(s.data_dir).resolve()
-        path = (root / (row["pdf_path"] or row["path"])).resolve()
-        if not path.is_relative_to(root) or not path.is_file():
-            raise HTTPException(404, "file not found")
-        return FileResponse(path, media_type="application/pdf", filename=row["filename"],
-                            content_disposition_type="inline", headers={"X-Content-Type-Options": "nosniff"})
+        if row["kind"] == "pptx" and not row["pdf_path"]:
+            raise HTTPException(404, "the presentation has not been converted yet")
+        path = _served(Path(s.data_dir).resolve(), row["pdf_path"] or row["path"])
+        media_type = ("application/pdf" if row["kind"] in ("pdf", "pptx")
+                      else VIDEO_TYPES.get(path.suffix.lower(), "application/octet-stream"))
+        return FileResponse(path, media_type=media_type, filename=row["filename"], content_disposition_type="inline",
+                            headers={"X-Content-Type-Options": "nosniff"})
+
+    @app.get("/units/{unit_id}/image")
+    def unit_image(unit_id: int, request: Request, course_id: int | None = None):
+        """The crop, slide render or keyframe that a derived unit describes."""
+        with request.app.state.pool.connection() as conn:
+            row = conn.execute(
+                """SELECT a.path, u.course_id FROM source_artifacts a JOIN content_units u ON u.id = a.unit_id
+                   WHERE a.unit_id = %s""", (unit_id,)).fetchone()
+        if row is None or (course_id is not None and row["course_id"] != course_id):
+            raise HTTPException(404, "image not found")
+        return FileResponse(_served(Path(request.app.state.settings.data_dir).resolve(), row["path"]),
+                            media_type="image/png", headers={"X-Content-Type-Options": "nosniff"})
 
     # --- jobs ------------------------------------------------------------------
     @app.post("/jobs/{job_id}/retry")

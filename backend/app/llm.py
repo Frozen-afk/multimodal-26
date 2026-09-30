@@ -10,6 +10,7 @@ matches an `ok` run returns the stored output unless `fresh=True`. Verifier call
 always set `fresh=True` so a check is never a replay.
 """
 
+import base64
 import hashlib
 import json
 import logging
@@ -25,6 +26,7 @@ from pydantic import BaseModel, ValidationError
 
 from app import registry
 from app.config import Settings
+from app.ingest.media import Media
 
 log = logging.getLogger("llm")
 
@@ -176,9 +178,9 @@ def _json_text(text: str) -> str:
 
 class Models:
     def __init__(self, settings: Settings, pool: ConnectionPool, *, chat: ChatClient | None = None,
-                 embedder: Embedder | None = None, reranker: Reranker | None = None):
+                 embedder: Embedder | None = None, reranker: Reranker | None = None, media: Media | None = None):
         self.settings, self.pool = settings, pool
-        self._chat, self._embedder, self._reranker = chat, embedder, reranker
+        self._chat, self._embedder, self._reranker, self._media = chat, embedder, reranker, media
         with pool.connection() as conn:
             self.registry = registry.sync(conn, settings)
 
@@ -200,6 +202,12 @@ class Models:
         if self._reranker is None:
             self._reranker = BgeReranker(self.settings.rerank.name)
         return self._reranker
+
+    @property
+    def media(self) -> Media:
+        if self._media is None:
+            self._media = Media.real(self.settings)
+        return self._media
 
     def model_id(self, role: str) -> int:
         return self.registry.model_ids["parser" if role == "parse" else role]
@@ -232,7 +240,7 @@ class Models:
     # --- LLM ---
     def complete(self, role: str, prompt_name: str, variables: dict[str, str], schema: type[T] | None = None, *,
                  fresh: bool = False, job_id: int | None = None, conn: psycopg.Connection | None = None,
-                 temperature: float = 0.0, seed: int = 0) -> Completion:
+                 temperature: float = 0.0, seed: int = 0, images: list[bytes] | None = None) -> Completion:
         if role not in LLM_ROLES:
             raise ValueError(f"{role!r} is not an LLM role")
         prompt_id, template = self.registry.prompts[prompt_name]
@@ -240,6 +248,8 @@ class Models:
         model_id = self.model_id(role)
         params = {"temperature": temperature, "seed": seed, "schema": schema.__name__ if schema else None,
                   "prompt": prompt_name}
+        if images:   # the run is keyed by the image hashes, so a retried job reuses the stored description
+            params["images"] = [hashlib.sha256(i).hexdigest() for i in images]
         input_sha = sha256_json({"messages": messages, "params": params})
 
         if not fresh:
@@ -261,6 +271,11 @@ class Models:
         if schema:
             response_format = {"type": "json_schema", "json_schema": {
                 "name": schema.__name__, "schema": schema.model_json_schema(), "strict": True}}
+        if images:
+            parts = [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(i).decode()}}
+                     for i in images]
+            messages = [*messages[:-1], {"role": messages[-1]["role"],
+                                         "content": [{"type": "text", "text": messages[-1]["content"]}, *parts]}]
         convo = list(messages)
         last_error = ""
         for attempt in (1, 2):

@@ -1,25 +1,28 @@
-"""Durable ingest handler. SPEC §5.0, §5.1.
+"""Durable ingest handler. SPEC §5.0, §5.1, §5.2.
 
-ingest_source is safe to run again from the start or from its checkpoint:
-  * the whole PDF is parsed and chunked on every attempt (deterministic), so the set of
-    ingest_keys is always complete;
-  * pages are embedded and committed in groups of at least 32 chunks; each commit upserts
-    units by (source_id, ingest_key) and saves the checkpoint in the same fenced transaction;
-  * the last commit retires leftovers from earlier attempts, marks the source ready and
-    finishes the job atomically.
-When the last source of an `ingesting` course is ready, that same transaction moves the course to
-`building_taxonomy` and queues the taxonomy build (crosslink is the stage before it in slice 4).
+ingest_source is safe to run again from the start or from its checkpoint, for PDFs, PPTX decks (converted to PDF,
+slide = page) and videos (video.py):
+  * the whole document is parsed and planned on every attempt (deterministic), so the set of ingest_keys is
+    always complete;
+  * pages are processed in groups of at least 32 units: figures are cropped and described by the VLM, everything is
+    embedded, and each group is committed with the checkpoint in one fenced transaction (units.publish);
+  * the last commit retires leftovers from earlier attempts, marks the source ready and finishes the job atomically.
+When the last source of an `ingesting` course is ready, that same transaction either queues `crosslink` (a video and
+page/slide material exist) or moves the course to `building_taxonomy` and queues the taxonomy build.
+A source that fails on its last attempt is abandoned: its units are retired, its derived files removed.
 """
 
 import hashlib
 import logging
+import os
 from pathlib import Path
 
 from app import jobs
 from app.config import Settings
-from app.ingest.pdf import Chunk, chunk_blocks, parse_pdf
-from app.llm import EMBED_BATCH, Models, RunRecord, sha256_json, vec_literal
-from app.taxonomy import after_source_ready
+from app.ingest import figures, units, video
+from app.ingest.media import ConversionError
+from app.ingest.pdf import Chunk, chunk_blocks, parse_document
+from app.llm import EMBED_BATCH, Models, sha256_json
 from app.worker import Handler, JobContext
 
 log = logging.getLogger("ingest")
@@ -29,20 +32,25 @@ class IngestError(RuntimeError):
     pass
 
 
+def data_root(settings: Settings) -> Path:
+    return Path(settings.data_dir).resolve()
+
+
 def source_file(settings: Settings, source: dict) -> Path:
-    """The PDF to parse. Stored paths are relative to DATA_DIR and must stay inside it."""
-    root = Path(settings.data_dir).resolve()
+    """The file to read: the PDF (the converted PDF for a deck), or the video. Stored paths are relative to DATA_DIR
+    and must stay inside it."""
+    root = data_root(settings)
     p = (root / (source["pdf_path"] or source["path"])).resolve()
     if not p.is_relative_to(root):
         raise IngestError(f"source path escapes DATA_DIR: {source['path']}")
     return p
 
 
-def _groups(chunks: list[Chunk], start_page: int, total_pages: int) -> list[tuple[int, list[Chunk]]]:
-    """Pages from start_page on, grouped so each group has >= EMBED_BATCH chunks (except the last).
-    Returns [(last_page_of_group, chunks)]. A group always ends on a page boundary."""
-    by_page: dict[int, list[Chunk]] = {}
-    for c in chunks:
+def _groups(items: list, start_page: int, total_pages: int) -> list[tuple[int, list]]:
+    """Pages from start_page on, grouped so each group has >= EMBED_BATCH items (except the last).
+    Returns [(last_page_of_group, items)]. A group always ends on a page boundary."""
+    by_page: dict[int, list] = {}
+    for c in items:
         by_page.setdefault(c.page, []).append(c)
     groups, cur = [], []
     for page in range(start_page, total_pages + 1):
@@ -66,8 +74,9 @@ def make_ingest_source(settings: Settings, models: Models) -> Handler:
             if ctx.job["attempts"] >= ctx.job["max_attempts"]:  # last attempt: the job is about to be buried
                 try:
                     with ctx.transaction() as conn:
-                        conn.execute("UPDATE sources SET state = 'failed', error = %s WHERE id = %s",
-                                     (f"{type(e).__name__}: {e}"[:500], source_id))
+                        source = conn.execute("SELECT * FROM sources WHERE id = %s", (source_id,)).fetchone()
+                    if source:
+                        units.abandon(ctx, data_root(settings), source, f"{type(e).__name__}: {e}")
                 except jobs.LeaseLost:
                     pass
             raise
@@ -81,51 +90,113 @@ def _run(ctx: JobContext, settings: Settings, models: Models, source_id: int) ->
             ctx.finish(conn)
             return
         conn.execute("UPDATE sources SET state = 'processing', error = NULL WHERE id = %s", (source_id,))
+    if source["kind"] == "video":
+        video.run_video(ctx, settings, models, source)
+    else:
+        _run_pdf(ctx, settings, models, source)
 
+
+def _convert(ctx: JobContext, settings: Settings, models: Models, source: dict) -> tuple[str, Path]:
+    """PPTX -> converted PDF under data/ (kept if an earlier attempt already made a readable one).
+    Returns (relative path, absolute path). A failed conversion leaves no file."""
+    root = data_root(settings)
+    rel = f"{source['course_id']}/{source['id']}/converted.pdf"
+    out, part = root / rel, root / f"{rel}.part"
+    if _readable_pdf(out):
+        return rel, out
+    src = (root / source["path"]).resolve()
+    if not src.is_relative_to(root) or not src.is_file():
+        raise IngestError("stored upload is missing")
+    ctx.check_lease()
+    part.unlink(missing_ok=True)
+    try:
+        models.media.converter.to_pdf(src, part)
+        if not _readable_pdf(part):
+            raise ConversionError("the converter produced no readable PDF")
+        os.replace(part, out)
+    finally:
+        part.unlink(missing_ok=True)
+    return rel, out
+
+
+def _readable_pdf(path: Path) -> bool:
+    import pymupdf
+    try:
+        with pymupdf.open(path) as doc:
+            return not doc.needs_pass and doc.page_count >= 1
+    except Exception:  # noqa: BLE001 - any failure to open means "not a usable PDF"
+        return False
+
+
+def _plan(parsed, chunks: list[Chunk], plans: list[figures.FigurePlan]) -> list[units.Item]:
+    """Text chunks and planned figures as one ordered list: a figure follows the last chunk that starts above it."""
+    items: list[units.Item] = []
+    for page in range(1, parsed.pages + 1):
+        page_chunks = [c for c in chunks if c.page == page]
+        page_figs = sorted((f for f in plans if f.page == page), key=lambda f: (f.bbox[1], f.bbox[0]))
+        seq: list[tuple[str, object]] = []
+        fi = 0
+        for c in page_chunks:
+            while fi < len(page_figs) and page_figs[fi].kind == "figure" and page_figs[fi].bbox[1] < c.bbox[1]:
+                seq.append(("fig", page_figs[fi]))
+                fi += 1
+            seq.append(("chunk", c))
+        seq.extend(("fig", f) for f in page_figs[fi:])
+        for kind, obj in seq:
+            if kind == "chunk":
+                items.append(units.Item(obj.key, "source", obj.modality, 0, obj.text, obj.page, obj.bbox))
+            else:
+                items.append(units.Item(obj.key, "derived", "figure", 0, "", obj.page, obj.bbox))
+    for i, it in enumerate(items):
+        it.order = i
+    return items
+
+
+def _run_pdf(ctx: JobContext, settings: Settings, models: Models, source: dict) -> None:
+    source_id = source["id"]
+    root = data_root(settings)
+    pdf_rel = None
+    if source["kind"] == "pptx":
+        pdf_rel, pdf = _convert(ctx, settings, models, source)
+    else:
+        pdf = source_file(settings, source)
     parser = settings.parser.name
-    blocks, n_pages = parse_pdf(source_file(settings, source), parser)
-    chunks = chunk_blocks(blocks)
-    if not chunks:
+    parsed = parse_document(pdf, parser)
+    chunks = chunk_blocks(parsed.blocks)
+    plans = (figures.plan_figures(parsed.blocks, parsed.pictures, figures.page_sizes(pdf), source["kind"] == "pptx")
+             if settings.extract_figures else [])
+    items = _plan(parsed, chunks, plans)
+    if not items:
         raise IngestError("no extractable text found (scanned PDF? OCR is not supported)")
-    keys = [c.key for c in chunks]
-    order = {k: i for i, k in enumerate(keys)}
+    by_key = {p.key: p for p in plans}
+    keys = [it.key for it in items]
     parse_sha = sha256_json({"source": source["sha256"], "parser": parser})
+    parse_run = ("parse", {"parser": parser, "pages": parsed.pages},
+                 parse_sha, {"blocks": len(parsed.blocks), "chunks": len(chunks), "pictures": len(parsed.pictures)})
     embed_model = models.model_id("embed")
-    checkpoint = ctx.job["checkpoint"] or {}
-    start = int(checkpoint.get("next_page", 1))
+    start = int((ctx.job["checkpoint"] or {}).get("next_page", 1))
+    n_pages = parsed.pages
+    converted = None
+    if pdf_rel:
+        data = pdf.read_bytes()
+        converted = figures.Artifact("converted_pdf", pdf_rel, hashlib.sha256(data).hexdigest(), len(data))
 
-    for last_page, group in _groups(chunks, start, n_pages):
+    for last_page, group in _groups(items, start, n_pages):
         ctx.check_lease()
-        vectors, recs = models.embed_batches([c.text for c in group]) if group else ([], [])
-        with ctx.transaction() as conn:
-            run = models.find_run(conn, "parse", parse_sha)
-            run_id = run["id"] if run else models.record(conn, RunRecord(
-                "parse", {"parser": parser, "pages": n_pages}, parse_sha,
-                output={"blocks": len(blocks), "chunks": len(chunks)}), ctx.id)
-            for rec in recs:
-                models.record(conn, rec, ctx.id)
-            for c, v in zip(group, vectors, strict=True):
-                conn.execute(
-                    """INSERT INTO content_units (course_id, origin, modality, source_id, text, content_sha256,
-                                                  page, bbox, order_idx, ingest_key, extraction_run_id,
-                                                  embedding, embedding_model_id)
-                       VALUES (%s, 'source', %s, %s, %s, %s, %s, %s::real[], %s, %s, %s, %s::vector, %s)
-                       ON CONFLICT (source_id, ingest_key) DO UPDATE SET
-                           modality = EXCLUDED.modality, text = EXCLUDED.text,
-                           content_sha256 = EXCLUDED.content_sha256, page = EXCLUDED.page, bbox = EXCLUDED.bbox,
-                           order_idx = EXCLUDED.order_idx, extraction_run_id = EXCLUDED.extraction_run_id,
-                           embedding = EXCLUDED.embedding, embedding_model_id = EXCLUDED.embedding_model_id,
-                           retired_at = NULL""",
-                    (source["course_id"], c.modality, source_id, c.text, hashlib.sha256(c.text.encode()).hexdigest(),
-                     c.page, list(c.bbox), order[c.key], c.key, run_id, vec_literal(v), embed_model))
-            progress = last_page / n_pages
-            conn.execute("UPDATE jobs SET progress = %s, checkpoint = %s::jsonb WHERE id = %s",
-                         (min(progress, 0.99), f'{{"next_page": {last_page + 1}}}', ctx.id))
-            if last_page >= n_pages:
-                conn.execute(
-                    "UPDATE content_units SET retired_at = now() WHERE source_id = %s AND retired_at IS NULL"
-                    " AND ingest_key <> ALL(%s)", (source_id, keys))
-                conn.execute("UPDATE sources SET state = 'ready', error = NULL WHERE id = %s", (source_id,))
-                after_source_ready(conn, settings, models, source["course_id"], ctx.id)
-                ctx.finish(conn)
-    log.info("source %s ingested: %s chunks on %s pages", source_id, len(chunks), n_pages)
+        todo = [it for it in group if it.origin == "derived"]
+        if todo:
+            with figures.Renderer(pdf) as renderer:
+                for it in todo:
+                    plan = by_key[it.key]
+                    png = renderer.png(plan)
+                    ctx.fence()
+                    it.artifact = figures.write_artifact(root, source, plan.kind, it.key, png)
+                    done = figures.describe(models, ctx.id, png, plan.context)
+                    it.text, it.run_id = done.output.description.strip(), done.run_id
+        vectors, recs = models.embed_batches([it.text for it in group]) if group else ([], [])
+        for it, v in zip(group, vectors, strict=True):
+            it.vector = v
+        units.publish(ctx, settings, models, source, group, recs=recs, progress=last_page / n_pages,
+                      checkpoint={"next_page": last_page + 1}, keys=keys, embed_model=embed_model,
+                      final=last_page >= n_pages, parse_run=parse_run, converted=converted, data_dir=root)
+    log.info("source %s ingested: %s units on %s pages", source_id, len(items), n_pages)

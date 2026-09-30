@@ -57,9 +57,12 @@ def test_ingest_writes_located_embedded_units_with_provenance(client, conn):
     blocks, _ = parse_pdf(CORPUS, "pymupdf")
     expected = chunk_blocks(blocks)
     rows = unit_rows(conn, sid)
-    assert [(r["page"], r["ingest_key"]) for r in rows] == [(c.page, c.key) for c in expected]
-    assert all(r["origin"] == "source" and r["bbox"] and len(r["bbox"]) == 4 and r["embedding"] is not None
-               and r["extraction_run_id"] and r["embedding_model_id"] and r["retired_at"] is None for r in rows)
+    text_rows = [r for r in rows if r["origin"] == "source"]
+    assert [(r["page"], r["ingest_key"]) for r in text_rows] == [(c.page, c.key) for c in expected]
+    assert all(r["bbox"] and len(r["bbox"]) == 4 and r["embedding"] is not None
+               and r["extraction_run_id"] and r["embedding_model_id"] and r["retired_at"] is None for r in text_rows)
+    figs = [r for r in rows if r["origin"] == "derived"]      # the gold corpus plots one figure on each page but the first
+    assert [r["ingest_key"] for r in figs] == [f"p{p}:f0" for p in range(2, 22)] and all(r["model_run_id"] for r in figs)
     assert [r["order_idx"] for r in rows] == list(range(len(rows)))
     assert one(conn, "SELECT count(*) AS n FROM model_runs WHERE role = 'parse'")["n"] == 1
     assert one(conn, "SELECT count(*) AS n FROM model_runs WHERE role = 'embed' AND job_id = %s", jid)["n"] >= 1

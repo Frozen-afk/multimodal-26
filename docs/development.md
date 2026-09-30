@@ -4,7 +4,9 @@ Slice 1: foundation (database, migrations, lifecycle, durable jobs, worker), mod
 retrieval, grounded chat with claim verification, the Slice 1 API and the React frontend. Slice 2 adds the versioned concept taxonomy,
 prerequisite graph, tagging, migration/activation, graph expansion in retrieval, the taxonomy/graph API and the course map.
 Slice 3 adds the learner model, the verified question bank, the numeric sandbox, grading, selection, reports, students/intake,
-tutor micro-checks and the Quiz/Report screens. No figures, video, final evaluation, dashboard or Hindi yet.
+tutor micro-checks and the Quiz/Report screens. Slice 4 adds figures (VLM descriptions), PPTX decks, lecture video (ASR, scene
+detection, keyframes), cross-modal links, range-capable file serving and the slide/video citation viewer. No final evaluation,
+dashboard or Hindi yet.
 Design source: `SPEC.md` §2, §3, §5, §6, §7, §8, §9, §10, §11.
 
 ## Setup
@@ -205,3 +207,31 @@ uvicorn app.main:app & python -m app.worker
 
 The automated tests use deterministic fakes for the LLM, embedder and reranker (`backend/tests/fakes.py`), so they check plumbing and
 fail-closed rules, not answer quality.
+
+## Slice 4: figures, slides, video, cross-modal links
+
+```
+ingest_source: .pdf | .pptx (soffice -> converted.pdf, slide = page) | .mp4/.webm/.mkv (ffprobe, ASR, scene cuts, keyframes)
+   last source ready, same transaction: a ready video AND ready page/slide units -> crosslink job, else ingesting -> building_taxonomy
+crosslink (one fenced transaction): keyframe -> closest page/slide unit >= crosslink_cosine, then ingesting -> building_taxonomy
+```
+
+- **Providers** (`app/ingest/media.py`): `Media` = converter, prober, transcriber, scene detector, frame grabber. Real ones wrap `soffice`,
+  `ffprobe`/`ffmpeg` (argument lists, timeouts), faster-whisper and PySceneDetect and import lazily. `Models(..., media=...)` injects fakes
+  (`backend/tests/fakes.py`: deterministic converter, ASR, scenes, frames, VLM hook). No test loads a model or starts a tool.
+- **Uploads** (`app/sources.py`): `.pdf`, `.pptx`, `.mp4`, `.webm`, `.mkv`; magic bytes; PPTX must be a bounded OOXML zip (no `..`/absolute names, no
+  macros, entry/size/ratio limits, slides present); video must pass the probe (picture track, `MAX_VIDEO_SECONDS`). Caps: 2 GB video, 200 MB else.
+  Nothing is stored when a check fails.
+- **Figures** (`ingest/figures.py`): parser pictures (Docling `picture`, or PyMuPDF images and vector-drawing clusters) are cropped at 150 dpi and
+  described by the VLM (`describe_figure` prompt, JSON schema `FigureDescription`). Result: a `derived` `figure` unit with the region's page and bbox,
+  `ingest_key = p{page}:f{n}`; a deck also gets `p{page}:slide` for every slide whose text covers at most 80 % of the page. Images are files under
+  `data/{course}/{source}/derived/` and rows in `source_artifacts`; a citation of a derived unit is labelled "AI description of figure / slide / video frame".
+- **Video** (`ingest/video.py`): one `asr` run stores words, scene cuts and duration (a retry reuses it). Segments come from scene cuts; a segment over 120 s is split
+  at the sentence end nearest to an even split. Units: `s{n}` transcript (`t_start`/`t_end`, words by midpoint) and `k{n}` keyframe description (middle frame,
+  parent = the transcript unit). Checkpoint `{next_segment}`, commits of 8 segments.
+- **Atomicity** (`ingest/units.py`): a group of units, artifact rows, progress and checkpoint commit in one fenced transaction. A worker calls `ctx.fence()` before files and
+  VLM calls, so a stale worker stops early. A source that fails on its last attempt is abandoned: units retired, links and artifact rows deleted, files removed, checkpoint reset.
+- **Crosslink** (`ingest/crosslink.py`): top 1 per keyframe, same course, same embedder, exact scan. Threshold `crosslink_cosine`: calibrated row, else provisional (only with
+  `ALLOW_PROVISIONAL_THRESHOLDS`), else the job fails loudly. The DB trigger `unit_links_guard` refuses cross-course links. `eval/calibrate.py crosslink_cosine crosslinks.jsonl`.
+- **Serving**: `GET /sources/{id}/file` (PDF, converted deck as PDF, video; Range/206/416), `GET /units/{id}/image` (crop, slide render or keyframe), `GET /units/{id}` (`linked` = eligible linked units).
+- **Frontend**: `citation.ts` (pure: viewer target, labels, AI label), `VideoView` (seeks to `t_start`), linked chips in `CitationPanel` switch between video and slide/page.

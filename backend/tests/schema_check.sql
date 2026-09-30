@@ -124,11 +124,34 @@ INSERT INTO jobs (id, kind, course_id, taxonomy_version_id, dedupe_key) VALUES (
 SELECT pg_temp.expect_error($$INSERT INTO jobs (id, kind, course_id, taxonomy_version_id, dedupe_key) VALUES (99, 'fill_bank', 1, 1, 'k')$$, 'jobs_dedupe_active');
 SELECT pg_temp.expect_error($$UPDATE jobs SET status = 'running' WHERE id = 1$$, 'jobs_check');
 
+-- Migration 0004: media artifacts and cross-modal links
+INSERT INTO sources (id, course_id, kind, filename, path, sha256, bytes) VALUES (2, 1, 'video', 'v.mp4', 'v', 'hv', 10);
+INSERT INTO content_units (id, course_id, origin, modality, source_id, text, content_sha256, t_start, t_end, order_idx, ingest_key, model_run_id)
+    VALUES (10, 1, 'derived', 'figure', 2, 'frame', 'h', 0, 5, 1, 'k0', 1);
+INSERT INTO courses (id, name) VALUES (2, 'other');
+INSERT INTO sources (id, course_id, kind, filename, path, sha256, bytes) VALUES (3, 2, 'pdf', 'b.pdf', 'q', 'hb', 10);
+INSERT INTO content_units (id, course_id, origin, modality, source_id, text, content_sha256, page, bbox, order_idx, ingest_key, extraction_run_id)
+    VALUES (11, 2, 'source', 'text', 3, 'other course', 'h', 1, '{0,0,1,1}', 1, 'p1b1', 5);
+INSERT INTO thresholds (id, name, model_id, value, method) VALUES (90, 'crosslink_cosine', 4, 0.8, 'provisional');
+SELECT pg_temp.expect_error($$INSERT INTO unit_links (unit_a, unit_b, score, embedding_model_id, threshold_id) VALUES (10, 11, 1, 4, 90)$$, 'different courses');
+SELECT pg_temp.expect_error($$INSERT INTO unit_links (unit_a, unit_b, score, embedding_model_id, threshold_id) VALUES (1, 10, 1, 4, 90)$$, 'unit_a must be a derived keyframe');
+SELECT pg_temp.expect_error($$INSERT INTO unit_links (unit_a, unit_b, score, embedding_model_id, threshold_id) VALUES (10, 2, 1, 4, 90)$$, 'unit_b must be a page or slide');
+SELECT pg_temp.expect_error($$INSERT INTO unit_links (unit_a, unit_b, score, embedding_model_id, threshold_id) VALUES (10, 10, 1, 4, 90)$$, 'unit_b must be a page or slide');
+INSERT INTO unit_links (unit_a, unit_b, score, embedding_model_id, threshold_id) VALUES (10, 1, 0.9, 4, 90);
+INSERT INTO source_artifacts (source_id, kind, ingest_key, path, sha256, bytes, unit_id) VALUES (2, 'keyframe', 'k0', '1/2/derived/keyframe/k0.png', 'h', 5, 10);
+SELECT pg_temp.expect_error($$INSERT INTO source_artifacts (source_id, kind, ingest_key, path, sha256, bytes, unit_id) VALUES (2, 'keyframe', 'k0', 'other.png', 'h', 5, 10)$$, 'source_artifacts_source_id_kind_ingest_key_key');
+SELECT pg_temp.expect_error($$INSERT INTO source_artifacts (source_id, kind, ingest_key, path, sha256, bytes, unit_id) VALUES (2, 'keyframe', 'k9', '1/2/derived/keyframe/k0.png', 'h', 5, 10)$$, 'source_artifacts_path_key');
+SELECT pg_temp.expect_error($$INSERT INTO source_artifacts (source_id, kind, ingest_key, path, sha256, bytes) VALUES (2, 'figure', 'f0', 'x.png', 'h', 5)$$, 'check constraint');
+SELECT pg_temp.expect_error($$INSERT INTO source_artifacts (source_id, kind, ingest_key, path, sha256, bytes, unit_id) VALUES (2, 'converted_pdf', 'converted', 'c.pdf', 'h', 5, 10)$$, 'check constraint');
+SELECT pg_temp.expect_error($$INSERT INTO source_artifacts (source_id, kind, ingest_key, path, sha256, bytes) VALUES (2, 'converted_pdf', 'converted', 'c.pdf', 'h', 0)$$, 'check constraint');
+INSERT INTO source_artifacts (source_id, kind, ingest_key, path, sha256, bytes) VALUES (2, 'converted_pdf', 'converted', 'c.pdf', 'h', 5);
+
 -- Deleting a course cascades through append-only tables
 INSERT INTO model_runs (id, model_id, role, input_sha256, status, job_id) VALUES (6, 4, 'parse', 'f', 'ok', 1);
 DELETE FROM courses WHERE id = 1;
+DELETE FROM courses WHERE id = 2;
 DO $$ BEGIN
-    IF EXISTS (SELECT 1 FROM content_units) OR EXISTS (SELECT 1 FROM model_runs WHERE job_id IS NOT NULL) THEN
+    IF EXISTS (SELECT 1 FROM content_units) OR EXISTS (SELECT 1 FROM source_artifacts) OR EXISTS (SELECT 1 FROM unit_links) OR EXISTS (SELECT 1 FROM model_runs WHERE job_id IS NOT NULL) THEN
         RAISE EXCEPTION 'course delete did not cascade';
     END IF;
 END $$;

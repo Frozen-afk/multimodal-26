@@ -109,6 +109,25 @@ BEGIN
     RETURN NEW;
 END $$;
 
+CREATE FUNCTION public.guard_unit_link() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE a record; b record;
+BEGIN
+    SELECT course_id, origin, t_start INTO a FROM content_units WHERE id = NEW.unit_a;
+    SELECT course_id, origin, page INTO b FROM content_units WHERE id = NEW.unit_b;
+    IF a.course_id <> b.course_id THEN
+        RAISE EXCEPTION 'unit_links: units belong to different courses' USING ERRCODE = 'check_violation';
+    END IF;
+    IF a.origin <> 'derived' OR a.t_start IS NULL THEN
+        RAISE EXCEPTION 'unit_links: unit_a must be a derived keyframe unit' USING ERRCODE = 'check_violation';
+    END IF;
+    IF b.origin = 'generated' OR b.page IS NULL THEN
+        RAISE EXCEPTION 'unit_links: unit_b must be a page or slide unit' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+
 CREATE TABLE public.answer_claims (
     answer_id integer NOT NULL,
     idx integer NOT NULL,
@@ -695,6 +714,31 @@ CREATE TABLE public.schema_migrations (
     applied_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
+CREATE TABLE public.source_artifacts (
+    id integer NOT NULL,
+    source_id integer NOT NULL,
+    kind text NOT NULL,
+    ingest_key text NOT NULL,
+    path text NOT NULL,
+    sha256 text NOT NULL,
+    bytes bigint NOT NULL,
+    unit_id integer,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_artifacts_bytes_check CHECK ((bytes > 0)),
+    CONSTRAINT source_artifacts_check CHECK (((kind = 'converted_pdf'::text) = (unit_id IS NULL))),
+    CONSTRAINT source_artifacts_kind_check CHECK ((kind = ANY (ARRAY['converted_pdf'::text, 'figure'::text, 'slide'::text, 'keyframe'::text])))
+);
+
+CREATE SEQUENCE public.source_artifacts_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.source_artifacts_id_seq OWNED BY public.source_artifacts.id;
+
 CREATE TABLE public.sources (
     id integer NOT NULL,
     course_id integer NOT NULL,
@@ -912,6 +956,8 @@ ALTER TABLE ONLY public.questions ALTER COLUMN id SET DEFAULT nextval('public.qu
 
 ALTER TABLE ONLY public.retrievals ALTER COLUMN id SET DEFAULT nextval('public.retrievals_id_seq'::regclass);
 
+ALTER TABLE ONLY public.source_artifacts ALTER COLUMN id SET DEFAULT nextval('public.source_artifacts_id_seq'::regclass);
+
 ALTER TABLE ONLY public.sources ALTER COLUMN id SET DEFAULT nextval('public.sources_id_seq'::regclass);
 
 ALTER TABLE ONLY public.students ALTER COLUMN id SET DEFAULT nextval('public.students_id_seq'::regclass);
@@ -1036,6 +1082,15 @@ ALTER TABLE ONLY public.retrievals
 ALTER TABLE ONLY public.schema_migrations
     ADD CONSTRAINT schema_migrations_pkey PRIMARY KEY (version);
 
+ALTER TABLE ONLY public.source_artifacts
+    ADD CONSTRAINT source_artifacts_path_key UNIQUE (path);
+
+ALTER TABLE ONLY public.source_artifacts
+    ADD CONSTRAINT source_artifacts_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.source_artifacts
+    ADD CONSTRAINT source_artifacts_source_id_kind_ingest_key_key UNIQUE (source_id, kind, ingest_key);
+
 ALTER TABLE ONLY public.sources
     ADD CONSTRAINT sources_course_id_sha256_key UNIQUE (course_id, sha256);
 
@@ -1102,11 +1157,15 @@ CREATE INDEX questions_course_status ON public.questions USING btree (course_id,
 
 CREATE UNIQUE INDEX questions_signature ON public.questions USING btree (course_id, signature) WHERE (status = ANY (ARRAY['pending'::text, 'verified'::text]));
 
+CREATE INDEX source_artifacts_unit ON public.source_artifacts USING btree (unit_id);
+
 CREATE UNIQUE INDEX taxonomy_one_pending ON public.taxonomy_versions USING btree (course_id) WHERE (status = ANY (ARRAY['building'::text, 'candidate'::text]));
 
 CREATE UNIQUE INDEX thresholds_one_active ON public.thresholds USING btree (name, model_id) WHERE active;
 
 CREATE INDEX unit_concepts_concept ON public.unit_concepts USING btree (concept_id) WHERE (status = 'accepted'::text);
+
+CREATE INDEX unit_links_b ON public.unit_links USING btree (unit_b);
 
 CREATE TRIGGER answer_claims_append_only BEFORE UPDATE ON public.answer_claims FOR EACH ROW EXECUTE FUNCTION public.forbid_update();
 
@@ -1133,6 +1192,8 @@ CREATE TRIGGER model_runs_append_only BEFORE UPDATE ON public.model_runs FOR EAC
 CREATE TRIGGER prompts_append_only BEFORE UPDATE ON public.prompts FOR EACH ROW EXECUTE FUNCTION public.forbid_update();
 
 CREATE TRIGGER retrieval_results_append_only BEFORE UPDATE ON public.retrieval_results FOR EACH ROW EXECUTE FUNCTION public.forbid_update();
+
+CREATE TRIGGER unit_links_guard BEFORE INSERT OR UPDATE ON public.unit_links FOR EACH ROW EXECUTE FUNCTION public.guard_unit_link();
 
 CREATE TRIGGER verifications_append_only BEFORE UPDATE ON public.verifications FOR EACH ROW EXECUTE FUNCTION public.forbid_update();
 
@@ -1363,6 +1424,12 @@ ALTER TABLE ONLY public.retrievals
 
 ALTER TABLE ONLY public.retrievals
     ADD CONSTRAINT retrievals_taxonomy_version_id_fkey FOREIGN KEY (taxonomy_version_id) REFERENCES public.taxonomy_versions(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.source_artifacts
+    ADD CONSTRAINT source_artifacts_source_id_fkey FOREIGN KEY (source_id) REFERENCES public.sources(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.source_artifacts
+    ADD CONSTRAINT source_artifacts_unit_id_fkey FOREIGN KEY (unit_id) REFERENCES public.content_units(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.sources
     ADD CONSTRAINT sources_course_id_fkey FOREIGN KEY (course_id) REFERENCES public.courses(id) ON DELETE CASCADE;

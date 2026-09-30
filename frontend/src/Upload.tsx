@@ -81,14 +81,14 @@ export function Upload({ courseId, onCourse }: { courseId: number | null; onCour
     <section>
       <h1>{course?.name ?? "Course"} {course && <span className={`badge ${course.state}`}>{STATE_LABEL[course.state]}</span>}</h1>
       <div
-        className="drop" role="button" tabIndex={0} aria-label="Upload PDF files"
+        className="drop" role="button" tabIndex={0} aria-label="Upload course material"
         onClick={() => input.current?.click()}
         onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && input.current?.click()}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => { e.preventDefault(); void send(e.dataTransfer.files); }}
       >
-        {busy ? "Uploading…" : "Drop a PDF here, or click to choose one"}
-        <input ref={input} type="file" accept="application/pdf,.pdf" hidden
+        {busy ? "Uploading…" : "Drop a PDF, PowerPoint deck or lecture video here, or click to choose one"}
+        <input ref={input} type="file" accept=".pdf,.pptx,.mp4,.webm,.mkv,application/pdf,video/mp4,video/webm,video/x-matroska" hidden
                onChange={(e) => e.target.files && void send(e.target.files)} />
       </div>
       {error && <p role="alert" className="error">{error}</p>}

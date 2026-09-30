@@ -4,13 +4,16 @@ score distributions and the chosen value in `thresholds`. SPEC §2.3.
     python eval/calibrate.py cluster_distance eval/gold/calibration/synonyms.jsonl
     python eval/calibrate.py tag_min_cosine   eval/gold/calibration/synonyms.jsonl
     python eval/calibrate.py edge_confidence  eval/gold/calibration/prereqs.jsonl
+    python eval/calibrate.py crosslink_cosine eval/gold/calibration/crosslinks.jsonl
 
-Slice 2 covers cluster_distance, tag_min_cosine (embedder) and edge_confidence (verifier). The others
-(sufficiency, crosslink_cosine, dedup_stem_cosine) arrive with their slices.
+Covers cluster_distance, tag_min_cosine and crosslink_cosine (embedder) and edge_confidence (verifier). The others
+(sufficiency, dedup_stem_cosine) arrive with slice 5.
 
 File formats (one JSON object per line):
   synonyms.jsonl  {"kind": "pair",  "a": "name: definition", "b": "name: definition", "same": true}
                   {"kind": "match", "candidate": "name: definition", "canonical": "name: definition", "match": true}
+  crosslinks.jsonl {"keyframe": "AI description of a video frame", "page": "text or AI description of a slide/page unit",
+                   "linked": true | false}   (labelled pairs: same idea shown in both, or not)
   prereqs.jsonl   {"a": {"name", "definition"}, "b": {...}, "evidence": ["passage text", ...],
                    "label": "a_prereq_of_b" | "b_prereq_of_a" | "none"}
 
@@ -139,6 +142,20 @@ def calibrate_tag_min_cosine(rows: list[dict], embed) -> dict:
             "distribution": distribution({"match": [s for s, y in items if y], "no_match": [s for s, y in items if not y]})}
 
 
+def calibrate_crosslink_cosine(rows: list[dict], embed) -> dict:
+    """Keyframe description vs slide/page unit: link when cosine >= t. Maximises F1 of the 'linked' label."""
+    if not rows:
+        raise CalibrationError("empty calibration file")
+    vk = embed([r["keyframe"] for r in rows])
+    vp = embed([r["page"] for r in rows])
+    items = [(cos(x, y), bool(r["linked"])) for x, y, r in zip(vk, vp, rows, strict=True)]
+    if not any(y for _, y in items) or all(y for _, y in items):
+        raise CalibrationError("crosslink pairs need both linked and unlinked examples")
+    value, metrics = best_score_threshold(items, None)
+    return {"value": value, "objective": "max_f1", "n": len(items), "metrics": metrics,
+            "distribution": distribution({"linked": [s for s, y in items if y], "unlinked": [s for s, y in items if not y]})}
+
+
 def verdicts_for(rows: list[dict], verify) -> list[tuple[str, float]]:
     """verify(candidates_text) -> list of (relation, confidence) in index order."""
     out = []
@@ -179,7 +196,7 @@ def store(conn, name: str, model_id: int, result: dict, sha: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("threshold", choices=["cluster_distance", "tag_min_cosine", "edge_confidence"])
+    ap.add_argument("threshold", choices=["cluster_distance", "tag_min_cosine", "edge_confidence", "crosslink_cosine"])
     ap.add_argument("file", type=Path)
     args = ap.parse_args(argv)
     try:
@@ -204,7 +221,8 @@ def main(argv: list[str] | None = None) -> int:
                 return (v[0].relation, v[0].confidence) if v else ("none", 0.0)
             result, role = calibrate_edge_confidence(rows, verify), "verify"
         else:
-            fn = calibrate_cluster_distance if args.threshold == "cluster_distance" else calibrate_tag_min_cosine
+            fn = {"cluster_distance": calibrate_cluster_distance, "tag_min_cosine": calibrate_tag_min_cosine,
+                  "crosslink_cosine": calibrate_crosslink_cosine}[args.threshold]
             result, role = fn(rows, models.embed), "embed"
         with pool.connection() as conn:
             tid = store(conn, args.threshold, models.model_id(role), result, sha)
