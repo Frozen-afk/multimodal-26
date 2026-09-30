@@ -1,0 +1,32 @@
+[project]
+name = "tutor"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "python-multipart",
+    "pydantic>=2",
+    "pydantic-settings",
+    "psycopg[binary,pool]",
+    "pgvector",
+    "openai",                 # client for the OpenAI-compatible endpoint (vLLM / Ollama)
+    "FlagEmbedding",          # bge-m3 embeddings + bge-reranker-v2-m3
+    "docling",                # PDF layout: text, tables, figures, bbox
+    "pymupdf",                # page renders + figure crops
+    "faster-whisper",
+    "scenedetect[opencv]",
+    "scikit-learn",           # agglomerative clustering for canonicalization
+    "numpy",
+]
+
+[project.optional-dependencies]
+eval = ["ragas", "scipy", "pandas"]
+dev = ["pytest"]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]

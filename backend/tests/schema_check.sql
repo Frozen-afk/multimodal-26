@@ -1,0 +1,94 @@
+-- Constraint self-check for migrations. Run against an EMPTY database after
+-- applying backend/app/migrations/*.sql:
+--   psql -v ON_ERROR_STOP=1 -f backend/tests/schema_check.sql
+-- Everything runs in one transaction and is rolled back.
+BEGIN;
+
+CREATE FUNCTION pg_temp.expect_error(stmt text, needle text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    EXECUTE stmt;
+    RAISE EXCEPTION 'expected failure did not happen: %', stmt;
+EXCEPTION WHEN others THEN
+    IF SQLERRM LIKE 'expected failure%' OR position(needle IN SQLERRM) = 0 THEN
+        RAISE EXCEPTION 'wrong outcome for [%]: %', stmt, SQLERRM;
+    END IF;
+END $$;
+
+-- Course lifecycle
+INSERT INTO courses (id, name) VALUES (1, 'c');
+SELECT pg_temp.expect_error($$UPDATE courses SET state = 'ready' WHERE id = 1$$, 'only by inserting');
+INSERT INTO course_events (course_id, from_state, to_state, reason) VALUES (1, 'created', 'ingesting', 'upload');
+SELECT pg_temp.expect_error($$INSERT INTO course_events (course_id, from_state, to_state, reason) VALUES (1, 'ingesting', 'ready', 'x')$$, 'illegal course transition');
+SELECT pg_temp.expect_error($$INSERT INTO course_events (course_id, from_state, to_state, reason) VALUES (1, 'created', 'ingesting', 'x')$$, 'stale course transition');
+INSERT INTO course_events (course_id, from_state, to_state, reason) VALUES (1, 'ingesting', 'building_taxonomy', 'x');
+SELECT pg_temp.expect_error($$INSERT INTO course_events (course_id, from_state, to_state, reason) VALUES (1, 'building_taxonomy', 'filling_bank', 'x')$$, 'courses_check');
+INSERT INTO taxonomy_versions (id, course_id, version, status, config, activated_at) VALUES (1, 1, 1, 'activated', '{}', now());
+UPDATE courses SET active_taxonomy_version_id = 1 WHERE id = 1;
+INSERT INTO course_events (course_id, from_state, to_state, reason) VALUES (1, 'building_taxonomy', 'filling_bank', 'x');
+
+-- Verification levels are computed from models and families
+INSERT INTO model_configs (id, kind, name, family, version) VALUES
+    (1, 'llm', 'qwen-14b', 'qwen', '1'), (2, 'llm', 'qwen-7b', 'qwen', '1'),
+    (3, 'llm', 'gemma-12b', 'gemma', '1'), (4, 'parser', 'docling', 'docling', '2');
+INSERT INTO prompts (id, name, version, sha256, template) VALUES (1, 'p', 1, 'h', 't');
+INSERT INTO model_runs (id, model_id, role, prompt_id, input_sha256, status) VALUES
+    (1, 1, 'gen', 1, 'a', 'ok'), (2, 1, 'verify', 1, 'b', 'ok'), (3, 2, 'verify', 1, 'c', 'ok'), (4, 3, 'verify', 1, 'd', 'ok');
+INSERT INTO model_runs (id, model_id, role, input_sha256, status) VALUES (5, 4, 'parse', 'e', 'ok');
+INSERT INTO verifications (id, target_kind, generator_run_id, generator_model_id, generator_family,
+                           verifier_run_id, verifier_model_id, verifier_family, passed) VALUES
+    (1, 'question', 1, 1, 'qwen', 2, 1, 'qwen', true),
+    (2, 'question', 1, 1, 'qwen', 3, 2, 'qwen', true),
+    (3, 'question', 1, 1, 'qwen', 4, 3, 'gemma', true);
+DO $$ BEGIN
+    IF (SELECT array_agg(level ORDER BY id) FROM verifications) <> '{1,2,3}' THEN
+        RAISE EXCEPTION 'verification levels wrong';
+    END IF;
+END $$;
+SELECT pg_temp.expect_error($$INSERT INTO verifications (id, target_kind, generator_run_id, generator_model_id, generator_family, verifier_run_id, verifier_model_id, verifier_family, passed) VALUES (99, 'question', 1, 1, 'llama', 4, 3, 'gemma', true)$$, 'foreign key');
+SELECT pg_temp.expect_error($$INSERT INTO verifications (id, target_kind, generator_run_id, generator_model_id, generator_family, verifier_run_id, verifier_model_id, verifier_family, passed) VALUES (99, 'question', 1, 1, 'qwen', 1, 1, 'qwen', true)$$, 'verifications_check');
+SELECT pg_temp.expect_error($$UPDATE verifications SET passed = false WHERE id = 1$$, 'append-only');
+SELECT pg_temp.expect_error($$UPDATE model_runs SET output = '{}' WHERE id = 1$$, 'append-only');
+
+-- Content origin: location and provenance
+INSERT INTO sources (id, course_id, kind, filename, path, sha256, bytes) VALUES (1, 1, 'pdf', 'a.pdf', 'p', 'h', 10);
+INSERT INTO content_units (id, course_id, origin, modality, source_id, text, content_sha256, page, bbox, order_idx, ingest_key, extraction_run_id)
+    VALUES (1, 1, 'source', 'text', 1, 'hello', 'h', 1, '{0,0,1,1}', 1, 'p1b1', 5);
+INSERT INTO content_units (id, course_id, origin, modality, text, content_sha256, model_run_id)
+    VALUES (2, 1, 'generated', 'note', 'note', 'h', 1);
+SELECT pg_temp.expect_error($$INSERT INTO content_units (id, course_id, origin, modality, source_id, text, content_sha256, page, order_idx, ingest_key, extraction_run_id) VALUES (99, 1, 'source', 'text', 1, 'x', 'h', 1, 2, 'p1b2', 5)$$, 'check constraint');
+SELECT pg_temp.expect_error($$INSERT INTO content_units (id, course_id, origin, modality, source_id, text, content_sha256, page, bbox, order_idx, ingest_key) VALUES (99, 1, 'derived', 'figure', 1, 'x', 'h', 1, '{0,0,1,1}', 2, 'p1f1')$$, 'check constraint');
+SELECT pg_temp.expect_error($$INSERT INTO content_units (id, course_id, origin, modality, text, content_sha256, model_run_id, page) VALUES (99, 1, 'generated', 'note', 'n', 'h', 1, 3)$$, 'check constraint');
+
+-- Generated units cannot be evidence
+INSERT INTO questions (id, course_id, taxonomy_version_id, type, stem, explanation, difficulty_label, b, b_var, signature, generator_run_id)
+    VALUES (1, 1, 1, 'short', 's', 'e', 'easy', -1, 1, 'sig', 1);
+SELECT pg_temp.expect_error($$INSERT INTO question_sources VALUES (1, 2, 'generated')$$, 'check constraint');
+SELECT pg_temp.expect_error($$INSERT INTO question_sources VALUES (1, 2, 'source')$$, 'foreign key');
+INSERT INTO question_sources VALUES (1, 1, 'source');
+
+-- Accepted prerequisite edges stay acyclic
+INSERT INTO concepts (id, taxonomy_version_id, kind, name, syllabus_order) VALUES
+    (1, 1, 'concept', 'A', 1), (2, 1, 'concept', 'B', 2), (3, 1, 'concept', 'C', 3);
+INSERT INTO thresholds (id, name, model_id, value, method) VALUES (1, 'edge_confidence', 3, 0.7, 'provisional');
+INSERT INTO concept_edges (taxonomy_version_id, src, dst, status, candidate_sources, confidence, verification_id, threshold_id) VALUES
+    (1, 1, 2, 'accepted', '{structural}', 0.9, 3, 1), (1, 2, 3, 'accepted', '{llm,semantic}', 0.9, 3, 1);
+SELECT pg_temp.expect_error($$INSERT INTO concept_edges (taxonomy_version_id, src, dst, status, candidate_sources, confidence, verification_id, threshold_id) VALUES (1, 3, 1, 'accepted', '{llm}', 0.9, 3, 1)$$, 'prerequisite cycle');
+INSERT INTO concept_edges (taxonomy_version_id, src, dst, status, candidate_sources, confidence, verification_id) VALUES (1, 3, 1, 'rejected', '{llm}', 0.2, 3);
+SELECT pg_temp.expect_error($$UPDATE concept_edges SET status = 'accepted', threshold_id = 1 WHERE src = 3$$, 'prerequisite cycle');
+
+-- Jobs: one active job per dedupe key; running requires a lease
+INSERT INTO jobs (id, kind, course_id, taxonomy_version_id, dedupe_key) VALUES (1, 'fill_bank', 1, 1, 'k');
+SELECT pg_temp.expect_error($$INSERT INTO jobs (id, kind, course_id, taxonomy_version_id, dedupe_key) VALUES (99, 'fill_bank', 1, 1, 'k')$$, 'jobs_dedupe_active');
+SELECT pg_temp.expect_error($$UPDATE jobs SET status = 'running' WHERE id = 1$$, 'jobs_check');
+
+-- Deleting a course cascades through append-only tables
+INSERT INTO model_runs (id, model_id, role, input_sha256, status, job_id) VALUES (6, 4, 'parse', 'f', 'ok', 1);
+DELETE FROM courses WHERE id = 1;
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM content_units) OR EXISTS (SELECT 1 FROM model_runs WHERE job_id IS NOT NULL) THEN
+        RAISE EXCEPTION 'course delete did not cascade';
+    END IF;
+END $$;
+
+SELECT 'schema_check passed' AS result;
+ROLLBACK;

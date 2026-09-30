@@ -1,0 +1,13 @@
+.env
+data/*
+!data/.gitkeep
+eval/results/*
+!eval/results/.gitkeep
+__pycache__/
+*.egg-info/
+.venv/
+node_modules/
+frontend/dist/
+Track D.pdf
+plan.md 
+SPEC.md
