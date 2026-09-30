@@ -4,6 +4,7 @@ template that has all migrations applied, so tests are isolated and can run any 
 
 import os
 import uuid
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -96,6 +97,36 @@ def make_settings():
     return make
 
 
+ROOT = Path(__file__).resolve().parents[2]
+CORPUS = ROOT / "eval" / "gold" / "corpus" / "intro_ml.pdf"
+
+
+@pytest.fixture
+def stack(dsn, pool, make_settings, tmp_path):
+    """Settings + Models wired to the fakes, a worker for ingest_source, and the course PDF."""
+    from fakes import FakeChat, FakeEmbedder, FakeReranker
+
+    from app.ingest.jobs import make_ingest_source
+    from app.llm import Models
+    from app.worker import Worker
+
+    class Stack:
+        pass
+
+    st = Stack()
+    st.settings = make_settings(
+        database_url=dsn, data_dir=str(tmp_path / "data"), allow_provisional_thresholds=True,
+        parser={"kind": "parser", "name": "pymupdf", "family": "pymupdf", "version": "1"},
+        job_lease_seconds=4, job_heartbeat_seconds=1, job_backoff_base_seconds=0)
+    st.pool, st.chat, st.embedder, st.reranker = pool, FakeChat(), FakeEmbedder(), FakeReranker()
+    st.models = Models(st.settings, pool, chat=st.chat, embedder=st.embedder, reranker=st.reranker)
+    st.worker = Worker(pool, st.settings, handlers={"ingest_source": make_ingest_source(st.settings, st.models)},
+                       name="test-worker")
+    st.factory = lambda s, p: Models(s, p, chat=st.chat, embedder=st.embedder, reranker=st.reranker)
+    st.pdf = CORPUS
+    return st
+
+
 @pytest.fixture
 def course(conn):
     row = conn.execute("INSERT INTO courses (name) VALUES ('c') RETURNING *").fetchone()
@@ -111,3 +142,22 @@ def make_serving(conn, course_id: int) -> int:
     conn.execute("UPDATE courses SET active_taxonomy_version_id = %s WHERE id = %s", (tv, course_id))
     conn.commit()
     return tv
+
+
+@pytest.fixture
+def ingest(stack):
+    """ingest(pdf_path_or_bytes, course_id=None, name=..) -> (course_id, source_id): upload + run the worker."""
+    import io
+
+    from app import sources
+
+    def do(pdf, course_id=None, name="intro_ml.pdf"):
+        data = Path(pdf).read_bytes() if isinstance(pdf, (str, Path)) else pdf
+        with stack.pool.connection() as c:
+            if course_id is None:
+                course_id = c.execute("INSERT INTO courses (name) VALUES ('c') RETURNING id").fetchone()["id"]
+        up = sources.save_upload(stack.pool, stack.settings, course_id, name, io.BytesIO(data))
+        while stack.worker.run_once():
+            pass
+        return course_id, up.source["id"]
+    return do

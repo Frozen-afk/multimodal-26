@@ -1,7 +1,8 @@
 # Development
 
-Foundation (slice 1A): database, migrations, course lifecycle, durable job queue, worker, health endpoints.
-Design source: `SPEC.md` §3 (data model), §5.0 (jobs).
+Slice 1: foundation (database, migrations, lifecycle, durable jobs, worker), model/prompt registry, PDF ingestion, hybrid
+retrieval, grounded chat with claim verification, the Slice 1 API and the React frontend. No taxonomy, graph, quizzes or other modalities.
+Design source: `SPEC.md` §2, §3, §5, §7, §8, §11.
 
 ## Setup
 
@@ -77,3 +78,50 @@ def ingest_source(ctx: JobContext) -> None:
 ```
 
 If the handler returns without calling `ctx.finish`, the worker marks the job succeeded. Handlers must be safe to re-run from the start or from `ctx.job["checkpoint"]`. Call `ctx.check_lease()` between long steps. A worker claims only kinds it has handlers for.
+
+## Slice 1 pipeline
+
+```
+POST /courses/{id}/sources -> sources row + ingest_source job (one transaction; course created|failed -> ingesting)
+worker: parse (pymupdf | docling) -> page-bounded chunks -> embed (batches of 32) -> upsert units + checkpoint
+        (one fenced transaction per >=32 chunks) -> last commit: retire leftovers, source ready, job succeeded
+POST /chat -> retrieval.search (FTS + vector + RRF + rerank + sufficiency) -> grounding.answer -> Answer
+```
+
+- **Models** (`app/llm.py`, `app/registry.py`): `Models.complete(role, prompt, variables, schema)` renders the pinned prompt, asks for
+  JSON-schema output, validates, retries once, and writes `model_runs`. Verifier calls pass `fresh=True`. Embedding and rerank run
+  in-process (bge-m3, bge-reranker-v2-m3; install `FlagEmbedding`), lazily on first use. Startup syncs `model_configs` and `prompts`
+  and fails on a family change or an edited template.
+- **Uploads** (`app/sources.py`): `.pdf` only for now, magic-byte check, 200 MB cap enforced while streaming, parse-open check,
+  generated storage path, sha256 duplicate detection per course.
+- **Ingestion** (`app/ingest/`): coordinates are PDF points, origin top-left. Killing the worker mid-ingest is safe: after the lease
+  expires the reaper requeues the job, and it resumes at `checkpoint.next_page`; units are upserted by `(source_id, ingest_key)`.
+- **Chat rule for Slice 1:** there is no taxonomy stage yet, so a course whose first source is `ready` stays in `ingesting` and may chat.
+  `POST /chat` without `student_id` uses one shared "Demo student" row (students/intake arrive in slice 3).
+- Thresholds: the sufficiency threshold comes from `thresholds` (per reranker). Without a calibrated row, `ALLOW_PROVISIONAL_THRESHOLDS=true`
+  seeds a provisional one (0.35) and records its id on every retrieval; otherwise chat returns 503.
+
+## Frontend (`frontend/`)
+
+Vite + React + TypeScript, `react-router`, `pdfjs-dist`. The dev server proxies `/api/*` to the backend (`API_URL`, default `http://localhost:8000`).
+
+```bash
+cd frontend && npm install
+npm run dev          # http://localhost:5173
+npm run typecheck && npm test && npm run build
+```
+
+Screens: **Upload** (create course, drop a PDF, per-source progress polled every 2 s, retry on dead jobs, state badge) and **Chat**
+(claims with citation chips; click a chip to open the PDF page with the cited region highlighted; refusal state with nearest material;
+"Outside your course material" box when enabled; derived units labelled "AI description").
+
+## Running with real models
+
+```bash
+docker compose up -d db && cp .env.example .env     # point LLM_BASE_URL at vLLM/Ollama, set PARSER__NAME
+cd backend && pip install -e '.[dev]'
+uvicorn app.main:app & python -m app.worker
+```
+
+The automated tests use deterministic fakes for the LLM, embedder and reranker (`backend/tests/fakes.py`), so they check plumbing and
+fail-closed rules, not answer quality.

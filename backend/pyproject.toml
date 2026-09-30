@@ -22,7 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 eval = ["ragas", "scipy", "pandas"]
-dev = ["pytest", "httpx"]
+dev = ["pytest", "httpx", "ruff"]
 
 [build-system]
 requires = ["setuptools"]

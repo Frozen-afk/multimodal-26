@@ -171,8 +171,13 @@ def main() -> None:
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
+    from app.ingest.jobs import make_ingest_source
+    from app.llm import Models
+
+    models = Models(settings, pool)  # registry sync: fails startup on a model/prompt mismatch
+    handlers = {**HANDLERS, "ingest_source": make_ingest_source(settings, models)}
     try:
-        Worker(pool, settings).run(stop)
+        Worker(pool, settings, handlers=handlers).run(stop)
     finally:
         db.close_pool()
 

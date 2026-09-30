@@ -1,2 +1,185 @@
-"""PDF/PPTX -> content_units. PPTX converted by `soffice --headless --convert-to pdf`.
-Docling for text/table/figure blocks with page + bbox. SPEC §5.1."""
+"""PDF -> located blocks -> page-bounded chunks. SPEC §5.1.
+
+Two parsers, chosen by PARSER__NAME: `docling` (layout model) and `pymupdf`
+(text blocks plus `find_tables`, no model download). The configured name is what
+the parse run records, so a missing Docling install fails loudly; there is no
+silent fallback. Coordinates are PDF points with the origin at the top-left of the
+page, the same convention as PyMuPDF and the frontend overlay (PDF.js viewport x scale).
+
+Chunking never crosses a page, so a citation always names one page. PPTX (slide =
+page) and figures come in slice 4.
+"""
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+MAX_CHUNK_TOKENS = 350
+TOKENS_PER_WORD = 1.3   # ponytail: word-count heuristic instead of a tokenizer; chunks are ~350 +/- 30%
+BBox = tuple[float, float, float, float]
+
+
+class ParseError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Block:
+    page: int               # 1-based
+    kind: str               # 'text' | 'table'
+    text: str
+    bbox: BBox
+
+
+@dataclass(frozen=True)
+class Chunk:
+    page: int
+    modality: str           # 'text' | 'table'
+    text: str
+    bbox: BBox
+    key: str                # ingest_key, deterministic: p{page}:b{ordinal on page}
+
+
+def est_tokens(text: str) -> int:
+    return int(len(text.split()) * TOKENS_PER_WORD) + 1
+
+
+def parse_pdf(path: Path, parser: str) -> tuple[list[Block], int]:
+    """Returns (blocks in reading order, page count)."""
+    if parser == "pymupdf":
+        return _parse_pymupdf(path)
+    if parser == "docling":
+        return _parse_docling(path)
+    raise ParseError(f"unknown parser {parser!r}; expected 'docling' or 'pymupdf'")
+
+
+def _clean(text: str) -> str:
+    text = re.sub(r"-\n(?=[a-z])", "", text)            # hyphenated line breaks
+    return re.sub(r"[ \t\r\f\v]*\n[ \t\r\f\v]*", " ", text).strip()
+
+
+def _valid(b: BBox) -> bool:
+    return all(x == x and abs(x) < 1e6 for x in b) and b[2] > b[0] and b[3] > b[1]
+
+
+def _parse_pymupdf(path: Path) -> tuple[list[Block], int]:
+    import pymupdf
+    blocks: list[Block] = []
+    try:
+        doc = pymupdf.open(path)
+    except Exception as e:
+        raise ParseError(f"cannot open PDF: {e}") from e
+    with doc:
+        if doc.needs_pass:
+            raise ParseError("PDF is encrypted")
+        for page in doc:
+            tables = []
+            try:
+                tables = list(page.find_tables().tables)
+            except Exception:  # noqa: BLE001 - table detection is best effort; text still extracts
+                tables = []
+            boxes = [tuple(t.bbox) for t in tables]
+            items: list[Block] = []
+            for x0, y0, x1, y1, text, _no, btype in page.get_text("blocks", sort=True):
+                if btype != 0:
+                    continue
+                cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+                if any(bx0 <= cx <= bx1 and by0 <= cy <= by1 for bx0, by0, bx1, by1 in boxes):
+                    continue  # part of a table: emitted once, as the table
+                text = _clean(text)
+                if text and _valid((x0, y0, x1, y1)):
+                    items.append(Block(page.number + 1, "text", text, (x0, y0, x1, y1)))
+            for t, box in zip(tables, boxes, strict=True):
+                md = (t.to_markdown() or "").strip()
+                if md and _valid(box):
+                    items.append(Block(page.number + 1, "table", md, box))
+            items.sort(key=lambda b: (b.bbox[1], b.bbox[0]))
+            blocks.extend(items)
+        return blocks, doc.page_count
+
+
+TEXT_LABELS = {"text", "paragraph", "section_header", "list_item", "caption", "footnote", "title", "formula", "code"}
+
+
+def _parse_docling(path: Path) -> tuple[list[Block], int]:
+    try:
+        from docling.document_converter import DocumentConverter
+    except ImportError as e:
+        raise ParseError("PARSER__NAME=docling but docling is not installed") from e
+    try:
+        doc = DocumentConverter().convert(str(path)).document
+    except Exception as e:
+        raise ParseError(f"docling failed: {e}") from e
+    blocks: list[Block] = []
+    for item, _level in doc.iterate_items():
+        label = str(getattr(item.label, "value", item.label))
+        if not item.prov or (label not in TEXT_LABELS and label != "table"):
+            continue
+        prov = item.prov[0]
+        page_h = doc.pages[prov.page_no].size.height
+        bb = prov.bbox.to_top_left_origin(page_height=page_h)
+        box = (float(bb.l), float(bb.t), float(bb.r), float(bb.b))
+        if label == "table":
+            text = item.export_to_markdown(doc).strip()
+            kind = "table"
+        else:
+            text, kind = _clean(getattr(item, "text", "") or ""), "text"
+        if text and _valid(box):
+            blocks.append(Block(prov.page_no, kind, text, box))
+    return blocks, len(doc.pages)
+
+
+def _union(boxes: list[BBox]) -> BBox:
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+def _split_sentences(text: str, limit: int) -> list[str]:
+    """Split one oversized block at sentence ends into pieces of at most `limit` tokens (words if no ends)."""
+    pieces, cur = [], ""
+    for s in re.split(r"(?<=[.!?])\s+", text):
+        if est_tokens(s) > limit:  # one giant sentence: cut by words
+            words = s.split()
+            step = max(1, int(limit / TOKENS_PER_WORD))
+            parts = [" ".join(words[i:i + step]) for i in range(0, len(words), step)]
+        else:
+            parts = [s]
+        for p in parts:
+            if cur and est_tokens(cur + " " + p) > limit:
+                pieces.append(cur)
+                cur = p
+            else:
+                cur = f"{cur} {p}".strip()
+    if cur:
+        pieces.append(cur)
+    return pieces
+
+
+def chunk_blocks(blocks: list[Block], max_tokens: int = MAX_CHUNK_TOKENS) -> list[Chunk]:
+    """Merge consecutive text blocks on one page up to max_tokens; tables stand alone; never cross pages."""
+    chunks: list[Chunk] = []
+    by_page: dict[int, list[Block]] = {}
+    for b in blocks:
+        by_page.setdefault(b.page, []).append(b)
+    for page in sorted(by_page):
+        out: list[tuple[str, str, BBox]] = []
+        buf: list[Block] = []
+
+        def flush():
+            if buf:
+                out.append(("text", "\n".join(b.text for b in buf), _union([b.bbox for b in buf])))
+                buf.clear()
+
+        for b in by_page[page]:
+            if b.kind == "table":
+                flush()
+                out.append(("table", b.text, b.bbox))
+            elif est_tokens(b.text) > max_tokens:
+                flush()
+                out.extend(("text", piece, b.bbox) for piece in _split_sentences(b.text, max_tokens))
+            else:
+                if buf and est_tokens("\n".join(x.text for x in buf) + "\n" + b.text) > max_tokens:
+                    flush()
+                buf.append(b)
+        flush()
+        chunks.extend(Chunk(page, mod, text, bbox, f"p{page}:b{i}") for i, (mod, text, bbox) in enumerate(out))
+    return chunks

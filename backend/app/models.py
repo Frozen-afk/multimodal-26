@@ -135,6 +135,11 @@ class ScoredUnit(BaseModel):
     rerank_score: float | None = None
 
 
+class SufficiencyCheck(BaseModel):
+    """verify output: can the question be answered from the passages alone?"""
+    sufficient: bool
+
+
 # --- Grounded answers ----------------------------------------------------------
 
 class DraftClaim(BaseModel):

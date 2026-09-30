@@ -1,0 +1,7 @@
+{
+  "frozen": true,
+  "sha256": {
+    "corpus/intro_ml.pdf": "b5dfae7a052ba299c2f30d298cc235694cfeef9fda3f516a68e76570ce64e847",
+    "heldout/rag.jsonl": "69663c81cf88977a50e6d3ddf2843b0567633840aebb903d077b8e389a0c7462"
+  }
+}

@@ -1,10 +1,338 @@
-"""LLM access by role, never by model name.
+"""Role-based model access with run recording. SPEC §2.1.
 
-    complete(role, messages, schema=None) -> str | BaseModel
-    role in {"gen", "verify", "vlm", "judge"}; model per role from config.
-    schema given -> response_format json_schema (constrained decoding), then
-    model_validate; one retry with the validation error appended.
+    complete(role, prompt_name, variables, schema) -> Completion   gen / verify / vlm / judge
+    embed(texts) -> vectors                                         bge-m3, in-process
+    rerank(query, texts) -> scores                                  bge-reranker-v2-m3, in-process
 
-Also: embed(texts) -> list[vector] (bge-m3, in-process),
-      rerank(query, texts) -> list[float] (bge-reranker-v2-m3, in-process).
+Code names a role, never a model. Every call writes `model_runs` rows: one per LLM
+call, one per embed/rerank batch. A completion whose (model, prompt, input hash)
+matches an `ok` run returns the stored output unless `fresh=True`. Verifier calls
+always set `fresh=True` so a check is never a replay.
 """
+
+import hashlib
+import json
+import logging
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any, Protocol, TypeVar
+
+import psycopg
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+from pydantic import BaseModel, ValidationError
+
+from app import registry
+from app.config import Settings
+
+log = logging.getLogger("llm")
+
+EMBED_DIM = 1024          # content_units.embedding is vector(1024); another dimension needs a migration
+EMBED_BATCH = 32
+T = TypeVar("T", bound=BaseModel)
+LLM_ROLES = ("gen", "verify", "vlm", "judge")
+
+
+class LLMError(RuntimeError):
+    """The endpoint or a local model failed; nothing usable came back."""
+
+
+class InvalidOutput(LLMError):
+    """The model answered, but not in the requested schema, even after one retry."""
+
+
+@dataclass
+class ChatReply:
+    text: str
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+
+
+class ChatClient(Protocol):
+    def chat(self, *, model: str, messages: list[dict], response_format: dict | None,
+             temperature: float, seed: int) -> ChatReply: ...
+
+
+class Embedder(Protocol):
+    def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+
+class Reranker(Protocol):
+    def score(self, query: str, texts: list[str]) -> list[float]: ...
+
+
+class OpenAIChat:
+    """OpenAI-compatible endpoint (vLLM or Ollama)."""
+
+    def __init__(self, base_url: str, api_key: str):
+        from openai import OpenAI
+        self._client = OpenAI(base_url=base_url, api_key=api_key, max_retries=2, timeout=180)
+
+    def chat(self, *, model, messages, response_format, temperature, seed) -> ChatReply:
+        kwargs: dict[str, Any] = {"model": model, "messages": messages, "temperature": temperature, "seed": seed}
+        if response_format:
+            kwargs["response_format"] = response_format
+        r = self._client.chat.completions.create(**kwargs)
+        usage = r.usage
+        return ChatReply(r.choices[0].message.content or "",
+                         usage.prompt_tokens if usage else None, usage.completion_tokens if usage else None)
+
+
+class BgeM3Embedder:
+    """BAAI/bge-m3 dense vectors (1024-d, normalised), loaded on first use."""
+
+    def __init__(self, name: str):
+        self.name, self._model = name, None
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        if self._model is None:
+            from FlagEmbedding import BGEM3FlagModel
+            self._model = BGEM3FlagModel(self.name, use_fp16=_has_cuda())
+        out = self._model.encode(texts, batch_size=EMBED_BATCH, max_length=512)["dense_vecs"]
+        return [[float(x) for x in v] for v in out]
+
+
+class BgeReranker:
+    """BAAI/bge-reranker-v2-m3 cross-encoder. Scores are sigmoid-normalised to 0..1."""
+
+    def __init__(self, name: str):
+        self.name, self._model = name, None
+
+    def score(self, query: str, texts: list[str]) -> list[float]:
+        if not texts:
+            return []
+        if self._model is None:
+            from FlagEmbedding import FlagReranker
+            self._model = FlagReranker(self.name, use_fp16=_has_cuda())
+        out = self._model.compute_score([[query, t] for t in texts], normalize=True)
+        return [float(x) for x in (out if isinstance(out, list) else [out])]
+
+
+def _has_cuda() -> bool:
+    try:
+        import torch
+        return bool(torch.cuda.is_available())
+    except ImportError:
+        return False
+
+
+@dataclass
+class RunRecord:
+    """A model call before it is written. Compute outside a transaction, record inside one."""
+    role: str
+    params: dict
+    input_sha256: str
+    output: Any = None
+    status: str = "ok"
+    error: str | None = None
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    latency_ms: int | None = None
+    prompt_id: int | None = None
+
+
+@dataclass
+class Completion:
+    output: Any               # BaseModel when a schema was given, else str
+    run_id: int
+    model_id: int
+    reused: bool = False
+    text: str = field(default="", repr=False)
+
+
+def sha256_json(obj: Any) -> str:
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def vec_literal(v: list[float]) -> str:
+    """pgvector text form, passed as `%s::vector`."""
+    return "[" + ",".join(f"{x:.7g}" for x in v) + "]"
+
+
+_VAR = re.compile(r"\{\{(\w+)\}\}")
+
+
+def render(template: str, variables: dict[str, str]) -> list[dict]:
+    """Fill {{name}} slots in one pass (values are never re-scanned). A `===USER===` line splits system and user."""
+    def fill(text: str) -> str:
+        def sub(m: re.Match) -> str:
+            if m.group(1) not in variables:
+                raise KeyError(f"prompt variable {m.group(1)!r} not supplied")
+            return str(variables[m.group(1)])
+        return _VAR.sub(sub, text)
+
+    if "\n===USER===\n" in template:
+        system, user = template.split("\n===USER===\n", 1)
+        return [{"role": "system", "content": fill(system)}, {"role": "user", "content": fill(user)}]
+    return [{"role": "user", "content": fill(template)}]
+
+
+def _json_text(text: str) -> str:
+    t = text.strip()
+    m = re.match(r"^```(?:json)?\s*(.*?)\s*```$", t, re.S)
+    return m.group(1) if m else t
+
+
+class Models:
+    def __init__(self, settings: Settings, pool: ConnectionPool, *, chat: ChatClient | None = None,
+                 embedder: Embedder | None = None, reranker: Reranker | None = None):
+        self.settings, self.pool = settings, pool
+        self._chat, self._embedder, self._reranker = chat, embedder, reranker
+        with pool.connection() as conn:
+            self.registry = registry.sync(conn, settings)
+
+    # --- backends (lazy, so importing or starting the API never loads a model) ---
+    @property
+    def chat_client(self) -> ChatClient:
+        if self._chat is None:
+            self._chat = OpenAIChat(self.settings.llm_base_url, self.settings.llm_api_key)
+        return self._chat
+
+    @property
+    def embedder(self) -> Embedder:
+        if self._embedder is None:
+            self._embedder = BgeM3Embedder(self.settings.embed.name)
+        return self._embedder
+
+    @property
+    def reranker(self) -> Reranker:
+        if self._reranker is None:
+            self._reranker = BgeReranker(self.settings.rerank.name)
+        return self._reranker
+
+    def model_id(self, role: str) -> int:
+        return self.registry.model_ids["parser" if role == "parse" else role]
+
+    def spec(self, role: str):
+        return getattr(self.settings, role)
+
+    # --- run recording ---
+    def record(self, conn: psycopg.Connection, rec: RunRecord, job_id: int | None = None) -> int:
+        return conn.execute(
+            """INSERT INTO model_runs (model_id, role, prompt_id, params, input_sha256, output, status, error,
+                                       tokens_in, tokens_out, latency_ms, job_id)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+            (self.model_id(rec.role), rec.role, rec.prompt_id, Jsonb(rec.params), rec.input_sha256,
+             None if rec.output is None else Jsonb(rec.output), rec.status, rec.error,
+             rec.tokens_in, rec.tokens_out, rec.latency_ms, job_id)).fetchone()["id"]
+
+    def _record_now(self, rec: RunRecord, conn: psycopg.Connection | None, job_id: int | None) -> int:
+        if conn is not None:
+            return self.record(conn, rec, job_id)
+        with self.pool.connection() as c:
+            return self.record(c, rec, job_id)
+
+    def find_run(self, conn: psycopg.Connection, role: str, input_sha256: str, prompt_id: int | None = None) -> dict | None:
+        return conn.execute(
+            """SELECT * FROM model_runs WHERE model_id = %s AND prompt_id IS NOT DISTINCT FROM %s
+                      AND input_sha256 = %s AND status = 'ok' ORDER BY id DESC LIMIT 1""",
+            (self.model_id(role), prompt_id, input_sha256)).fetchone()
+
+    # --- LLM ---
+    def complete(self, role: str, prompt_name: str, variables: dict[str, str], schema: type[T] | None = None, *,
+                 fresh: bool = False, job_id: int | None = None, conn: psycopg.Connection | None = None,
+                 temperature: float = 0.0, seed: int = 0) -> Completion:
+        if role not in LLM_ROLES:
+            raise ValueError(f"{role!r} is not an LLM role")
+        prompt_id, template = self.registry.prompts[prompt_name]
+        messages = render(template, variables)
+        model_id = self.model_id(role)
+        params = {"temperature": temperature, "seed": seed, "schema": schema.__name__ if schema else None,
+                  "prompt": prompt_name}
+        input_sha = sha256_json({"messages": messages, "params": params})
+
+        if not fresh:
+            def lookup(c: psycopg.Connection) -> dict | None:
+                return self.find_run(c, role, input_sha, prompt_id)
+            if conn is not None:
+                hit = lookup(conn)
+            else:
+                with self.pool.connection() as c:
+                    hit = lookup(c)
+            if hit is not None:
+                try:
+                    out = schema.model_validate(hit["output"]) if schema else hit["output"]["text"]
+                    return Completion(out, hit["id"], model_id, reused=True)
+                except (ValidationError, KeyError, TypeError):
+                    pass  # stored output no longer fits the schema: call the model again
+
+        response_format = None
+        if schema:
+            response_format = {"type": "json_schema", "json_schema": {
+                "name": schema.__name__, "schema": schema.model_json_schema(), "strict": True}}
+        convo = list(messages)
+        last_error = ""
+        for attempt in (1, 2):
+            t0 = time.monotonic()
+            try:
+                reply = self.chat_client.chat(model=self.spec(role).name, messages=convo,
+                                              response_format=response_format, temperature=temperature, seed=seed)
+            except Exception as e:
+                self._record_now(RunRecord(role, {**params, "attempt": attempt}, input_sha, status="error",
+                                           error=f"{type(e).__name__}: {e}", prompt_id=prompt_id,
+                                           latency_ms=int((time.monotonic() - t0) * 1000)), conn, job_id)
+                raise LLMError(f"{role} call failed: {type(e).__name__}: {e}") from e
+            latency = int((time.monotonic() - t0) * 1000)
+            rec = RunRecord(role, {**params, "attempt": attempt}, input_sha, tokens_in=reply.tokens_in,
+                            tokens_out=reply.tokens_out, latency_ms=latency, prompt_id=prompt_id)
+            if schema is None:
+                rec.output = {"text": reply.text}
+                run_id = self._record_now(rec, conn, job_id)
+                return Completion(reply.text, run_id, model_id, text=reply.text)
+            try:
+                parsed = schema.model_validate_json(_json_text(reply.text))
+            except ValidationError as e:
+                last_error = str(e)
+                rec.status, rec.error, rec.output = "invalid_output", last_error[:2000], {"text": reply.text[:4000]}
+                self._record_now(rec, conn, job_id)
+                convo = [*messages, {"role": "assistant", "content": reply.text}, {
+                    "role": "user", "content": "Your reply did not match the required JSON schema:\n"
+                                               f"{last_error[:1500]}\nReply again with valid JSON only."}]
+                continue
+            rec.output = parsed.model_dump(mode="json")
+            run_id = self._record_now(rec, conn, job_id)
+            return Completion(parsed, run_id, model_id, text=reply.text)
+        raise InvalidOutput(f"{role}/{prompt_name}: output invalid after retry: {last_error[:300]}")
+
+    # --- embeddings and reranking ---
+    def embed_batches(self, texts: list[str]) -> tuple[list[list[float]], list[RunRecord]]:
+        """Embed in batches of 32. No database access: record the returned RunRecords afterwards."""
+        vectors: list[list[float]] = []
+        recs: list[RunRecord] = []
+        for i in range(0, len(texts), EMBED_BATCH):
+            batch = texts[i:i + EMBED_BATCH]
+            t0 = time.monotonic()
+            try:
+                out = self.embedder.embed(batch)
+            except Exception as e:
+                raise LLMError(f"embed failed: {type(e).__name__}: {e}") from e
+            if len(out) != len(batch) or any(len(v) != EMBED_DIM for v in out):
+                raise LLMError(f"embedder must return {len(batch)} vectors of {EMBED_DIM} dimensions")
+            vectors.extend(out)
+            recs.append(RunRecord("embed", {"batch_size": len(batch), "dim": EMBED_DIM}, sha256_json(batch),
+                                  output={"n": len(batch)}, latency_ms=int((time.monotonic() - t0) * 1000)))
+        return vectors, recs
+
+    def embed(self, texts: list[str], *, conn: psycopg.Connection | None = None,
+              job_id: int | None = None) -> list[list[float]]:
+        vectors, recs = self.embed_batches(texts)
+        for rec in recs:
+            self._record_now(rec, conn, job_id)
+        return vectors
+
+    def rerank(self, query: str, texts: list[str], *, conn: psycopg.Connection | None = None,
+               job_id: int | None = None) -> tuple[list[float], int | None]:
+        if not texts:
+            return [], None
+        t0 = time.monotonic()
+        try:
+            scores = self.reranker.score(query, texts)
+        except Exception as e:
+            raise LLMError(f"rerank failed: {type(e).__name__}: {e}") from e
+        if len(scores) != len(texts):
+            raise LLMError("reranker returned the wrong number of scores")
+        run_id = self._record_now(
+            RunRecord("rerank", {"n": len(texts)}, sha256_json([query, texts]), output={"scores": scores},
+                      latency_ms=int((time.monotonic() - t0) * 1000)), conn, job_id)
+        return scores, run_id
