@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     parser: ModelSpec
 
     # Env: PROMPT_VERSIONS='{"answer": 1, ...}'
-    prompt_versions: dict[str, int] = {name: 1 for name in PROMPT_NAMES}
+    prompt_versions: dict[str, int] = dict.fromkeys(PROMPT_NAMES, 1)
 
     # Minimum level for a question to be served and for claim checks (SPEC §8, §10.1).
     verify_min_level: VerificationLevel = VerificationLevel.CROSS_MODEL
