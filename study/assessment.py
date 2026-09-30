@@ -1,11 +1,15 @@
+import logging
 import math
 
 from study.db import public
 from study.ingest import source_units
 from study.learner import selection_score, update
+from study.math_eval import ExpressionError, safe_eval
 from study.novelty import refresh_question_embeddings, semantic_duplicate, text_duplicate
 from study.schemas import Grade, Question, Solve, Verdict
 from study.tutor import citation, evidence_payload, learner_record
+
+log = logging.getLogger(__name__)
 
 
 def learner(db, session, course_id, learner_id):
@@ -63,6 +67,22 @@ def verify_candidate(models, question, units):
                 return None
         except ValueError:
             return None
+        # Deterministic expression check: if the generator provided a mathematical
+        # expression, evaluate it independently of either LLM's arithmetic.
+        if question.expression:
+            try:
+                computed = safe_eval(question.expression)
+                if abs(computed - float(question.answer)) > question.tolerance:
+                    log.warning(
+                        "Expression '%s' evaluates to %s but answer is %s",
+                        question.expression,
+                        computed,
+                        question.answer,
+                    )
+                    return None
+            except ExpressionError:
+                log.warning("Could not evaluate expression: %s", question.expression)
+                return None
     verdict = models.structured(
         "verifier",
         Verdict,
@@ -76,11 +96,14 @@ def verify_candidate(models, question, units):
     )
     if not verdict.supported:
         return None
+    numeric_status = "not_applicable"
+    if question.type == "numeric":
+        numeric_status = "deterministic" if question.expression else "cross-model agreement"
     return {
         "schema": "pass",
         "grounding": "pass",
         "blind_solve": "pass",
-        "numeric": "cross-model agreement" if question.type == "numeric" else "not_applicable",
+        "numeric": numeric_status,
         "difficulty": "prior",
         "generator": models.roles["generator"],
         "verifier": models.roles["verifier"],
@@ -113,7 +136,10 @@ def generate_bank(db, models, course_id, concept_ids, types, count):
                 "Generate one unambiguous question using only the supplied material. Use the requested type and "
                 "concept_id exactly. MCQ options need one correct answer and plausible misconception-tagged "
                 "distractors. Short answers need a rubric. Numeric answers must be finite decimal strings with "
-                "explicit units and a justified small tolerance. Cite supplied unit IDs. Avoid previous stems.",
+                "explicit units and a justified small tolerance. For numeric questions, also provide a mathematical "
+                "expression in the 'expression' field that evaluates to the answer using only arithmetic operators "
+                "and standard math functions (sqrt, exp, log, sin, cos, comb, factorial). "
+                "Cite supplied unit IDs. Avoid previous stems.",
                 {
                     "type": types[index % len(types)],
                     "concept_id": concept["id"],
@@ -144,14 +170,23 @@ def generate_bank(db, models, course_id, concept_ids, types, count):
                 duplicate, maximum = semantic_duplicate(vector, bank, models.roles["embedding"], threshold)
                 if duplicate:
                     continue
-                verification["novelty"] = {"status": "pass", "max_cosine": maximum, "threshold": threshold,
-                                            "embedding_model": models.roles["embedding"]}
+                verification["novelty"] = {
+                    "status": "pass",
+                    "max_cosine": maximum,
+                    "threshold": threshold,
+                    "embedding_model": models.roles["embedding"],
+                }
                 row = db.add(
                     session,
                     "question",
                     course_id,
-                    {"question": q.model_dump(), "verification": verification, "status": "approved",
-                     "embedding": vector, "embedding_model": models.roles["embedding"]},
+                    {
+                        "question": q.model_dump(),
+                        "verification": verification,
+                        "status": "approved",
+                        "embedding": vector,
+                        "embedding_model": models.roles["embedding"],
+                    },
                 )
                 approved.append(row.id)
                 existing.append(q.stem)
@@ -270,9 +305,15 @@ def grade_response(models, q, response, unit):
             raise ValueError("Enter a finite numeric value") from None
         if not math.isfinite(value):
             raise ValueError("Enter a finite numeric value")
+        # Use deterministic expression evaluation when available.
+        expected = float(q.answer)
+        if q.expression:
+            try:
+                expected = safe_eval(q.expression)
+            except ExpressionError:
+                raise ValueError("Verified numeric expression is invalid; retire this question") from None
         correct = (
-            abs(value - float(q.answer)) <= q.tolerance
-            and unit.strip().casefold() == q.unit.strip().casefold()
+            abs(value - expected) <= q.tolerance and unit.strip().casefold() == q.unit.strip().casefold()
         )
         return Grade(score=float(correct), feedback=q.rationale)
     return models.structured(

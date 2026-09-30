@@ -6,18 +6,18 @@ The implementation has started. This is working application code, but it is **no
 
 ## Run
 
-Prerequisites: Docker Compose and one or more reachable Ollama servers with installed generation, independent verification, vision and embedding models.
+Prerequisites: Docker Compose and reachable local model servers. The reference setup uses a vLLM generator and Ollama verifier, vision and embedding models; the app supports either provider per role.
 
 ```sh
 cp .env.example .env
-# Edit .env: set exact model tags and server endpoints.
-# Check installed tags on each model machine with: ollama list
+# Edit .env: set exact served model names and reachable server endpoints.
+# Check Ollama tags with `ollama list` and vLLM aliases with its /v1/models endpoint.
 docker compose up --build -d
 ```
 
 Open **http://localhost:8000**. API reference: http://localhost:8000/docs.
 
-For Docker on the same machine as Ollama, use `http://host.docker.internal:11434`. For another machine on your private network, set its reachable endpoint. `GENERATOR_URL`, `VERIFIER_URL`, `VISION_URL` and `EMBEDDING_URL` can point to different machines; blank values use `OLLAMA_URL`. Use a different verifier model family and a vision-capable model. Endpoint configuration follows the [Ollama API](https://docs.ollama.com/api/chat); structured responses use [JSON-schema output](https://docs.ollama.com/capabilities/structured-outputs).
+For Docker on the same machine as Ollama, use `http://host.docker.internal:11434`. For another machine on your private network, set its reachable endpoint. `GENERATOR_URL`, `VERIFIER_URL`, `VISION_URL` and `EMBEDDING_URL` can point to different machines; blank values use `OLLAMA_URL` for Ollama roles. A vLLM role needs its own URL. Use a different verifier model family and a vision-capable model. The default reranker also needs a reachable `/rerank` endpoint. Ollama structured responses use [JSON-schema output](https://docs.ollama.com/capabilities/structured-outputs).
 
 The app is currently a trusted local workspace, without login or tenant authorization. Compose binds the web port to localhost and keeps Postgres/Redis internal. Do not publish this configuration as a public service. Authentication and deployment hardening are release tasks in the 15-day plan.
 
@@ -52,16 +52,16 @@ The production queue is RQ. `QUEUE_MODE=inline` is for deterministic ingestion t
 | Area | Implemented | Remaining release work |
 |---|---|---|
 | Library | Upload limits, content-hash deduplication, durable queue, stage status, extraction checkpoint, retry | Live multi-format corpus testing; job timeout recovery; extraction quality thresholds |
-| Ingestion | PDF text/bbox and page vision; PPTX rendering/notes; video transcription/frame vision | Real scans, equations, diagrams, slide alignment and timestamp audits on chosen course |
-| Knowledge | Concept/topic extraction, evidence-checked prerequisite links, cycle prevention | Entity resolution, tagging quality audit, graph inspector |
-| Tutor | Hybrid lexical/dense retrieval, bounded generation/verification, refusals, cited viewer, learner context | Reranker, sufficiency calibration, latency tuning, visual QA |
-| Assessments | MCQ/short/numeric schemas, blind solve and grounding checks, approved bank, unseen selection, type mix, adaptive/diagnostic/mock modes, reports | Semantic novelty, independent numeric calculation checks, reviewer audit, calibrated difficulty |
+| Ingestion | PDF text/bbox with vision gating; PPTX rendering/notes; video transcription with scene-aware keyframes | Real scans, equations, diagrams, slide alignment and timestamp audits on chosen course |
+| Knowledge | Concept/topic extraction, embedding-assisted concept merging, evidence-checked prerequisite links, cycle prevention | Tagging quality audit and graph inspector |
+| Tutor | Hybrid lexical/dense retrieval, reranking, contextual query rewriting, bounded generation/verification, refusals, cited viewer, learner context | Sufficiency calibration, latency tuning and visual QA |
+| Assessments | MCQ/short/numeric schemas, blind solve and grounding checks, deterministic expression checks when provided, approved bank, unseen selection, type mix, adaptive/diagnostic/mock modes, reports | Reviewer audit and calibrated difficulty |
 | Learner | BKT, decay, self-rating priors, graded teach-back, idempotent updates, misconception evidence | Targeted misconception resolution, richer intake/diagnostics, longitudinal validation |
 | UI | Library, tutor/viewer, practice, reports, dashboard, responsive styles | Browser and keyboard/accessibility testing; richer loading/progress states |
-| Evaluation | Shared-policy simulator and local RAGAS runner | Human-checked gold corpus and live RAGAS run; confidence intervals/ablations |
+| Evaluation | Shared-policy simulator, draft test-set builder and local RAGAS runner | Human-checked gold corpus and live RAGAS run; confidence intervals/ablations |
 | Deployment | Compose API/worker/Postgres/Redis, environment configuration, CI | Running-container integration test, migrations, authentication, release hardening |
 
-**Current checks:** 24 tests passed; Ruff, JavaScript syntax and Compose configuration validation passed.
+**Current checks:** 40 tests passed; Ruff and Compose configuration validation passed.
 
 Automated tests use deterministic model doubles; they validate application contracts, not model accuracy. The Docker daemon was stopped during development, and browser-control permissions were unavailable, so neither container runtime nor visual verification is claimed.
 

@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 
 from study.config import Settings
 from study.main import create_app
-from study.schemas import Caption, Draft, Grade, Question, Solve, Sufficiency, Tags, Verdict
+from study.schemas import Caption, Draft, Grade, Question, RewrittenQuery, Solve, Sufficiency, Tags, Verdict
 
 
 class FakeModels:
@@ -40,9 +40,13 @@ class FakeModels:
                 ]
             )
         if schema is Sufficiency:
-            return Sufficiency(coverage="none" if "pizza" in context["question"] else "full",
-                               reason="Fixture evidence gate",
-                               evidence_ids=[u["id"] for u in context["evidence"]])
+            return Sufficiency(
+                coverage="none" if "pizza" in context["question"] else "full",
+                reason="Fixture evidence gate",
+                evidence_ids=[u["id"] for u in context["evidence"]],
+            )
+        if schema is RewrittenQuery:
+            return RewrittenQuery(query=context["message"])
         if schema is Draft:
             if "pizza" in context["query"]:
                 return Draft(answerable=False)
@@ -87,8 +91,12 @@ class FakeModels:
 @pytest.fixture
 def app_context(tmp_path):
     settings = Settings(
-        _env_file=None, data_dir=tmp_path, database_url=f"sqlite:///{tmp_path}/test.db", queue_mode="inline",
-        vector_backend="memory", reranker_enabled=False
+        _env_file=None,
+        data_dir=tmp_path,
+        database_url=f"sqlite:///{tmp_path}/test.db",
+        queue_mode="inline",
+        vector_backend="memory",
+        reranker_enabled=False,
     )
     models = FakeModels(settings)
     app = create_app(settings, models)

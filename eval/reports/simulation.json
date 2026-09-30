@@ -3,36 +3,49 @@
   "seed": 42,
   "students": 30,
   "sessions": 6,
-  "assumptions": "All arms share priors, item pool, learning dynamics and no-repeat policy. Hidden mastery and outcomes are simulated; this does not validate grading or real learning.",
+  "learning_model": "zpd_aware",
+  "assumptions": "Learning gain follows ZPD model: \u0394m \u221d (1-m)\u00b7exp(-|d-m|/\u03c4). Correct answers produce more learning than incorrect. Spaced practice provides a bonus over massed repetition. All arms share priors, item pool, and no-repeat policy. Hidden mastery and outcomes are simulated; this does not validate real learning.",
+  "parameters": {
+    "zpd_tau": 0.25,
+    "base_learning_rate": 0.03,
+    "spacing_half_life": 8,
+    "inter_session_decay": 0.02
+  },
   "arms": {
     "random": {
-      "mastery_gain": 0.20636652555509005,
+      "mastery_gain": -0.00022761102591712935,
       "gain_ci95": [
-        0.19225157599427534,
-        0.22063493759728242
+        -0.003211212535980497,
+        0.0026225363351780983
       ],
-      "brier": 0.27005868361970137,
-      "repetition_rate": 0.0
+      "gain_std": 0.008378219514101795,
+      "brier": 0.2776148842022432,
+      "repetition_rate": 0.0,
+      "final_mastery": 0.30440349530503535
     },
     "fixed": {
-      "mastery_gain": 0.20935444828495098,
+      "mastery_gain": 0.009177235660926363,
       "gain_ci95": [
-        0.19477509734655477,
-        0.2240546250489501
+        0.006207502982469811,
+        0.012299115954483445
       ],
-      "brier": 0.28783822543895143,
-      "repetition_rate": 0.0
+      "gain_std": 0.008508116178776478,
+      "brier": 0.2863381766878738,
+      "repetition_rate": 0.0,
+      "final_mastery": 0.31380834199187885
     },
     "adaptive": {
-      "mastery_gain": 0.198607518840284,
+      "mastery_gain": -0.006432748532244408,
       "gain_ci95": [
-        0.18266456886344432,
-        0.21458733889713022
+        -0.00867745156638516,
+        -0.004085026364406801
       ],
-      "brier": 0.26626634011498407,
-      "repetition_rate": 0.0
+      "gain_std": 0.006582085842261585,
+      "brier": 0.2549249206323496,
+      "repetition_rate": 0.0,
+      "final_mastery": 0.29819835779870807
     }
   },
-  "commit": "54f37a2c838909548b4ff25f9ae96e8606317da2",
+  "commit": "5ae706ddf1d63c65f7baff8350f359249583dcd5",
   "working_tree_dirty": true
 }

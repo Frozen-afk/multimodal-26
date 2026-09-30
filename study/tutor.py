@@ -1,7 +1,7 @@
 from study.ingest import source_units
 from study.models import ModelError
 from study.retrieval import retrieve_evidence, sufficiency
-from study.schemas import Draft, Verdict
+from study.schemas import Draft, RewrittenQuery, Verdict
 
 
 def learner_record(db, session, course_id, learner_id):
@@ -22,13 +22,58 @@ def citation(unit):
     }
 
 
+def rewrite_query(models, message, history):
+    """Rewrite a student message into a self-contained retrieval query.
+
+    When conversation context is available, anaphoric messages like "why?"
+    or "explain the second part" are expanded to include the referent.
+    Skipped when the message already looks self-contained.
+    """
+    if not history:
+        return message
+    # Heuristic: short messages or messages with pronouns/references benefit most.
+    if len(message.split()) > 12 and not any(w in message.lower() for w in ("it", "this", "that", "these", "those", "they", "why")):
+        return message
+    recent = []
+    for entry in history[-3:]:
+        segments = entry.get("result", {}).get("segments") or []
+        recent.append({"question": entry.get("question", ""),
+                       "answer_preview": (segments[0].get("text", "") if segments else "")[:200]})
+    rewritten = models.structured(
+        "generator",
+        RewrittenQuery,
+        "Rewrite the student's latest message into a single self-contained search query "
+        "using the conversation history for context. Preserve all technical terms exactly. "
+        "If the message is already self-contained, return it unchanged. "
+        "Set needs_retrieval=false only if this is purely conversational (e.g. 'thanks').",
+        {"history": recent, "message": message},
+    )
+    if not rewritten.needs_retrieval:
+        return message
+    return rewritten.query
+
+
 def answer(db, models, request, settings=None, vector_index=None):
     from study.config import Settings
     settings = settings or models.settings or Settings()
     units = source_units(db, request.course_id)
     if not units:
         return {"segments": [], "declined": True, "reason": "Upload and process course material first."}
-    retrieved = retrieve_evidence(units, request.message, models, settings, request.course_id, vector_index)
+
+    # Fetch history for query rewriting and context.
+    with db.transaction() as session:
+        learner = learner_record(db, session, request.course_id, request.learner_id)
+        card = learner.payload if learner else {"states": {}}
+        history = [
+            r.payload
+            for r in db.find(session, "chat", request.course_id)
+            if r.payload["learner_id"] == request.learner_id
+        ][-4:]
+
+    # Rewrite anaphoric queries using conversation history before retrieval.
+    retrieval_query = rewrite_query(models, request.message, history)
+
+    retrieved = retrieve_evidence(units, retrieval_query, models, settings, request.course_id, vector_index)
     gate = sufficiency(request.message, retrieved, models, settings)
     if gate.coverage == "none":
         result = {"segments": [], "declined": True, "reason": gate.reason,
@@ -38,14 +83,6 @@ def answer(db, models, request, settings=None, vector_index=None):
                    {"learner_id": request.learner_id, "question": request.message, "result": result})
         return result
     allowed = {u["id"]: u for u in retrieved if u["id"] in gate.evidence_ids}
-    with db.transaction() as session:
-        learner = learner_record(db, session, request.course_id, request.learner_id)
-        card = learner.payload if learner else {"states": {}}
-        history = [
-            r.payload
-            for r in db.find(session, "chat", request.course_id)
-            if r.payload["learner_id"] == request.learner_id
-        ][-4:]
     context = {
         "query": request.message,
         "mode": request.mode,

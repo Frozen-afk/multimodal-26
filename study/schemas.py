@@ -112,6 +112,7 @@ class Question(Schema):
     difficulty: float = Field(ge=0, le=1)
     tolerance: float = Field(default=0, ge=0, le=1e6)
     unit: str = Field(default="", max_length=50)
+    expression: str = Field(default="", max_length=500)
 
     @model_validator(mode="after")
     def valid_key(self):
@@ -167,6 +168,18 @@ class Intake(Schema):
     goal: str = Field(default="Understand the course", max_length=1000)
     self_rating: float = Field(default=0.3, ge=0, le=1)
     language: str = Field(default="English", max_length=80)
+
+
+class RewrittenQuery(Schema):
+    """Self-contained retrieval query derived from conversation history."""
+    query: str = Field(min_length=1, max_length=4000)
+    needs_retrieval: bool = True
+
+
+class ConceptMergeDecision(Schema):
+    """Whether two concept names refer to the same concept."""
+    same_concept: bool
+    reason: str = Field(min_length=1, max_length=500)
 
 
 class Sufficiency(Schema):
