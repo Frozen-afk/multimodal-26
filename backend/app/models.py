@@ -5,9 +5,9 @@ Pydantic validates shape only; it is never treated as verification.
 Enum values mirror the CHECK constraints in migrations/0001_initial.sql.
 """
 
-from datetime import date
+from datetime import date, datetime
 from enum import IntEnum
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -197,6 +197,22 @@ class TaxonomyStats(BaseModel):
     rejected_cycle_edges: int
 
 
+class VersionInfo(BaseModel):
+    version: int
+    status: Literal["building", "candidate", "activated", "rejected", "failed"]
+    active: bool
+    reviewer: str | None = None      # set for a version made by a taxonomy review
+
+
+class ConceptUnitOut(BaseModel):
+    """One tagged unit of a concept (the review screen needs these to split a concept)."""
+    unit_id: int
+    role: Role
+    status: Literal["accepted", "needs_review", "rejected"]
+    match_cosine: float
+    excerpt: str
+
+
 class TaxonomyOut(BaseModel):
     version: int
     status: Literal["building", "candidate", "activated", "rejected", "failed"]
@@ -208,6 +224,8 @@ class TaxonomyOut(BaseModel):
     concepts: list[ConceptOut]
     review_tags: list[TagReviewOut]
     migrations: list[MigrationOut]
+    versions: list[VersionInfo] = []         # every version of the course, oldest first
+    pending_version: int | None = None       # a version being built or waiting for activation, if any
 
 
 class GraphNode(BaseModel):
@@ -286,11 +304,22 @@ class RelevanceVerdicts(BaseModel):
     verdicts: list[RelevanceVerdict]
 
 
+class TranslatedClaim(BaseModel):
+    idx: int                         # index of the shown claim
+    text: str
+
+
+class TranslatedClaims(BaseModel):
+    """gen output for a Hindi answer: one translation per shown claim, by idx. Code checks idx and numbers."""
+    claims: list[TranslatedClaim]
+
+
 class Claim(BaseModel):
     """A shown claim. Dropped claims are stored but never returned."""
-    text: str
+    text: str                        # the student's language once translated
     kind: Literal["source", "outside"]
-    citation_ids: list[int] = []     # empty for outside claims
+    citation_ids: list[int] = []     # empty for outside claims; never touched by translation
+    original_text: str | None = None  # the grounded English text, set only when `text` is a translation
 
 
 class Answer(BaseModel):
@@ -302,6 +331,8 @@ class Answer(BaseModel):
     claims: list[Claim] = []
     citations: list[Citation] = []   # filled by code, not the LLM
     nearest: list[Citation] = []     # shown on refusal
+    translated_to: Literal["hi"] | None = None   # claim texts are a translation of the grounded English claims
+    translation_failed: bool = False             # Hindi was wanted but could not be produced: English is shown
     micro_check: "QuestionOut | None" = None
 
 
@@ -398,6 +429,13 @@ class StudentOut(BaseModel):
     language: Literal["en", "hi"]
 
 
+class StudentUpdate(BaseModel):
+    """PATCH /students/{id}: only the fields sent change; `exam_date: null` clears the date."""
+    goals: str | None = Field(default=None, max_length=2000)
+    exam_date: date | None = None
+    language: Literal["en", "hi"] | None = None
+
+
 class IntakeIn(BaseModel):
     course_id: int
     self_ratings: dict[int, int]     # topic concept id -> 1..5
@@ -437,6 +475,124 @@ class Report(BaseModel):
     misconceptions: list[dict]       # {misconception_id, concept, description, evidence_attempt_ids, repeated}
     next_concepts: list[dict]        # {concept_id, name, reason}
     items: list[dict] = []           # {attempt_id, concepts, score, verification_level, prerequisite_check}
+
+
+# --- Dashboard, schedule, flashcards (slice 6) ------------------------------------------------------------
+
+class DashConcept(BaseModel):
+    concept_id: int
+    name: str
+    topic_id: int | None
+    mastery: float                   # sigma(theta_eff), not stored
+    confidence: float
+    practiced: bool                  # has graded observations; otherwise mastery is a cold-start prior
+    due: datetime | None = None      # when retention drops to 0.7; None = never practiced
+
+
+class DashTopic(BaseModel):
+    topic_id: int
+    name: str
+    mastery: float                   # mean over its concepts
+    confidence: float
+    concepts: list[DashConcept]
+
+
+class ScheduleItem(BaseModel):
+    concept_id: int
+    name: str
+    day: date
+    status: Literal["new", "review", "overdue"]
+    mastery: float
+
+
+class ExamPlan(BaseModel):
+    exam_date: date
+    days_left: int
+    daily_minutes: int
+    per_day_cap: int                 # concepts per day (daily_minutes / 4)
+    scheduled: int
+    over_capacity: bool              # more concepts than days x cap: the last day carries the overflow
+
+
+class RecentReport(BaseModel):
+    assessment_id: int
+    kind: Literal["quiz", "exam", "diagnostic"]
+    taxonomy_version: int
+    finished_at: datetime | None
+    answered: int
+    total: int
+    score: float
+
+
+class Dashboard(BaseModel):
+    student: StudentOut
+    course_id: int
+    course_name: str
+    taxonomy_version: int
+    topics: list[DashTopic]
+    schedule: list[ScheduleItem]
+    exam_plan: ExamPlan | None = None
+    recent_reports: list[RecentReport]
+
+
+class Flashcard(BaseModel):
+    """A card made from one verified, source-backed bank question. Nothing here is model-written at request time."""
+    question_id: int
+    concept_id: int
+    concept: str
+    type: QType
+    difficulty: Difficulty
+    front: str
+    back: str
+    explanation: str
+    verification_level: VerificationLevel
+    citations: list[Citation]
+
+
+# --- Taxonomy review (slice 6) ---------------------------------------------------------------------------
+
+class RenameEdit(BaseModel):
+    op: Literal["rename"]
+    concept_id: int                  # a topic or a concept of the active version
+    name: str = Field(min_length=1, max_length=200)
+
+
+class MergeEdit(BaseModel):
+    op: Literal["merge"]
+    concept_ids: list[int] = Field(min_length=2)
+    name: str | None = Field(default=None, min_length=1, max_length=200)   # default: the first concept's name
+
+
+class SplitPart(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    definition: str = ""
+    unit_ids: list[int] = Field(min_length=1)    # accepted units of the concept that go to this part
+
+
+class SplitEdit(BaseModel):
+    op: Literal["split"]
+    concept_id: int
+    parts: list[SplitPart] = Field(min_length=2)   # must partition the concept's accepted units
+
+
+class DeleteEdit(BaseModel):
+    op: Literal["delete"]
+    concept_id: int                  # a concept, or a topic with no concepts left
+
+
+class TagEdit(BaseModel):
+    op: Literal["tag"]
+    unit_id: int
+    concept_id: int
+    decision: Literal["accept", "reject"]
+
+
+ReviewEdit = Annotated[RenameEdit | MergeEdit | SplitEdit | DeleteEdit | TagEdit, Field(discriminator="op")]
+
+
+class ReviewIn(BaseModel):
+    reviewer: str = Field(min_length=1, max_length=200)
+    edits: list[ReviewEdit] = Field(min_length=1, max_length=200)
 
 
 Answer.model_rebuild()

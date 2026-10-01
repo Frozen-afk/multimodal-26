@@ -2,8 +2,9 @@
 
 Passive exposure (`learner_events.kind = 'passive'`) counts only units cited by shown *source* claims, so outside
 knowledge never reaches the learner model. The micro-check is a one-question `microcheck` assessment on the main
-answered concept; answering it (`POST /attempts/{id}`) is a normal observation. A refused answer has neither. No
-translation yet (Hindi is slice 6). Follow-up history is limited to earlier shown *source* claims, so outside
+answered concept; answering it (`POST /attempts/{id}`) is a normal observation. A refused answer has neither. For a
+student whose language is Hindi the shown claims are translated last (`translate.py`), after grounding and the learner
+update, so translation cannot change retrieval, citations, grading or learner state. Follow-up history is limited to earlier shown *source* claims, so outside
 knowledge never feeds back into answers."""
 
 import logging
@@ -11,7 +12,7 @@ from datetime import UTC, datetime
 
 import psycopg
 
-from app import courses, grounding, learner, retrieval
+from app import courses, grounding, learner, retrieval, students, translate
 from app.assessment import bank, selection
 from app.config import Settings
 from app.llm import LLMError, Models
@@ -64,6 +65,8 @@ def chat_turn(conn: psycopg.Connection, models: Models, settings: Settings, cour
                  (student_id, course_id, ans.answer_id))
     if not ans.refused:
         _learn(conn, models, settings, course, student_id, ans)
+        if students.get_student(conn, student_id).language == "hi":
+            translate.translate_answer(conn, models, ans)
     return ans
 
 

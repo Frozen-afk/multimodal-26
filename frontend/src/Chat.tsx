@@ -17,6 +17,7 @@ function Chip({ c, n, onOpen }: { c: Citation; n: number; onOpen: (c: Citation) 
 }
 
 function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void }) {
+  const [english, setEnglish] = useState(false);   // show the grounded English text of a translated answer
   const byId = new Map(a.citations.map((c, i) => [c.unit_id, { c, n: i + 1 }]));
   if (a.refused) {
     return (
@@ -36,13 +37,21 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
       </div>
     );
   }
+  const hindi = a.translated_to === "hi";
   const source = a.claims.filter((c) => c.kind === "source");
   const outside = a.claims.filter((c) => c.kind === "outside");
   return (
     <div>
+      {hindi && (
+        <p className="muted" role="note">
+          हिन्दी अनुवाद · Translated from the English answer; the citations are unchanged.{" "}
+          <button onClick={() => setEnglish((v) => !v)}>{english ? "Show Hindi" : "Show English"}</button>
+        </p>
+      )}
+      {a.translation_failed && <p className="muted" role="note">Hindi translation was not available; showing the English answer.</p>}
       {source.map((c, i) => (
-        <p key={i}>
-          {c.text}{" "}
+        <p key={i} lang={hindi && !english ? "hi" : undefined}>
+          {hindi && english ? (c.original_text ?? c.text) : c.text}{" "}
           {c.citation_ids.map((id) => byId.get(id)).filter((x) => x != null).map(({ c: cit, n }) => (
             <Chip key={cit.unit_id} c={cit} n={n} onOpen={onOpen} />
           ))}
@@ -51,7 +60,7 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
       {outside.length > 0 && (
         <div className="outside" role="note">
           <strong>Outside your course material</strong>
-          {outside.map((c, i) => <p key={i}>{c.text}</p>)}
+          {outside.map((c, i) => <p key={i} lang={hindi && !english ? "hi" : undefined}>{hindi && english ? (c.original_text ?? c.text) : c.text}</p>)}
         </div>
       )}
       <p className="muted">Verification level {a.verification_level}</p>

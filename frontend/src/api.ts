@@ -21,11 +21,11 @@ export interface Citation {
   filename: string; page: number | null; bbox: number[] | null; t_start: number | null; t_end: number | null;
   excerpt: string; linked: number[];
 }
-export interface Claim { text: string; kind: "source" | "outside"; citation_ids: number[] }
+export interface Claim { text: string; kind: "source" | "outside"; citation_ids: number[]; original_text: string | null }
 export interface Answer {
   answer_id: number | null; refused: boolean; refusal_reason: "insufficient_evidence" | "no_supported_claims" | null;
   outside_knowledge_enabled: boolean; verification_level: number; claims: Claim[]; citations: Citation[];
-  nearest: Citation[]; micro_check: Question | null;
+  nearest: Citation[]; translated_to: "hi" | null; translation_failed: boolean; micro_check: Question | null;
 }
 
 // Assessment (mirrors models.py: QuestionOut, Graded, Report, AssessmentOut, StudentOut)
@@ -66,11 +66,47 @@ export interface TagReview { unit_id: number; concept_id: number; concept: strin
 export interface Migration {
   id: number; from_concept_id: number | null; from_name: string | null; to_concept_id: number | null;
   to_name: string | null; kind: "same" | "renamed" | "merged" | "split" | "dropped" | "new"; weight: number;
+  evidence: { reviewer?: string; op?: string; via?: string };
 }
+export type VersionStatus = "building" | "candidate" | "activated" | "rejected" | "failed";
+export interface VersionInfo { version: number; status: VersionStatus; active: boolean; reviewer: string | null }
 export interface Taxonomy {
-  version: number; status: "building" | "candidate" | "activated" | "rejected" | "failed"; active: boolean;
-  parent_version: number | null; warnings: string[]; stats: TaxonomyStats; concepts: Concept[];
-  review_tags: TagReview[]; migrations: Migration[];
+  version: number; status: VersionStatus; active: boolean;
+  parent_version: number | null; warnings: string[]; config: { review?: { reviewer: string; base_version: number } };
+  stats: TaxonomyStats; concepts: Concept[]; review_tags: TagReview[]; migrations: Migration[];
+  versions: VersionInfo[]; pending_version: number | null;
+}
+export interface ConceptUnit { unit_id: number; role: string; status: "accepted" | "needs_review" | "rejected"; match_cosine: number; excerpt: string }
+
+// Taxonomy review edits (mirrors models.py: RenameEdit ... TagEdit)
+export type ReviewEdit =
+  | { op: "rename"; concept_id: number; name: string }
+  | { op: "merge"; concept_ids: number[]; name?: string }
+  | { op: "split"; concept_id: number; parts: { name: string; definition?: string; unit_ids: number[] }[] }
+  | { op: "delete"; concept_id: number }
+  | { op: "tag"; unit_id: number; concept_id: number; decision: "accept" | "reject" };
+
+// Dashboard, schedule, flashcards
+export interface DashConcept {
+  concept_id: number; name: string; topic_id: number | null; mastery: number; confidence: number;
+  practiced: boolean; due: string | null;
+}
+export interface DashTopic { topic_id: number; name: string; mastery: number; confidence: number; concepts: DashConcept[] }
+export interface ScheduleItem { concept_id: number; name: string; day: string; status: "new" | "review" | "overdue"; mastery: number }
+export interface ExamPlan {
+  exam_date: string; days_left: number; daily_minutes: number; per_day_cap: number; scheduled: number; over_capacity: boolean;
+}
+export interface RecentReport {
+  assessment_id: number; kind: "quiz" | "exam" | "diagnostic"; taxonomy_version: number; finished_at: string | null;
+  answered: number; total: number; score: number;
+}
+export interface Dashboard {
+  student: Student; course_id: number; course_name: string; taxonomy_version: number; topics: DashTopic[];
+  schedule: ScheduleItem[]; exam_plan: ExamPlan | null; recent_reports: RecentReport[];
+}
+export interface Flashcard {
+  question_id: number; concept_id: number; concept: string; type: QType; difficulty: "easy" | "medium" | "hard";
+  front: string; back: string; explanation: string; verification_level: number; citations: Citation[];
 }
 export interface GraphNode {
   id: number; kind: "topic" | "concept"; name: string; parent_id: number | null; mastery: number | null;
@@ -112,6 +148,14 @@ export const api = {
     call<Taxonomy>(`/courses/${courseId}/taxonomy${version ? `?version=${version}` : ""}`),
   graph: (courseId: number, studentId?: number) =>
     call<Graph>(`/courses/${courseId}/graph${studentId ? `?student_id=${studentId}` : ""}`),
+  conceptUnits: (courseId: number, conceptId: number, version?: number) =>
+    call<ConceptUnit[]>(`/courses/${courseId}/concepts/${conceptId}/units${version ? `?version=${version}` : ""}`),
+  reviewTaxonomy: (courseId: number, reviewer: string, edits: ReviewEdit[]) =>
+    call<Taxonomy>(`/courses/${courseId}/taxonomy/review`, json({ reviewer, edits })),
+  activateReview: (courseId: number, version: number) =>
+    call<Job>(`/courses/${courseId}/taxonomy/${version}/activate`, { method: "POST" }),
+  rejectReview: (courseId: number, version: number) =>
+    call<Taxonomy>(`/courses/${courseId}/taxonomy/${version}/reject`, { method: "POST" }),
   rebuildTaxonomy: (courseId: number) => call<Job>(`/courses/${courseId}/rebuild-taxonomy`, { method: "POST" }),
   retryJob: (id: number) => call<Job>(`/jobs/${id}/retry`, { method: "POST" }),
   chat: (courseId: number, message: string, studentId?: number) =>
@@ -119,6 +163,12 @@ export const api = {
   students: () => call<Student[]>("/students"),
   createStudent: (body: { name: string; goals: string; exam_date?: string; language: "en" | "hi" }) =>
     call<Student>("/students", json(body)),
+  updateStudent: (studentId: number, body: { goals?: string; exam_date?: string | null; language?: "en" | "hi" }) =>
+    call<Student>(`/students/${studentId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  dashboard: (studentId: number, courseId: number, dailyMinutes = 60) =>
+    call<Dashboard>(`/students/${studentId}/dashboard?course_id=${courseId}&daily_minutes=${dailyMinutes}`),
+  flashcards: (studentId: number, courseId: number, topicId?: number, limit = 20) =>
+    call<Flashcard[]>(`/students/${studentId}/flashcards?course_id=${courseId}&limit=${limit}${topicId ? `&topic_ids=${topicId}` : ""}`),
   intake: (studentId: number, courseId: number, selfRatings: Record<number, number>) =>
     call<{ ok: boolean; concepts_rated: number }>(`/students/${studentId}/intake`, json({ course_id: courseId, self_ratings: selfRatings })),
   createAssessment: (body: { student_id: number; course_id: number; kind: "quiz" | "exam" | "diagnostic"; scope: Scope; n: number; types?: QType[] }) =>

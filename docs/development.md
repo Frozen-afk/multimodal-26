@@ -5,8 +5,9 @@ retrieval, grounded chat with claim verification, the Slice 1 API and the React 
 prerequisite graph, tagging, migration/activation, graph expansion in retrieval, the taxonomy/graph API and the course map.
 Slice 3 adds the learner model, the verified question bank, the numeric sandbox, grading, selection, reports, students/intake,
 tutor micro-checks and the Quiz/Report screens. Slice 4 adds figures (VLM descriptions), PPTX decks, lecture video (ASR, scene
-detection, keyframes), cross-modal links, range-capable file serving and the slide/video citation viewer. The evaluation harness (calibration, RAG metrics, simulated students; `docs/evaluation.md`) is Slice 5; no
-dashboard or Hindi yet.
+detection, keyframes), cross-modal links, range-capable file serving and the slide/video citation viewer. The evaluation harness (calibration, RAG metrics, simulated students; `docs/evaluation.md`) is Slice 5.
+Slice 6 adds the student dashboard with the revision schedule and exam planning, flashcards, Hindi answers, the taxonomy review screen and the final
+navigation (see the Slice 6 section). Setup, API summary and the demo are in `README.md` and `docs/demo.md`.
 Design source: `SPEC.md` §2, §3, §5, §6, §7, §8, §9, §10, §11.
 
 ## Setup
@@ -235,3 +236,44 @@ crosslink (one fenced transaction): keyframe -> closest page/slide unit >= cross
   `ALLOW_PROVISIONAL_THRESHOLDS`), else the job fails loudly. The DB trigger `unit_links_guard` refuses cross-course links. `eval/calibrate.py crosslink_cosine crosslinks.jsonl`.
 - **Serving**: `GET /sources/{id}/file` (PDF, converted deck as PDF, video; Range/206/416), `GET /units/{id}/image` (crop, slide render or keyframe), `GET /units/{id}` (`linked` = eligible linked units).
 - **Frontend**: `citation.ts` (pure: viewer target, labels, AI label), `VideoView` (seeks to `t_start`), linked chips in `CitationPanel` switch between video and slide/page.
+
+## Slice 6: dashboard, flashcards, Hindi, taxonomy review
+
+```
+GET   /students/{id}/dashboard?course_id=&daily_minutes=     dashboard.py   read only
+GET   /students/{id}/flashcards?course_id=&concept_ids=&topic_ids=&limit=     flashcards.py   read only, no model call
+PATCH /students/{id}                                         students.update_student (goals, exam date, language; never learner state)
+POST  /chat                                                  tutor.chat_turn -> translate.translate_answer for a Hindi student, last
+POST  /courses/{id}/taxonomy/review                          taxonomy_review.create_review -> candidate version (ready course, no pending version)
+POST  /courses/{id}/taxonomy/{v}/activate | /reject          activate: ready -> updating + activate_taxonomy job; reject: candidate -> rejected
+GET   /courses/{id}/concepts/{cid}/units?version=            units tagged with a concept (needed to split one)
+```
+
+- **Dashboard** (`app/dashboard.py`): concepts of the active version with mastery/confidence from the stored state or the cold-start prior a missing row
+  would get (`learner.current_states`, nothing written), grouped by topic; `learner.schedule` gives the order and, with an exam date, spreads the due
+  concepts over the remaining days at most `daily_minutes/4` a day. `exam_plan.over_capacity` is true when more concepts are due than days x cap (the last day then
+  carries the overflow) or the date has passed. `status` is `new` (never practiced), `review` or `overdue` (due date before today). Recent reports are summarised
+  from finished non-microcheck assessments; they use the same attempts as `GET /assessments/{id}/report`.
+- **Flashcards** (`app/flashcards.py`): one card per servable question (`bank.servable_sql`: verified, passed, level >= `VERIFY_MIN_LEVEL`) that still has a
+  live source/derived evidence unit. MCQ front lists the options, the back is the stored correct option; short back = the rubric key points; numeric uses the first
+  value of each parameter range and the sandbox solver, so a card is stable. At most 2 cards per concept, concepts in schedule order. Cards carry the question's
+  citations. Nothing is written and no learner event exists for studying a card.
+- **Hindi** (`app/translate.py`, prompt `translate.v1`, role `gen`): runs after grounding, the learner update and the micro-check, so the English answer, its
+  stored claims (`answer_claims` stay English), retrieval, citations, learner events, follow-up history and grading are final before it. Output must be one
+  translation per shown claim (by idx), contain Devanagari, no `[U<id>]` label, and keep every number of the English claim; anything else, or a model error,
+  fails closed to English with `translation_failed`. A good translation sets `answers.translation_run_id` and fills `Claim.original_text` with the English text.
+  The micro-check question and feedback stay English.
+- **Taxonomy review** (`app/taxonomy_review.py`): edits are applied to the ACTIVE version as one set: tag decisions first (`needs_review` -> accepted/rejected),
+  then structural edits (rename, merge, split, delete); a concept can be touched by one structural edit only. A split must assign every accepted unit of the concept
+  to exactly one part and needs its `needs_review` tags resolved first. The result is the next version, status `candidate`, `config.review = {reviewer,
+  base_version, at, edits}`. Accepted edges are remapped (merged edges union, self loops dropped, a remapped edge that closes a cycle becomes `rejected_cycle`);
+  other edges and `rejected` tags of a split concept are not carried. The migration table is written at review time from the edits, with the reviewer in each row's
+  evidence (`same` / `renamed` / `merged` / `split` with weights / `dropped`), and `activate_taxonomy` uses the stored rows instead of computing them from tag
+  overlap, then runs the normal atomic activation (learner state through `learner_events(kind='migration')`, questions, misconceptions). Embeddings of renamed, merged and
+  split concepts are recomputed (`embed` run); other concepts copy theirs. An activation that fails returns the course to `ready` on the old version. A later
+  automatic rebuild starts from the units again and does not keep reviewer edits.
+- **Frontend**: Dashboard (plan + language form, mastery per topic, schedule by day, recent reports, embedded course map), Flashcards (flip, topic filter, citation panel),
+  Review (versions and migration tables, concept table with rename/merge/split/delete, tag decisions, pending edits, candidate with activate/reject), Chat shows the Hindi marker
+  with a "Show English" toggle. Pure logic is in `dashboardLogic.ts` and `reviewLogic.ts` with unit tests.
+- **Tests**: `tests/test_slice6.py` (dashboard, exam plan, flashcards, Hindi, review: rename/merge/split/delete/tag, validation, lifecycle, failed activation),
+  `tests/test_slice6_demo.py` (PDF + PPTX + video end to end).

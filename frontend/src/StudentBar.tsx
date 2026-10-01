@@ -9,6 +9,7 @@ export function StudentBar({ courseId, studentId, onStudent }: {
   const [name, setName] = useState("");
   const [goals, setGoals] = useState("");
   const [exam, setExam] = useState("");
+  const [language, setLanguage] = useState<"en" | "hi">("en");
   const [topics, setTopics] = useState<Taxonomy["concepts"]>([]);
   const [ratings, setRatings] = useState<Record<number, number>>({});
   const [msg, setMsg] = useState<string | null>(null);
@@ -22,7 +23,7 @@ export function StudentBar({ courseId, studentId, onStudent }: {
   async function create() {
     if (!name.trim()) return;
     try {
-      const s = await api.createStudent({ name: name.trim(), goals, exam_date: exam || undefined, language: "en" });
+      const s = await api.createStudent({ name: name.trim(), goals, exam_date: exam || undefined, language });
       setList((l) => [...l, s]); onStudent(s.id); setMsg("Student created. Rate your starting knowledge below (optional).");
     } catch (e) { setMsg((e as Error).message); }
   }
@@ -49,6 +50,11 @@ export function StudentBar({ courseId, studentId, onStudent }: {
         <label>Name <input value={name} onChange={(e) => setName(e.target.value)} required /></label>
         <label>Goals <input value={goals} onChange={(e) => setGoals(e.target.value)} placeholder="e.g. pass the final" /></label>
         <label>Exam date <input type="date" value={exam} onChange={(e) => setExam(e.target.value)} /></label>
+        <label>Answer language{" "}
+          <select value={language} onChange={(e) => setLanguage(e.target.value as "en" | "hi")}>
+            <option value="en">English</option><option value="hi">हिन्दी</option>
+          </select>
+        </label>
         <div><button disabled={!name.trim()}>Create</button></div>
       </form>
       {studentId != null && topics.length > 0 && (

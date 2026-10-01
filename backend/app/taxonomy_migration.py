@@ -146,7 +146,12 @@ def _activate(conn: psycopg.Connection, ctx: JobContext, settings: Settings, mod
         raise TaxonomyError(f"course is {course['state']}; activation of this version needs {expected}")
 
     mappings: list[tuple[int | None, Mapping]] = []
-    if from_v:
+    stored = conn.execute("SELECT * FROM concept_migrations WHERE to_version_id = %s ORDER BY id", (version["id"],)).fetchall()
+    if from_v and stored:
+        # A reviewed version: the reviewer's edits wrote the migration table (taxonomy_review.py); nothing is guessed again.
+        mappings = [(r["id"], Mapping(r["from_concept_id"], r["to_concept_id"], r["kind"], r["weight"], r["evidence"]))
+                    for r in stored]
+    if from_v and not stored:
         distance = conn.execute("SELECT value FROM thresholds WHERE id = %s",
                                 ((version["config"].get("thresholds") or {}).get("cluster_distance"),)).fetchone()
         maps = compute_mappings(_concept_infos(conn, from_v), _concept_infos(conn, version["id"]),
@@ -160,6 +165,7 @@ def _activate(conn: psycopg.Connection, ctx: JobContext, settings: Settings, mod
                 (from_v, version["id"], m.from_id, m.to_id,
                  m.kind, m.weight, Jsonb(m.evidence))).fetchone()["id"]
             mappings.append((mid, m))
+    if from_v:
         _carry_students(conn, settings, mappings)
         _carry_questions(conn, from_v, mappings)
         _carry_misconceptions(conn, mappings)

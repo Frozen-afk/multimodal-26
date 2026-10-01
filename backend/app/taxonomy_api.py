@@ -11,12 +11,14 @@ import psycopg
 from app import courses, learner
 from app.models import (
     ConceptOut,
+    ConceptUnitOut,
     GraphEdge,
     GraphNode,
     GraphOut,
     TagReviewOut,
     TaxonomyOut,
     TaxonomyStats,
+    VersionInfo,
 )
 from app.taxonomy_migration import migrations_out
 
@@ -81,10 +83,32 @@ def taxonomy_out(conn: psycopg.Connection, course_id: int, version: int | None =
         rejected_edges=edge.get("rejected", 0), rejected_cycle_edges=edge.get("rejected_cycle", 0))
     parent = conn.execute("SELECT version FROM taxonomy_versions WHERE id = %s", (v["parent_version_id"],)).fetchone() \
         if v["parent_version_id"] else None
+    all_versions = conn.execute("SELECT id, version, status, config FROM taxonomy_versions WHERE course_id = %s ORDER BY version",
+                                (course_id,)).fetchall()
+    course = courses.get_course(conn, course_id)
+    versions = [VersionInfo(version=x["version"], status=x["status"], active=course["active_taxonomy_version_id"] == x["id"],
+                            reviewer=(x["config"].get("review") or {}).get("reviewer")) for x in all_versions]
+    pending = next((x["version"] for x in all_versions if x["status"] in ("building", "candidate")), None)
     return TaxonomyOut(version=v["version"], status=v["status"], active=v["active"],
                        parent_version=parent["version"] if parent else None,
                        warnings=[str(w) for w in v["warnings"]], config=v["config"], stats=stats, concepts=concepts,
-                       review_tags=review, migrations=migrations_out(conn, v["id"]))
+                       review_tags=review, migrations=migrations_out(conn, v["id"]), versions=versions,
+                       pending_version=pending)
+
+
+def concept_units(conn: psycopg.Connection, course_id: int, concept_id: int, version: int | None = None) -> list[ConceptUnitOut]:
+    """Units tagged with one concept (any tag status), best first. Raises TaxonomyNotFound for a concept of another version."""
+    v = _version(conn, course_id, version)
+    if not conn.execute("SELECT 1 FROM concepts WHERE id = %s AND taxonomy_version_id = %s AND kind = 'concept'",
+                        (concept_id, v["id"])).fetchone():
+        raise TaxonomyNotFound(f"concept {concept_id} is not in version {v['version']}")
+    return [ConceptUnitOut(unit_id=r["unit_id"], role=r["role"], status=r["status"], match_cosine=r["match_cosine"],
+                           excerpt=r["text"][:EXCERPT])
+            for r in conn.execute(
+                """SELECT uc.unit_id, uc.role, uc.status, uc.match_cosine, u.text FROM unit_concepts uc
+                   JOIN content_units u ON u.id = uc.unit_id
+                   WHERE uc.concept_id = %s AND uc.taxonomy_version_id = %s
+                   ORDER BY (uc.status <> 'accepted'), uc.unit_id""", (concept_id, v["id"]))]
 
 
 def graph_out(conn: psycopg.Connection, course_id: int, student_id: int | None, params_version: int,

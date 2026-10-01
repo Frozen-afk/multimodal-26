@@ -11,7 +11,7 @@ import psycopg
 
 from app import courses, learner
 from app.config import Settings
-from app.models import StudentIn, StudentOut
+from app.models import StudentIn, StudentOut, StudentUpdate
 
 
 class StudentNotFound(Exception):
@@ -41,6 +41,19 @@ def get_student(conn: psycopg.Connection, student_id: int) -> StudentOut:
     if row is None:
         raise StudentNotFound(student_id)
     return _out(row)
+
+
+def update_student(conn: psycopg.Connection, student_id: int, body: StudentUpdate) -> StudentOut:
+    """Change goals, exam date or language. Only fields the client sent are touched; none of them is learner state."""
+    get_student(conn, student_id)
+    sent = body.model_fields_set
+    for field in ("goals", "language"):
+        if field in sent and getattr(body, field) is None:
+            raise IntakeError(f"{field} cannot be null")
+    for field in ("goals", "exam_date", "language"):      # fixed column names, never client input
+        if field in sent:
+            conn.execute(f"UPDATE students SET {field} = %s WHERE id = %s", (getattr(body, field), student_id))
+    return get_student(conn, student_id)
 
 
 def intake(conn: psycopg.Connection, settings: Settings, student_id: int, course_id: int, ratings: dict[int, int],

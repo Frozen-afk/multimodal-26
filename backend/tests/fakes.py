@@ -95,6 +95,7 @@ class FakeChat:
         self.blind_hook = None        # (question text, default dict) -> BlindAnswer dict
         self.marks_hook = None        # (points, answer, default hits) -> hits
         self.pick_hook = None         # (misconceptions: list[(id, text)], answer, default) -> dict
+        self.translate_hook = None    # (claims: list[(idx, text)], default claims) -> claims list
         self._messages: list[dict] = []
 
     def chat(self, *, model, messages, response_format, temperature, seed):
@@ -148,6 +149,12 @@ class FakeChat:
                              "supporting_unit_ids": list(ps) if ok else []})
         return {"verdicts": self.verdict_hook(claims, verdicts) if self.verdict_hook else verdicts}
 
+    def _TranslatedClaims(self, user):
+        items = [(int(i), t) for i, t in re.findall(r"^\[(\d+)\] (.*)$", user, re.M)]
+        out = [{"idx": i, "text": "हिंदी: " + t} for i, t in items]
+        if self.translate_hook:
+            out = self.translate_hook(items, out)
+        return {"claims": out}
 
     def _RelevanceVerdicts(self, user):
         out = []

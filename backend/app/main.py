@@ -1,7 +1,8 @@
 """FastAPI app. Routes listed in SPEC.md §11. Thin: validate, call module, return.
 
 Routes: courses, sources (upload + file), taxonomy (rebuild, read), graph, jobs retry, chat, units, students
-(+ intake), assessments, attempts, reports, unit images, plus /health and /ready. (The dashboard is slice 6.)
+(+ intake, update), assessments, attempts, reports, unit images, dashboard, flashcards, taxonomy review (create a
+reviewed candidate version, activate or reject it), plus /health and /ready.
 `/health` says the process is up; `/ready` says the database answers and every migration is applied
 with intact checksums. Routes are sync functions, so FastAPI runs them in a threadpool.
 """
@@ -10,12 +11,26 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from app import courses, db, grounding, jobs, retrieval, sources, students, taxonomy, taxonomy_api, tutor
+from app import (
+    courses,
+    dashboard,
+    db,
+    flashcards,
+    grounding,
+    jobs,
+    retrieval,
+    sources,
+    students,
+    taxonomy,
+    taxonomy_api,
+    taxonomy_review,
+    tutor,
+)
 from app.assessment import bank, grading, report, selection
 from app.config import Settings
 from app.llm import LLMError, Models
@@ -25,15 +40,20 @@ from app.models import (
     AssessmentOut,
     AttemptIn,
     Citation,
+    ConceptUnitOut,
     CourseOut,
+    Dashboard,
+    Flashcard,
     Graded,
     GraphOut,
     IntakeIn,
     JobOut,
     Report,
+    ReviewIn,
     SourceOut,
     StudentIn,
     StudentOut,
+    StudentUpdate,
     TaxonomyOut,
 )
 
@@ -151,6 +171,22 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     def _grading(_r, e):
         return JSONResponse({"detail": f"grading failed, nothing was recorded: {e}"}, status_code=503)
 
+    @app.exception_handler(dashboard.DashboardError)
+    def _dashboard_state(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=409)
+
+    @app.exception_handler(taxonomy_review.ReviewError)
+    def _review_invalid(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=422)
+
+    @app.exception_handler(taxonomy_review.ReviewNotAllowed)
+    def _review_state(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=409)
+
+    @app.exception_handler(taxonomy.TaxonomyBusy)
+    def _taxonomy_busy(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=409)
+
     @app.exception_handler(bank.BankError)
     def _bank(_r, e):
         return JSONResponse({"detail": str(e)}, status_code=409)
@@ -211,6 +247,31 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     @app.get("/courses/{course_id}/taxonomy")
     def get_taxonomy(course_id: int, request: Request, version: int | None = None) -> TaxonomyOut:
         with request.app.state.pool.connection() as conn:
+            return taxonomy_api.taxonomy_out(conn, course_id, version)
+
+    @app.get("/courses/{course_id}/concepts/{concept_id}/units")
+    def get_concept_units(course_id: int, concept_id: int, request: Request, version: int | None = None) -> list[ConceptUnitOut]:
+        with request.app.state.pool.connection() as conn:
+            return taxonomy_api.concept_units(conn, course_id, concept_id, version)
+
+    @app.post("/courses/{course_id}/taxonomy/review", status_code=201)
+    def review_taxonomy(course_id: int, body: ReviewIn, request: Request) -> TaxonomyOut:
+        """Reviewer edits make the next version, as a candidate. Nothing changes for students until it is activated."""
+        st = request.app.state
+        with st.pool.connection() as conn:
+            version = taxonomy_review.create_review(conn, st.settings, st.models, course_id, body.reviewer.strip(), body.edits)
+            return taxonomy_api.taxonomy_out(conn, course_id, version)
+
+    @app.post("/courses/{course_id}/taxonomy/{version}/activate")
+    def activate_reviewed(course_id: int, version: int, request: Request) -> JobOut:
+        st = request.app.state
+        with st.pool.connection() as conn:
+            return _job_out(taxonomy_review.activate_candidate(conn, st.settings, course_id, version))
+
+    @app.post("/courses/{course_id}/taxonomy/{version}/reject")
+    def reject_reviewed(course_id: int, version: int, request: Request) -> TaxonomyOut:
+        with request.app.state.pool.connection() as conn:
+            taxonomy_review.reject_candidate(conn, course_id, version)
             return taxonomy_api.taxonomy_out(conn, course_id, version)
 
     @app.get("/courses/{course_id}/graph")
@@ -306,6 +367,27 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     def list_students(request: Request) -> list[StudentOut]:
         with request.app.state.pool.connection() as conn:
             return students.list_students(conn)
+
+    @app.patch("/students/{student_id}")
+    def update_student(student_id: int, body: StudentUpdate, request: Request) -> StudentOut:
+        with request.app.state.pool.connection() as conn:
+            return students.update_student(conn, student_id, body)
+
+    @app.get("/students/{student_id}/dashboard")
+    def student_dashboard(student_id: int, course_id: int, request: Request,
+                          daily_minutes: int = Query(60, ge=dashboard.MIN_MINUTES, le=dashboard.MAX_MINUTES)) -> Dashboard:
+        st = request.app.state
+        with st.pool.connection() as conn:
+            return dashboard.dashboard(conn, st.settings, student_id, course_id, daily_minutes)
+
+    @app.get("/students/{student_id}/flashcards")
+    def student_flashcards(student_id: int, course_id: int, request: Request, concept_ids: list[int] = Query([]),
+                           topic_ids: list[int] = Query([]), limit: int = Query(20, ge=1, le=flashcards.MAX_CARDS)
+                           ) -> list[Flashcard]:
+        st = request.app.state
+        with st.pool.connection() as conn:
+            return flashcards.flashcards(conn, st.settings, student_id, course_id,
+                                         {k: v for k, v in (("concept_ids", concept_ids), ("topic_ids", topic_ids)) if v}, limit)
 
     @app.post("/students/{student_id}/intake")
     def student_intake(student_id: int, body: IntakeIn, request: Request) -> dict:
