@@ -71,7 +71,9 @@ cp .env.example .env             # at the repository root; the API, worker, smok
 | Variable | Meaning |
 |---|---|
 | `DATABASE_URL`, `DATA_DIR` | database; uploaded files and derived images (`./data`, gitignored) |
-| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_TIMEOUT_SECONDS` | OpenAI-compatible endpoint (`http://localhost:11434/v1` for Ollama), key (ignored by Ollama), per-request timeout |
+| `LLM_PROVIDER` | `ollama` (default): native `/api/chat`; `openai`: any OpenAI-compatible server (vLLM, hosted) via `/v1/chat/completions` |
+| `LLM_BASE_URL`, `LLM_API_KEY` | endpoint (`http://localhost:11434/v1` for Ollama; the `/v1` is stripped for native calls), key (ignored by Ollama) |
+| `LLM_TIMEOUT_SECONDS`, `LLM_NUM_CTX`, `LLM_NUM_PREDICT` | Ollama request timeout, context window and output-token cap for every role; override per role with `GEN__TIMEOUT_SECONDS`, `GEN__NUM_CTX`, `GEN__NUM_PREDICT` (also `VERIFY__`, `VLM__`, `JUDGE__`) |
 | `GEN__*`, `VERIFY__*`, `VLM__*`, `EMBED__*`, `RERANK__*`, `ASR__*`, `PARSER__*` | per role `KIND`, `NAME`, `FAMILY`, `VERSION`; family is never parsed from the name |
 | `JUDGE__*` | commented out; set all four to enable judge-based evaluation |
 | `ASR__NAME` | a size (`large-v3`), a local path or a repo id (`Systran/faster-whisper-large-v3`); `faster-whisper-large-v3` is rejected at startup |
@@ -182,7 +184,9 @@ named judge; otherwise it is marked `PENDING real-model evaluation` and must not
 | `PROMPT_VERSIONS missing` | `PROMPT_VERSIONS` in `.env` must name every prompt (see `.env.example`) |
 | Job fails: `no calibrated '...' threshold` | calibrate (section 9) or, for development only, `ALLOW_PROVISIONAL_THRESHOLDS=true` |
 | Job fails: `<tool> is not installed`, `PARSER__NAME=docling but docling is not installed`, `faster-whisper is not installed` | install the tool or the locked packages (sections 1, 5) |
-| `LLMError` / timeouts on the first call | Ollama is loading the model; raise `LLM_TIMEOUT_SECONDS` |
+| `LLMError` / timeouts on the first call | Ollama is loading the model; raise `LLM_TIMEOUT_SECONDS` (or `GEN__TIMEOUT_SECONDS`). A retried job reuses the model runs that already completed |
+| `Ollama returned reasoning only, no content` / `empty content` | output budget spent or the model cannot answer: raise `GEN__NUM_PREDICT`; structured calls already send `think=false`. Treated as a provider error, not as invalid JSON |
+| `model '...' cannot chat` / `has no vision capability` | `/api/show` lists the capabilities: pick a chat model for GEN/VERIFY and a vision model for VLM |
 | `output invalid after retry` | the model broke the JSON schema twice; that item fails closed (refused or dropped, never accepted) or its job retries. Try `STRUCTURED_OUTPUT=json` or a larger model |
 | Job `dead` | read `last_error` in the Upload tab, fix, press *Retry* (or `POST /jobs/{id}/retry`) |
 | `refused: no judge model configured` | expected until `JUDGE__*` is set (section 9) |

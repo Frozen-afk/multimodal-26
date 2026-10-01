@@ -12,6 +12,7 @@ dependencies = [
     "pydantic-settings>=2.3,<3",
     "psycopg[binary,pool]>=3.2,<4",
     "pgvector>=0.3,<1",
+    "httpx>=0.27,<1",         # Ollama native API (/api/chat, /api/show)
     "openai>=1.40,<4",        # client for the OpenAI-compatible endpoint (Ollama / vLLM): chat and embeddings
     "FlagEmbedding>=1.2.10,<2",   # bge-reranker-v2-m3 (and bge-m3 when EMBED_BACKEND=local)
     "docling>=2,<3",          # PDF layout: text, tables, figures, bbox

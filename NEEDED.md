@@ -229,9 +229,14 @@ Listed in Phase R. None is required for release.
 | translate | TranslatedClaims | strict | |
 | judge_relevance | RelevanceVerdicts | strict | |
 
-- *Not verified:* that a real Ollama version accepts each strict schema, enforces `minLength`/`maxItems`/`minimum`, or ignores `strict`; that the 1000 bound is right; qwen3 "thinking" behaviour with `format` (`<think>` blocks are stripped from replies, nothing else is done — if replies come back empty, disable thinking for gen in Ollama and record it).
+- *Not verified:* that a real Ollama version accepts each strict schema, enforces `minLength`/`maxItems`/`minimum`, or ignores `strict`; that the 1000 bound is right; qwen3 behaviour with native `format` + `think=false` on the real stack (**FIXED in code 2026-10-02**: Ollama chat uses native `/api/chat`, `think=false`, schema in `format`; the earlier `/v1` path was confirmed to ignore `/no_think` and return empty content; the live re-run through the app is still **unvalidated** — see D1b).
 - *Procedure:* for each schema run the smoke test or one `Models.complete`; record accepted? first-try valid? per mode; if Ollama rejects a strict schema, add it to the fallback (tighten `unsupported()`), or set `STRUCTURED_OUTPUT=json`.
 - *Done when:* every schema decodes on the real stack in the chosen mode, with the table above updated from real runs.
+
+**D1b — Ollama native chat on the real stack** · blocker · unvalidated (code done 2026-10-02, tested with a mocked HTTP server only)
+- *Why:* `/v1/chat/completions` ignored `/no_think`; qwen3:4b spent the output budget on reasoning, returned empty content and the taxonomy build timed out. Native `/api/chat` with `think=false` is confirmed to work by hand.
+- *Procedure:* `python -m app.smoke`; then a taxonomy build on a real course. Confirm: `ollama show qwen3:4b` lists `thinking`; no `reasoning only` / `empty content` errors; a deliberately short `GEN__TIMEOUT_SECONDS` build that times out is retried and does not redo completed `model_runs`. Record per-role `NUM_CTX` / `NUM_PREDICT` / timeout that suffice (taxonomy prompts are the largest) and the Ollama version.
+- *Not verified:* that `format` schemas of every prompt are accepted by the installed Ollama version; that `think=false` is accepted by gemma3 / qwen2.5vl (it is only sent to models whose `/api/show` capabilities include `thinking`); that 8192 / 4096 defaults fit the taxonomy prompts.
 
 **D2 — Per-prompt validation with real models** · blocker · human + infra · unvalidated
 - *Procedure:* run each prompt on ≥ 10 real inputs from the real course (E1–E4). Query `model_runs` for status: `SELECT p.name, r.status, count(*) FROM model_runs r JOIN prompts p ON p.id=r.prompt_id GROUP BY 1,2`. A human reads ≥ 10 outputs per prompt.

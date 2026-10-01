@@ -38,6 +38,10 @@ class ModelSpec(BaseModel):
     name: str        # served name at the endpoint, or package/model id
     family: str      # stated, never parsed from name
     version: str     # weights revision, quant tag or package version
+    # Ollama native API only; unset = the LLM_* defaults.
+    timeout_seconds: int | None = None
+    num_ctx: int | None = None
+    num_predict: int | None = None
 
     @model_validator(mode="after")
     def _asr_name(self) -> "ModelSpec":
@@ -53,11 +57,16 @@ class Settings(BaseSettings):
     database_url: str
     data_dir: str = "./data"
 
-    # One OpenAI-compatible endpoint serves all LLM/VLM roles.
+    # One endpoint serves all LLM/VLM roles. `ollama`: native /api/chat (LLM_BASE_URL may keep its /v1 suffix, which is
+    # used for the model list and embeddings). `openai`: any OpenAI-compatible server (vLLM, hosted).
+    llm_provider: Literal["ollama", "openai"] = "ollama"
     llm_base_url: str
     llm_api_key: str = "unused"
     # Per request. Ollama loads a model on demand, so the first call after an unload can take a while.
     llm_timeout_seconds: int = 300
+    # Ollama context window and output cap in tokens; a role overrides them with GEN__NUM_CTX, GEN__NUM_PREDICT, ...
+    llm_num_ctx: int = 8192
+    llm_num_predict: int = 4096
 
     # `auto`: strict JSON schema when the schema is in the supported subset (app/structured.py), else JSON mode +
     # Pydantic validation. `json`: always JSON mode (a provider without schema-constrained decoding).

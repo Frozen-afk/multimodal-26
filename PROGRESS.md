@@ -18,6 +18,16 @@ All remaining work (real models/tools, calibration, human labels, browser, deplo
   `SPEC.md`, `PROGRESS.md`, `NEEDED.md` are no longer gitignored.
 - **Stack task** (Ollama test stack, structured-output capability handling, smoke command, bge-m3 readiness, pinned Python + lock, provisional-threshold default off): implemented and tested with fakes. **No real model was run**; real-stack validation is PENDING (`NEEDED.md`).
 
+## Ollama native chat (2026-10-02, uncommitted)
+
+Problem (confirmed by hand): qwen3:4b works through Ollama's native API, but `/v1/chat/completions` ignores `/no_think`, spends the output budget on reasoning, returns empty content and caused taxonomy timeouts.
+- `app/llm.py` `OllamaChat`: native `POST /api/chat`, `stream=false`, `options` (temperature, seed, `num_ctx`, `num_predict`). A call with a `response_format` sends the JSON schema (strict form) through `format` (`"json"` in JSON mode) and `think=false`. `/api/show` capabilities are read once per model: no `completion` or (for images) no `vision` fails the call; `think` is only sent when the model lists `thinking`; Ollama without `capabilities` skips the checks. Images go as native `images` (base64).
+- Empty or reasoning-only `message.content` raises `LLMError` (recorded as an `error` run, not retried as invalid JSON). HTTP errors carry Ollama's message. Timeouts surface as `LLMError` as before.
+- Config: `LLM_PROVIDER` (`ollama` default | `openai`), `LLM_NUM_CTX` (8192), `LLM_NUM_PREDICT` (4096), `LLM_TIMEOUT_SECONDS`; per role `<ROLE>__TIMEOUT_SECONDS`, `__NUM_CTX`, `__NUM_PREDICT` (`ModelSpec`, optional). The OpenAI-compatible path (`OpenAIChat`) is unchanged and used for `LLM_PROVIDER=openai`; per-role limits apply to Ollama only. `httpx` is now a direct dependency (already locked). `smoke` uses `make_chat`.
+- Model-run reuse is untouched (`Models.complete` key = messages + params incl. `mode`): a retried build replays completed runs, only the timed-out call repeats. No taxonomy logic changed.
+- Tests: `backend/tests/test_ollama.py` (15: native structured `format`, JSON mode, plain call, `think` only with capability, capability caching, unsupported completion / vision, reasoning-only and empty replies, HTTP error text, per-role limits, timeout then recovery, retry reuse, provider selection) against an `httpx.MockTransport`.
+- Checks: `ruff check .` clean; backend suite 598 passed + `test_schema.py` 2 passed (needs `pg_dump`; run with pgserver's on PATH). **No real Ollama run**: live validation is NEEDED D1b.
+
 ## Course management fix (2026-10-02, uncommitted)
 
 Problem: after `docker compose down -v` the frontend kept an old `courseId`; Upload showed "course not found" with no way to create or select a course.
@@ -73,7 +83,7 @@ Not done on purpose: no model downloaded or run, no gold or heldout data touched
 ### Stack task limits and honest notes
 - Contracts are tested against fakes that return queued replies; they prove request shape, validation, retry and fail-closed behaviour, not that qwen3/gemma/qwen-vl produce valid output or that Ollama accepts the strict schemas.
 - In JSON mode a reply with missing optional keys can validate (`UnitConcepts` with `{}` means "no concepts"); strict mode forces the key. Accepted: an empty extraction is a valid state.
-- qwen3 is a reasoning model; behaviour with `format`/`json_object` and thinking enabled is unverified (replies' `<think>` blocks are stripped, nothing more).
+- qwen3 is a reasoning model: the app now uses native `/api/chat` with `think=false` for structured calls (superseded the `/v1` behaviour); not yet run through the app on the real stack (NEEDED D1b). Plain (schema-less) calls keep the model's default thinking.
 - Embeddings from Ollama's bge-m3 are not bit-identical to in-process FlagEmbedding; thresholds are calibrated per embedder, so none carries over (Phase G).
 - A judge on the same `LLM_BASE_URL` is the only option today; a separate judge endpoint needs a per-role base URL (NEEDED A3).
 - `frontend/tsconfig.tsbuildinfo` is still tracked (NEEDED P10); the frontend was not changed.

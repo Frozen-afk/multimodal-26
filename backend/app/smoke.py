@@ -54,7 +54,7 @@ class Backends:
 def real_backends(settings: Settings) -> Backends:
     from app.ingest.media import WhisperTranscriber
     client = llm.openai_client(settings)
-    return Backends(lambda: llm.installed_models(client), llm.OpenAIChat(client), llm.make_embedder(settings, client),
+    return Backends(lambda: llm.installed_models(client), llm.make_chat(settings), llm.make_embedder(settings, client),
                     llm.BgeReranker(settings.rerank.name), WhisperTranscriber(settings.asr.name))
 
 

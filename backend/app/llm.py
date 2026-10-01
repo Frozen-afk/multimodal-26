@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol, TypeVar
 
+import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -103,6 +104,82 @@ class OpenAIChat:
         usage = r.usage
         return ChatReply(r.choices[0].message.content or "",
                          usage.prompt_tokens if usage else None, usage.completion_tokens if usage else None)
+
+
+def ollama_root(base_url: str) -> str:
+    """Native API root: LLM_BASE_URL without the OpenAI-compatible `/v1` suffix."""
+    return base_url.rstrip("/").removesuffix("/v1")
+
+
+class OllamaChat:
+    """Ollama's native `/api/chat` (the `/v1` endpoint ignores `/no_think`, so a reasoning model spends its output budget
+    thinking and returns empty content). `stream=false`. A request with a response_format sets `think=false` and sends the
+    schema through `format`. `/api/show` reports each model's capabilities once: a model that cannot do what the call needs
+    fails here, and `think` is only sent to models that support it. A reply with no content (reasoning only, or nothing) is
+    an error. Per-role timeout, context and output limits come from the role's ModelSpec, found by model name."""
+
+    def __init__(self, settings: Settings, http: httpx.Client | None = None):
+        self._s = settings
+        self._http = http or httpx.Client(base_url=ollama_root(settings.llm_base_url))
+        self._specs = {sp.name: sp for sp in (getattr(settings, r) for r in LLM_ROLES) if sp}
+        self._caps: dict[str, set[str] | None] = {}
+
+    def _post(self, path: str, body: dict, timeout: float) -> dict:
+        r = self._http.post(path, json=body, timeout=timeout)
+        if r.status_code >= 400:
+            try:
+                detail = r.json().get("error", r.text)
+            except ValueError:
+                detail = r.text
+            raise LLMError(f"Ollama {path} returned {r.status_code}: {str(detail)[:300]}")
+        return r.json()
+
+    def capabilities(self, model: str) -> set[str] | None:
+        """`/api/show` capabilities (completion, vision, thinking, ...); None when this Ollama does not report them."""
+        if model not in self._caps:
+            caps = self._post("/api/show", {"model": model}, 30).get("capabilities")
+            self._caps[model] = set(caps) if caps is not None else None
+        return self._caps[model]
+
+    def chat(self, *, model, messages, response_format, temperature, seed) -> ChatReply:
+        spec, st = self._specs.get(model), self._s
+        caps = self.capabilities(model)
+        msgs = [_native_message(m) for m in messages]
+        if caps is not None:
+            if "completion" not in caps:
+                raise LLMError(f"model {model!r} cannot chat (capabilities: {sorted(caps)})")
+            if any("images" in m for m in msgs) and "vision" not in caps:
+                raise LLMError(f"model {model!r} has no vision capability (capabilities: {sorted(caps)})")
+        body: dict[str, Any] = {
+            "model": model, "messages": msgs, "stream": False,
+            "options": {"temperature": temperature, "seed": seed,
+                        "num_ctx": (spec and spec.num_ctx) or st.llm_num_ctx,
+                        "num_predict": (spec and spec.num_predict) or st.llm_num_predict}}
+        if response_format:
+            body["format"] = (response_format["json_schema"]["schema"] if response_format["type"] == "json_schema"
+                              else "json")
+            if caps is not None and "thinking" in caps:
+                body["think"] = False
+        r = self._post("/api/chat", body, (spec and spec.timeout_seconds) or st.llm_timeout_seconds)
+        msg = r.get("message") or {}
+        if not (msg.get("content") or "").strip():
+            why = "reasoning only, no content" if (msg.get("thinking") or "").strip() else "empty content"
+            raise LLMError(f"Ollama returned {why} from {model!r} (done_reason={r.get('done_reason')!r}, "
+                           f"eval_count={r.get('eval_count')}): raise num_predict or disable thinking")
+        return ChatReply(msg["content"], r.get("prompt_eval_count"), r.get("eval_count"))
+
+
+def _native_message(m: dict) -> dict:
+    """OpenAI message (text, or text + data-URL image parts) to Ollama's {content, images: [base64]}."""
+    if isinstance(m["content"], str):
+        return m
+    parts = m["content"]
+    return {"role": m["role"], "content": "".join(p["text"] for p in parts if p["type"] == "text"),
+            "images": [p["image_url"]["url"].split(",", 1)[1] for p in parts if p["type"] == "image_url"]}
+
+
+def make_chat(settings: Settings) -> ChatClient:
+    return OllamaChat(settings) if settings.llm_provider == "ollama" else OpenAIChat(openai_client(settings))
 
 
 class EndpointEmbedder:
@@ -281,7 +358,7 @@ class Models:
     @property
     def chat_client(self) -> ChatClient:
         if self._chat is None:
-            self._chat = OpenAIChat(openai_client(self.settings))
+            self._chat = make_chat(self.settings)
         return self._chat
 
     @property
