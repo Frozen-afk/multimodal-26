@@ -104,3 +104,63 @@ def test_crosslink_calibration_and_the_link_job_uses_the_calibrated_row(stack, c
     conn.commit()
     assert retrieval.get_threshold(conn, stack.settings, "crosslink_cosine", embed_id)["id"] == tid   # beats the provisional 0.80
     assert cal.main(["crosslink_cosine", str(cal.HERE / "gold" / "heldout" / "rag.jsonl")]) == 2      # heldout is refused
+
+
+def test_dedup_threshold_separates_paraphrases_from_distinct_questions(stack):
+    rows = [{"a": "What is entropy?", "b": "Define entropy.", "same": True},
+            {"a": "Which statement about entropy is correct?", "b": "Which statement about entropy is true?", "same": True},
+            {"a": "What is entropy?", "b": "A set has labels 1 1 0 0. What is its entropy in bits?", "same": False},
+            {"a": "What is a decision tree?", "b": "Name the quantity on the horizontal axis of the tree figure.", "same": False}]
+    r = cal.calibrate_dedup_stem_cosine(rows, stack.embedder.embed)
+    assert r["objective"] == "max_f1" and r["metrics"]["f1"] == pytest.approx(1.0) and 0 < r["value"] < 1
+    assert r["distribution"]["paraphrase"]["n"] == 2 and r["distribution"]["distinct"]["n"] == 2
+    with pytest.raises(cal.CalibrationError, match="both"):
+        cal.calibrate_dedup_stem_cosine(rows[:2], stack.embedder.embed)
+
+
+def test_refusal_threshold_maximises_refusal_f1_on_top_rerank_scores():
+    # refuse when score < t; off_material questions have low scores
+    items = [(0.9, False), (0.8, False), (0.7, False), (0.3, True), (0.2, True), (0.6, True), (0.1, True)]
+    t, m = cal.best_refusal_threshold(items)
+    assert 0.6 < t <= 0.7 and m["f1"] == pytest.approx(1.0)
+    noisy = [(0.9, False), (0.5, True), (0.6, False), (0.4, True), (0.45, False)]
+    t, m = cal.best_refusal_threshold(noisy)
+    assert m["f1"] == pytest.approx(max(cal._prf(tp, fp, fn)[2] for tp, fp, fn in [(2, 1, 0), (2, 2, 0), (1, 1, 1), (1, 0, 1)]))
+
+
+def test_sufficiency_calibration_scores_questions_and_handles_nothing_retrieved():
+    rows = [{"question": f"q{i}", "type": t} for i, t in enumerate(["direct", "direct", "ambiguous", "off_material", "off_material"])]
+    scores = {"q0": 0.9, "q1": 0.7, "q2": 0.5, "q3": 0.1, "q4": None}             # None: nothing was retrieved at all
+    r = cal.calibrate_sufficiency(rows, scores.__getitem__)
+    assert r["objective"] == "max_refusal_f1" and r["metrics"]["f1"] == pytest.approx(1.0) and 0.1 < r["value"] <= 0.5
+    assert r["distribution"]["off_material"]["n"] == 2 and r["distribution"]["answerable"]["n"] == 3     # ambiguous counts with the rest
+    with pytest.raises(cal.CalibrationError, match="both"):
+        cal.calibrate_sufficiency(rows[:3], scores.__getitem__)
+    with pytest.raises(cal.CalibrationError, match="nothing was retrieved"):
+        cal.calibrate_sufficiency(rows, lambda q: None)
+
+
+def test_sufficiency_is_scored_by_production_retrieval_and_leaves_no_rows(stack, ingest, conn):
+    cid, _ = ingest(stack.pdf)
+    score = cal.sufficiency_scorer(stack.pool, stack.models, stack.settings, cid)
+    covered, off = score("What is gradient descent?"), score("Who won the 1966 FIFA World Cup?")
+    assert covered is not None and (off is None or covered > off)
+    assert conn.execute("SELECT count(*) AS n FROM retrievals").fetchone()["n"] == 0          # rolled back
+    sufficiency = cal.run_calibration("sufficiency", cal.HERE / "gold" / "calibration" / "rag.jsonl", stack.pool, stack.models,
+                                      stack.settings, cid)
+    row = conn.execute("SELECT * FROM thresholds WHERE id = %s", (sufficiency["id"],)).fetchone()
+    assert row["name"] == "sufficiency" and row["method"] == "calibrated" and row["model_id"] == stack.models.model_id("rerank")
+    assert row["n_samples"] == 51 and row["calibration_sha"] and row["distribution"]["off_material"]["n"] == 12
+
+
+def test_run_calibration_refuses_unlisted_and_heldout_files(tmp_path):
+    with pytest.raises(cal.CalibrationError, match="heldout"):
+        cal.check_file(cal.HERE / "gold" / "heldout" / "synonyms.jsonl")
+    stray = cal.HERE / "gold" / "calibration" / "stray_test_file.jsonl"
+    stray.write_text("{}\n")
+    try:
+        with pytest.raises(cal.CalibrationError, match="not listed in MANIFEST"):
+            cal.check_file(stray)
+    finally:
+        stray.unlink()
+    assert cal.check_file(cal.HERE / "gold" / "calibration" / "rag.jsonl")              # listed and unmodified: fine

@@ -5,7 +5,7 @@ retrieval, grounded chat with claim verification, the Slice 1 API and the React 
 prerequisite graph, tagging, migration/activation, graph expansion in retrieval, the taxonomy/graph API and the course map.
 Slice 3 adds the learner model, the verified question bank, the numeric sandbox, grading, selection, reports, students/intake,
 tutor micro-checks and the Quiz/Report screens. Slice 4 adds figures (VLM descriptions), PPTX decks, lecture video (ASR, scene
-detection, keyframes), cross-modal links, range-capable file serving and the slide/video citation viewer. No final evaluation,
+detection, keyframes), cross-modal links, range-capable file serving and the slide/video citation viewer. The evaluation harness (calibration, RAG metrics, simulated students; `docs/evaluation.md`) is Slice 5; no
 dashboard or Hindi yet.
 Design source: `SPEC.md` §2, §3, §5, §6, §7, §8, §9, §10, §11.
 

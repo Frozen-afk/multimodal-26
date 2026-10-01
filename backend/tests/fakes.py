@@ -61,6 +61,10 @@ class FakeReranker:
         return out
 
 
+_WORDS = ("amber", "basalt", "cobalt", "dune", "ember", "fjord", "garnet", "harbor", "indigo", "juniper", "kelp", "lagoon",
+          "marble", "nectar", "onyx", "prairie", "quartz", "raven", "saffron", "tundra", "umber", "velvet", "willow", "yarrow")
+
+
 class FakeChat:
     """Answers DraftAnswer, ClaimVerdicts and SufficiencyCheck prompts, and the taxonomy prompts.
     Hooks let a test misbehave.
@@ -83,6 +87,7 @@ class FakeChat:
         self.answer_hook = None       # (question, passages: dict[id, text], default_claims) -> claims list
         self.verdict_hook = None      # (claims: list[dict], default_verdicts) -> verdicts list
         self.sufficient_hook = None
+        self.relevance_hook = None    # (default verdicts) -> verdicts list
         self.raw_hook = None          # (schema_name) -> raw text or None
         self.question_hook = None     # (qtype, difficulty, variant, default dict) -> GeneratedQuestion dict
         self.vlm_hook = None          # (image bytes, context, default description) -> description
@@ -143,6 +148,14 @@ class FakeChat:
                              "supporting_unit_ids": list(ps) if ok else []})
         return {"verdicts": self.verdict_hook(claims, verdicts) if self.verdict_hook else verdicts}
 
+
+    def _RelevanceVerdicts(self, user):
+        out = []
+        for block in re.split(r"\n\n(?=Item idx )", user.strip()):
+            m = re.match(r"Item idx (\d+):\nQuestion: (.*?)\nText: (.*)\Z", block, re.S)
+            q, t = set(words(m.group(2))), set(words(m.group(3)))
+            out.append({"idx": int(m.group(1)), "relevant": bool(q) and len(q & t) / len(q) >= 0.5})
+        return {"verdicts": self.relevance_hook(out) if self.relevance_hook else out}
 
     # --- taxonomy prompts ---------------------------------------------------------------------
     def _UnitConcepts(self, user):
@@ -232,8 +245,9 @@ class FakeChat:
         sentences = [(uid, s) for uid, t in passages.items() for s in re.split(r"(?<=[.!?])\s+", t) if s.strip()]
         uid, sent = sentences[variant % len(sentences)]
         tag = f"(v{variant}, {difficulty})"
+        focus = " ".join(_WORDS[(variant * 3 + k) % len(_WORDS)] for k in range(3))   # distinct wording per variant: not near-duplicates
         if qtype == "mcq":
-            q = {"type": "mcq", "stem": f"Which statement about {concept} is correct? {tag}",
+            q = {"type": "mcq", "stem": f"Which statement about {concept} is correct? {focus} {tag}",
                  "options": [{"text": f"{sent} Note {variant}", "correct": True, "misconception": None}] + [
                      {"text": f"Nothing of this is covered anywhere {variant}{chr(97 + i)}", "correct": False,
                       "misconception": f"Confuses {concept} with something else ({chr(97 + i)})"} for i in range(3)],
@@ -242,7 +256,7 @@ class FakeChat:
         elif qtype == "short":
             picks = [sentences[(variant + k) % len(sentences)] for k in range(2)]
             rubric = [{"point": p + (f" (point {variant})" if k == 0 else ""), "unit_id": u} for k, (u, p) in enumerate(picks)]
-            q = {"type": "short", "stem": f"Explain {concept}. {tag}", "options": None, "rubric": rubric, "numeric": None,
+            q = {"type": "short", "stem": f"Explain {concept}: {focus} {tag}", "options": None, "rubric": rubric, "numeric": None,
                  "source_unit_ids": sorted({u for u, _ in picks})}
         else:
             q = {"type": "numeric", "stem": f"Compute {{a}} times {{b}} for {concept} {tag}.", "options": None,

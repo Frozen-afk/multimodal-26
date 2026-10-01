@@ -5,19 +5,24 @@ score distributions and the chosen value in `thresholds`. SPEC §2.3.
     python eval/calibrate.py tag_min_cosine   eval/gold/calibration/synonyms.jsonl
     python eval/calibrate.py edge_confidence  eval/gold/calibration/prereqs.jsonl
     python eval/calibrate.py crosslink_cosine eval/gold/calibration/crosslinks.jsonl
+    python eval/calibrate.py dedup_stem_cosine eval/gold/calibration/dedup.jsonl
+    python eval/calibrate.py sufficiency      eval/gold/calibration/rag.jsonl --course-id N
 
-Covers cluster_distance, tag_min_cosine and crosslink_cosine (embedder) and edge_confidence (verifier). The others
-(sufficiency, dedup_stem_cosine) arrive with slice 5.
+Covers every threshold of SPEC §2.3: cluster_distance, tag_min_cosine, crosslink_cosine and dedup_stem_cosine (embedder),
+edge_confidence (verifier) and sufficiency (reranker; needs an ingested course, `--course-id`).
 
 File formats (one JSON object per line):
   synonyms.jsonl  {"kind": "pair",  "a": "name: definition", "b": "name: definition", "same": true}
                   {"kind": "match", "candidate": "name: definition", "canonical": "name: definition", "match": true}
   crosslinks.jsonl {"keyframe": "AI description of a video frame", "page": "text or AI description of a slide/page unit",
                    "linked": true | false}   (labelled pairs: same idea shown in both, or not)
+  dedup.jsonl     {"a": "question stem", "b": "question stem", "same": true | false}   (paraphrase vs distinct, same concept)
+  rag.jsonl       the calibration RAG file; `sufficiency` scores each question's top reranker score in the course and
+                  separates off_material (refuse) from every other type (answer); objective max refusal F1
   prereqs.jsonl   {"a": {"name", "definition"}, "b": {...}, "evidence": ["passage text", ...],
                    "label": "a_prereq_of_b" | "b_prereq_of_a" | "none"}
 
-Refuses any file under heldout/ and any frozen file whose hash differs from MANIFEST.json. The chosen
+Refuses any file under heldout/, any frozen file whose hash differs from MANIFEST.json, and any split file the manifest does not list. The chosen
 threshold is stored for the model that produced the scores and activates (the previous row is deactivated).
 A threshold is only used with the model it was calibrated on.
 """
@@ -42,16 +47,19 @@ class CalibrationError(RuntimeError):
 
 
 def check_file(path: Path) -> str:
-    """Refuse heldout and modified frozen files; returns the file's sha256."""
+    """Refuse heldout, modified frozen files and unlisted split files; returns the file's sha256."""
     path = Path(path).resolve()
     if "heldout" in path.parts:
         raise CalibrationError(f"{path}: heldout data is for final numbers only, never for calibration")
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    if MANIFEST.exists():
+    gold = (HERE / "gold").resolve()
+    if MANIFEST.exists() and path.is_relative_to(gold):
+        rel = path.relative_to(gold).as_posix()
         frozen = json.loads(MANIFEST.read_text()).get("sha256", {})
-        rel = path.relative_to((HERE / "gold").resolve()).as_posix() if path.is_relative_to((HERE / "gold").resolve()) else None
         if rel in frozen and frozen[rel] != digest:
             raise CalibrationError(f"{path} is frozen in MANIFEST.json but its hash changed")
+        if rel not in frozen and rel.endswith(".jsonl"):
+            raise CalibrationError(f"{path} is not listed in MANIFEST.json; freeze the split first")
     return digest
 
 
@@ -156,6 +164,51 @@ def calibrate_crosslink_cosine(rows: list[dict], embed) -> dict:
             "distribution": distribution({"linked": [s for s, y in items if y], "unlinked": [s for s, y in items if not y]})}
 
 
+def calibrate_dedup_stem_cosine(rows: list[dict], embed) -> dict:
+    """Question stems: duplicate when cosine >= t. Paraphrase pairs are positive, distinct same-concept questions negative."""
+    if not rows:
+        raise CalibrationError("empty calibration file")
+    va = embed([r["a"] for r in rows])
+    vb = embed([r["b"] for r in rows])
+    items = [(cos(x, y), bool(r["same"])) for x, y, r in zip(va, vb, rows, strict=True)]
+    if not any(y for _, y in items) or all(y for _, y in items):
+        raise CalibrationError("dedup pairs need both paraphrase and distinct examples")
+    value, metrics = best_score_threshold(items, None)
+    return {"value": value, "objective": "max_f1", "n": len(items), "metrics": metrics,
+            "distribution": distribution({"paraphrase": [s for s, y in items if y], "distinct": [s for s, y in items if not y]})}
+
+
+def best_refusal_threshold(items: list[tuple[float, bool]]) -> tuple[float, dict]:
+    """items = (top reranker score, off_material?). Refuse when score < t. Maximises refusal F1 (ties: lower t)."""
+    best = None
+    for t in _cuts([s for s, _ in items]):
+        tp = sum(1 for s, off in items if s < t and off)
+        fp = sum(1 for s, off in items if s < t and not off)
+        fn = sum(1 for s, off in items if s >= t and off)
+        p, r, f1 = _prf(tp, fp, fn)
+        if best is None or f1 > best[1]["f1"] + 1e-12:
+            best = (t, {"f1": f1, "precision": p, "recall": r})
+    return best
+
+
+def calibrate_sufficiency(rows: list[dict], score) -> dict:
+    """`score(question) -> top reranker score or None` (None: nothing retrieved, refused at any threshold)."""
+    if not rows:
+        raise CalibrationError("empty calibration file")
+    raw = [score(r["question"]) for r in rows]
+    real = [x for x in raw if x is not None]
+    if not real:
+        raise CalibrationError("nothing was retrieved for any calibration question; is the course ingested?")
+    floor = min(real) - 1e-3
+    items = [(floor if x is None else x, r["type"] == "off_material") for x, r in zip(raw, rows, strict=True)]
+    if not any(off for _, off in items) or all(off for _, off in items):
+        raise CalibrationError("calibration questions need both off_material and answerable examples")
+    value, metrics = best_refusal_threshold(items)
+    return {"value": value, "objective": "max_refusal_f1", "n": len(items), "metrics": metrics,
+            "distribution": distribution({"answerable": [s for s, off in items if not off],
+                                          "off_material": [s for s, off in items if off]})}
+
+
 def verdicts_for(rows: list[dict], verify) -> list[tuple[str, float]]:
     """verify(candidates_text) -> list of (relation, confidence) in index order."""
     out = []
@@ -183,6 +236,21 @@ def calibrate_edge_confidence(rows: list[dict], verify) -> dict:
             "distribution": distribution({"correct": pos, "other": neg})}
 
 
+def sufficiency_scorer(pool, models, settings, course_id: int):
+    """Top reranker score of the production retrieval (mode full) for a question. Runs inside a transaction that is rolled
+    back, so calibrating leaves no retrieval rows (model runs are recorded as usual)."""
+    from app import retrieval
+    allow = settings.model_copy(update={"allow_provisional_thresholds": True})
+
+    def score(question: str) -> float | None:
+        with pool.connection() as conn:
+            try:
+                return retrieval.search(conn, models, allow, question, course_id, mode="full").top_rerank_score
+            finally:
+                conn.rollback()
+    return score
+
+
 def store(conn, name: str, model_id: int, result: dict, sha: str) -> int:
     """Deactivate the active row for (name, model) and insert the calibrated one."""
     from psycopg.types.json import Jsonb
@@ -194,42 +262,53 @@ def store(conn, name: str, model_id: int, result: dict, sha: str) -> int:
          Jsonb(result["metrics"]))).fetchone()["id"]
 
 
+def run_calibration(name: str, path: Path, pool, models, settings, course_id: int | None = None) -> dict:
+    """Calibrate one threshold with the given models and store it (activating the row). Used by the CLI and eval/run_all.py."""
+    from app.models import EdgeVerdicts
+    sha = check_file(path)
+    rows = read_jsonl(path)
+    if name == "edge_confidence":
+        def verify(text):
+            v = models.complete("verify", "verify_prereqs", {"candidates": text}, EdgeVerdicts, fresh=True).output.verdicts
+            return (v[0].relation, v[0].confidence) if v else ("none", 0.0)
+        result, role = calibrate_edge_confidence(rows, verify), "verify"
+    elif name == "sufficiency":
+        result, role = calibrate_sufficiency(rows, sufficiency_scorer(pool, models, settings, course_id)), "rerank"
+    else:
+        fn = {"cluster_distance": calibrate_cluster_distance, "tag_min_cosine": calibrate_tag_min_cosine,
+              "crosslink_cosine": calibrate_crosslink_cosine, "dedup_stem_cosine": calibrate_dedup_stem_cosine}[name]
+        result, role = fn(rows, models.embed), "embed"
+    with pool.connection() as conn:
+        tid = store(conn, name, models.model_id(role), result, sha)
+    return {"threshold": name, "id": tid, "value": result["value"], "n": result["n"], "metrics": result["metrics"]}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("threshold", choices=["cluster_distance", "tag_min_cosine", "edge_confidence", "crosslink_cosine"])
+    ap.add_argument("threshold", choices=["cluster_distance", "tag_min_cosine", "edge_confidence", "crosslink_cosine",
+                                          "dedup_stem_cosine", "sufficiency"])
     ap.add_argument("file", type=Path)
+    ap.add_argument("--course-id", type=int, help="sufficiency: the ingested course to score")
     args = ap.parse_args(argv)
+    if args.threshold == "sufficiency" and args.course_id is None:
+        ap.error("sufficiency needs --course-id")
     try:
-        sha = check_file(args.file)
+        check_file(args.file)
     except CalibrationError as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
-    rows = read_jsonl(args.file)
 
     from app import db
     from app.config import Settings
     from app.llm import Models
-    from app.models import EdgeVerdicts
     settings = Settings()
     db.migrate(settings.database_url)
     pool = db.open_pool(settings.database_url)
-    models = Models(settings, pool)
     try:
-        if args.threshold == "edge_confidence":
-            def verify(text):
-                v = models.complete("verify", "verify_prereqs", {"candidates": text}, EdgeVerdicts, fresh=True).output.verdicts
-                return (v[0].relation, v[0].confidence) if v else ("none", 0.0)
-            result, role = calibrate_edge_confidence(rows, verify), "verify"
-        else:
-            fn = {"cluster_distance": calibrate_cluster_distance, "tag_min_cosine": calibrate_tag_min_cosine,
-                  "crosslink_cosine": calibrate_crosslink_cosine}[args.threshold]
-            result, role = fn(rows, models.embed), "embed"
-        with pool.connection() as conn:
-            tid = store(conn, args.threshold, models.model_id(role), result, sha)
+        out = run_calibration(args.threshold, args.file, pool, Models(settings, pool), settings, args.course_id)
     finally:
         db.close_pool()
-    print(json.dumps({"threshold": args.threshold, "id": tid, "value": result["value"], "n": result["n"],
-                      "metrics": result["metrics"]}, indent=2))
+    print(json.dumps(out, indent=2))
     return 0
 
 

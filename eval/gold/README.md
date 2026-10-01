@@ -24,3 +24,9 @@ Limits, stated plainly: the questions are templated from the same fact table as 
 the reference answers are the source sentences, and `diagram` questions can only be answered from caption/label text
 until figures are described in slice 4. `calibration/` and the `synonyms`, `prereqs`, `crosslinks`, `claims` files
 belong to later slices and do not exist yet (`eval/calibrate.py` documents the slice 2 formats for `synonyms.jsonl` and `prereqs.jsonl`). Tools that read `heldout/` must call `build.check_manifest()` first.
+
+## Slice 5 content
+
+`python eval/gold/build.py build5` writes `calibration/{rag,synonyms,prereqs,crosslinks,dedup}.jsonl` and
+`heldout/{synonyms,prereqs,claims}.jsonl`; `freeze5` lists every split file in `MANIFEST.json` (version 2). See `docs/evaluation.md`
+for formats, labels (`claims.jsonl` labels are constructed, not human) and rules.

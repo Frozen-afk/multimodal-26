@@ -1,7 +1,17 @@
 {
   "frozen": true,
   "sha256": {
+    "calibration/crosslinks.jsonl": "1c0b2ba8b1aecbd81dada8e59b2a3f48cb069b2395bf64fd93cb8f1aec7ecf84",
+    "calibration/dedup.jsonl": "1a5698324d1c44f5e797e4f5f783b77296bb4a32e3a01e0596e5622a49dc1dd5",
+    "calibration/prereqs.jsonl": "3ea22ccae031e7be62de71391f7bec5df24ffa3b53c8cd0b08ee05972b7bf9c8",
+    "calibration/rag.jsonl": "b063ad4a303f0ff5c9170934eebed539bc9e7ea309bfabcc4072cda59b3a1349",
+    "calibration/synonyms.jsonl": "be9d18cda40eef763f20978696017730d9cf71999d744ca2df48377dffeb9016",
     "corpus/intro_ml.pdf": "b5dfae7a052ba299c2f30d298cc235694cfeef9fda3f516a68e76570ce64e847",
-    "heldout/rag.jsonl": "69663c81cf88977a50e6d3ddf2843b0567633840aebb903d077b8e389a0c7462"
-  }
+    "dev/rag.jsonl": "69dfa90bbd05b84075f8544923ab1ede0e95e72a331a4030c91dafd25cc91c40",
+    "heldout/claims.jsonl": "77ea86261b9291cba707afb69a3ea70045e9c1b0bcff1f774ab73c4b0508d086",
+    "heldout/prereqs.jsonl": "4e2054650337fa928efaaa9066c4c1d74887bdb8ed5913cc1f786cf91362dd02",
+    "heldout/rag.jsonl": "69663c81cf88977a50e6d3ddf2843b0567633840aebb903d077b8e389a0c7462",
+    "heldout/synonyms.jsonl": "886f5e38dda6c7f13eb935b9637e1a6856ce8a729528cdfe6de63a57e7407fd4"
+  },
+  "version": 2
 }

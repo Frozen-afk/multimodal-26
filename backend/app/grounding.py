@@ -67,19 +67,19 @@ def _outside_rule(allowed: bool) -> str:
             'If the passages do not answer part of the question, leave that part out.')
 
 
-def _judge_batch(models: Models, settings: Settings, conn: psycopg.Connection, batch: list[Judged],
-                 texts: dict[int, str], gen_run_id: int, gen_model_id: int) -> tuple[int | None, int | None]:
-    """Verify one batch in place. Returns (verifications.id, level) or (None, None) if the verifier's output was unusable."""
+def verify_batch(models: Models, batch: list[Judged], texts: dict[int, str], role: str = "verify"):
+    """Verdicts for one batch, in place (fail closed). Returns the model completion, or None if the output was unusable.
+    `role='judge'` lets the evaluation reuse the exact same check with the judge model."""
     shown = []
     for i, j in enumerate(batch):
         passages = "\n".join(f"[U{u}] {texts[u]}" for u in j.cited)
         shown.append(f"Claim idx {i}: {j.text}\nPassages cited by claim {i}:\n{passages}")
     try:
-        done = models.complete("verify", "verify_claims", {"claims": "\n\n".join(shown)}, ClaimVerdicts, fresh=True)
+        done = models.complete(role, "verify_claims", {"claims": "\n\n".join(shown)}, ClaimVerdicts, fresh=True)
     except InvalidOutput:
         for j in batch:                                   # fail closed
             j.verdict = "unsupported"
-        return None, None
+        return None
     counts = Counter(v.idx for v in done.output.verdicts)
     for i, j in enumerate(batch):
         matching = [v for v in done.output.verdicts if v.idx == i]
@@ -93,6 +93,15 @@ def _judge_batch(models: Models, settings: Settings, conn: psycopg.Connection, b
         j.verdict = v.verdict
         if v.verdict == "supported":
             j.supporting = [u for u in j.cited if u in set(v.supporting_unit_ids)]
+    return done
+
+
+def _judge_batch(models: Models, settings: Settings, conn: psycopg.Connection, batch: list[Judged],
+                 texts: dict[int, str], gen_run_id: int, gen_model_id: int) -> tuple[int | None, int | None]:
+    """Verify one batch in place. Returns (verifications.id, level) or (None, None) if the verifier's output was unusable."""
+    done = verify_batch(models, batch, texts)
+    if done is None:
+        return None, None
     row = conn.execute(
         """INSERT INTO verifications (target_kind, generator_run_id, generator_model_id, generator_family,
                                       verifier_run_id, verifier_model_id, verifier_family, passed, details)

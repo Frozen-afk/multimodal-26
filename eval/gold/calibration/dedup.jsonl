@@ -1,0 +1,40 @@
+{"a": "What is linear regression?", "b": "Define linear regression.", "same": true}
+{"a": "Which statement about linear regression is correct?", "b": "Which statement about linear regression is true?", "same": true}
+{"a": "What is linear regression?", "b": "A model predicts house price as y = 3x + 10 with x in rooms. What is the prediction for x = 4 rooms?", "same": false}
+{"a": "What is linear regression?", "b": "In the figure about linear regression, what is on the horizontal axis?", "same": false}
+{"a": "What is mean squared error?", "b": "Define mean squared error.", "same": true}
+{"a": "Which statement about mean squared error is correct?", "b": "Which statement about mean squared error is true?", "same": true}
+{"a": "What is mean squared error?", "b": "Predictions are 2, 4 and 6 and the true values are 3, 4 and 8. What is the MSE?", "same": false}
+{"a": "What is mean squared error?", "b": "In the figure about mean squared error, what is on the horizontal axis?", "same": false}
+{"a": "What is gradient descent?", "b": "Define gradient descent.", "same": true}
+{"a": "Which statement about gradient descent is correct?", "b": "Which statement about gradient descent is true?", "same": true}
+{"a": "What is gradient descent?", "b": "With w = 5, gradient = 2 and learning rate eta = 0.1, what is the updated w?", "same": false}
+{"a": "What is gradient descent?", "b": "In the figure about gradient descent, what is on the horizontal axis?", "same": false}
+{"a": "What is learning rate?", "b": "Define learning rate.", "same": true}
+{"a": "Which statement about learning rate is correct?", "b": "Which statement about learning rate is true?", "same": true}
+{"a": "What is learning rate?", "b": "Gradient descent uses eta = 0.5 and the gradient is 4. How far does the parameter move in one step?", "same": false}
+{"a": "What is learning rate?", "b": "In the figure about learning rate, what is on the horizontal axis?", "same": false}
+{"a": "What is overfitting?", "b": "Define overfitting.", "same": true}
+{"a": "Which statement about overfitting is correct?", "b": "Which statement about overfitting is true?", "same": true}
+{"a": "What is overfitting?", "b": "A model has training error 0.02 and validation error 0.35. By how much does the validation error exceed the training error?", "same": false}
+{"a": "What is overfitting?", "b": "In the figure about overfitting, what is on the horizontal axis?", "same": false}
+{"a": "What is regularization?", "b": "Define regularization.", "same": true}
+{"a": "Which statement about regularization is correct?", "b": "Which statement about regularization is true?", "same": true}
+{"a": "What is regularization?", "b": "With lambda = 0.1 and weights 2 and 3, what L2 penalty is added to the loss?", "same": false}
+{"a": "What is regularization?", "b": "In the figure about regularization, what is on the horizontal axis?", "same": false}
+{"a": "What is train-validation split?", "b": "Define train-validation split.", "same": true}
+{"a": "Which statement about train-validation split is correct?", "b": "Which statement about train-validation split is true?", "same": true}
+{"a": "What is train-validation split?", "b": "A dataset has 500 examples and an 80/20 split is used. How many validation examples are there?", "same": false}
+{"a": "What is train-validation split?", "b": "In the figure about train-validation split, what is on the horizontal axis?", "same": false}
+{"a": "What is cross-validation?", "b": "Define cross-validation.", "same": true}
+{"a": "Which statement about cross-validation is correct?", "b": "Which statement about cross-validation is true?", "same": true}
+{"a": "What is cross-validation?", "b": "With 5-fold cross-validation on 200 examples, how many examples are in each fold?", "same": false}
+{"a": "What is cross-validation?", "b": "In the figure about cross-validation, what is on the horizontal axis?", "same": false}
+{"a": "What is sigmoid function?", "b": "Define sigmoid function.", "same": true}
+{"a": "Which statement about sigmoid function is correct?", "b": "Which statement about sigmoid function is true?", "same": true}
+{"a": "What is sigmoid function?", "b": "What is the value of the sigmoid function when z is a very large positive number?", "same": false}
+{"a": "What is sigmoid function?", "b": "In the figure about sigmoid function, what is on the horizontal axis?", "same": false}
+{"a": "What is logistic regression?", "b": "Define logistic regression.", "same": true}
+{"a": "Which statement about logistic regression is correct?", "b": "Which statement about logistic regression is true?", "same": true}
+{"a": "What is logistic regression?", "b": "A logistic regression model has linear score 0. What probability does the sigmoid give?", "same": false}
+{"a": "What is logistic regression?", "b": "In the figure about logistic regression, what is on the horizontal axis?", "same": false}

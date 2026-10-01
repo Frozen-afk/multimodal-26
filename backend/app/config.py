@@ -19,7 +19,7 @@ PROMPT_NAMES = (
     "extract_concepts", "canonicalize", "group_topics", "propose_prereqs",
     "verify_prereqs", "answer", "verify_claims", "sufficiency", "gen_question",
     "blind_answer", "mark_keypoints", "pick_misconception", "describe_figure",
-    "translate",
+    "translate", "judge_relevance",
 )
 
 

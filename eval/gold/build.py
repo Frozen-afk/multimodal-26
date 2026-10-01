@@ -3,6 +3,8 @@
     python eval/gold/build.py build    write corpus/intro_ml.pdf, dev/rag.jsonl, heldout/rag.jsonl
     python eval/gold/build.py freeze   write MANIFEST.json (sha256 of the corpus and the heldout files)
     python eval/gold/build.py verify   check sizes, strata, gold locations against the PDF, and the manifest
+    python eval/gold/build.py build5   write the slice-5 files (calibration/*, heldout/{prereqs,synonyms,claims}.jsonl)
+    python eval/gold/build.py freeze5  add every split file to MANIFEST.json (existing entries must be unchanged)
 
 The corpus is generated from `TOPICS`: every paragraph, example and figure is placed at a known
 rectangle, so each gold location (source, page, bbox) is exact by construction. Questions are templated
@@ -280,6 +282,197 @@ def build_gold() -> tuple[list[dict], list[dict]]:
     return rows("d", dev), rows("h", held)
 
 
+# --- Slice 5: calibration split and the remaining heldout files ---------------------------------------------------
+# Calibration questions use topics 0-9 with phrasings that dev and heldout do not use; heldout prereqs/synonyms/claims use
+# topics 10-19 (like heldout/rag.jsonl). Everything is generated from TOPICS, so labels are exact by construction.
+
+ALIASES = {
+    "Linear regression": ["Linear regression model", "Least-squares regression"],
+    "Mean squared error": ["Mean squared error (MSE)", "Average squared error"],
+    "Gradient descent": ["Steepest descent", "Gradient descent algorithm"],
+    "Learning rate": ["Step size", "Learning rate eta"],
+    "Overfitting": ["Overfit", "Over-fitting"],
+    "Regularization": ["Regularisation", "Weight penalty"],
+    "Train-validation split": ["Holdout split", "Train/validation split"],
+    "Cross-validation": ["K-fold cross validation", "Cross validation"],
+    "Sigmoid function": ["Logistic function", "Sigmoid"],
+    "Logistic regression": ["Logit model", "Logistic classifier"],
+    "Decision boundary": ["Separating surface", "Class boundary"],
+    "K-nearest neighbors": ["KNN", "Nearest neighbour classifier"],
+    "Entropy": ["Shannon entropy", "Label impurity"],
+    "Information gain": ["Entropy reduction", "Split gain"],
+    "Decision tree": ["Classification tree", "Decision-tree model"],
+    "Naive Bayes": ["Naive Bayes classifier", "Naive Bayes model"],
+    "Support vector machine": ["SVM", "Maximum margin classifier"],
+    "K-means clustering": ["K-means", "Kmeans algorithm"],
+    "Principal component analysis": ["PCA", "Principal components"],
+    "Neural network": ["Artificial neural network", "Neural net"],
+}
+CAL_TOPICS, HELD_TOPICS = range(0, 10), range(10, 20)
+CAL_AMBIGUOUS = ["What is it used for?", "Is this the same as the other method?", "How do I tune it?",
+                 "Why is that better?"]
+CAL_OFF_MATERIAL = [
+    "Who composed the Four Seasons?", "What is the population of Canada?", "How do I remove a wine stain?",
+    "Which planet has the longest day?", "What year did the Titanic sink?", "Who invented the telephone?",
+    "What is the largest desert in Asia?", "How do bees make honey?", "What is the melting point of iron?",
+    "Who was the first person to climb Everest?", "What language is spoken in Brazil?", "How do airplanes stay in the air?"]
+
+
+def _first(text: str) -> str:
+    return text.split(". ")[0].rstrip(".") + "."
+
+
+def _concept(i: int, alias: str | None = None, *, detail: bool = False) -> str:
+    """'name: text' as the taxonomy stage sees a concept. `detail` appends the detail sentence, so the wording differs a little."""
+    name, definition, det = TOPICS[i][0], TOPICS[i][1], TOPICS[i][2]
+    return f"{alias or name}: {_first(definition)}" + (f" {det}" if detail else "")
+
+
+def _neighbours(i: int, pool) -> list[int]:
+    """Hard negatives for topic i: its prerequisite (if in the pool) and the next topic in the pool."""
+    pool = list(pool)
+    out = [TERM_IDX[TOPICS[i][6]]] if TOPICS[i][6] and TERM_IDX[TOPICS[i][6]] in pool else []
+    nxt = pool[(pool.index(i) + 1) % len(pool)]
+    return [*out, nxt]
+
+
+def build_synonyms(pool) -> list[dict]:
+    rows = []
+    for i in pool:
+        for alias in ALIASES[TOPICS[i][0]]:
+            rows.append({"kind": "pair", "a": _concept(i), "b": _concept(i, alias, detail=True), "same": True})
+        for j in _neighbours(i, pool):
+            rows.append({"kind": "pair", "a": _concept(i), "b": _concept(j, detail=True), "same": False})
+    for i in pool:
+        alias = ALIASES[TOPICS[i][0]][0]
+        rows.append({"kind": "match", "candidate": _concept(i, alias, detail=True), "canonical": _concept(i), "match": True})
+        for j in _neighbours(i, pool):
+            rows.append({"kind": "match", "candidate": _concept(i, alias, detail=True), "canonical": _concept(j), "match": False})
+    return rows
+
+
+def build_prereqs(pool) -> list[dict]:
+    def node(i):
+        return {"name": TOPICS[i][0], "definition": _first(TOPICS[i][1])}
+
+    def row(a, b, label):
+        return {"a": node(a), "b": node(b), "evidence": [TOPICS[a][1], TOPICS[b][1]], "label": label}
+
+    edges = {(TERM_IDX[TOPICS[i][6]], i) for i in pool if TOPICS[i][6] and TERM_IDX[TOPICS[i][6]] in pool}
+    rows = [row(a, b, "a_prereq_of_b") for a, b in sorted(edges)]
+    rows += [row(b, a, "b_prereq_of_a") for a, b in sorted(edges)[::2]]
+    pool = list(pool)
+    ancestors = {i: set() for i in pool}
+    for _ in pool:
+        for a, b in edges:
+            ancestors[b] |= {a} | ancestors[a]
+    none = [(a, b) for k, a in enumerate(pool) for b in pool[k + 1:] if a not in ancestors[b] and b not in ancestors[a]]
+    step = max(1, len(none) // (len(edges) + 4))
+    rows += [row(a, b, "none") for a, b in none[::step][:len(edges) + 4]]
+    return rows
+
+
+def build_crosslinks(pool) -> list[dict]:
+    """Keyframe (AI description of a lecture frame) vs slide/page text: linked when they show the same idea."""
+    pool = list(pool)
+    frame = lambda i: f"A lecture slide titled {TOPICS[i][0]} with a chart: {TOPICS[i][5][2]}"   # noqa: E731
+    page = lambda i: f"{TOPICS[i][0]}. {_first(TOPICS[i][1])} {TOPICS[i][5][2]}"                 # noqa: E731
+    rows = [{"keyframe": frame(i), "page": page(i), "linked": True} for i in pool]
+    rows += [{"keyframe": frame(i), "page": page(pool[(k + 3) % len(pool)]), "linked": False} for k, i in enumerate(pool)]
+    rows += [{"keyframe": "A presenter standing next to a projector screen", "page": page(i), "linked": False} for i in pool[:5]]
+    return rows
+
+
+def build_dedup(pool) -> list[dict]:
+    """Question-stem pairs: paraphrases (same) vs different questions about the same concept (distinct)."""
+    rows = []
+    for i in pool:
+        t = TOPICS[i][0].lower()
+        stem = f"What is {t}?"
+        rows += [{"a": stem, "b": f"Define {t}.", "same": True},
+                 {"a": f"Which statement about {t} is correct?", "b": f"Which statement about {t} is true?", "same": True},
+                 {"a": stem, "b": TOPICS[i][3], "same": False},
+                 {"a": stem, "b": f"In the figure about {t}, what is on the horizontal axis?", "same": False}]
+    return rows
+
+
+def _altered(solution: str) -> str:
+    import re
+    nums = re.findall(r"\d+(?:\.\d+)?", solution)
+    return solution.replace(nums[-1], str(round(float(nums[-1]) + 7, 2)).rstrip("0").rstrip("."), 1) if nums else "It is not so."
+
+
+def build_claims(pool) -> list[dict]:
+    """One claim per label and topic. Labels come from how each claim was constructed (verbatim sentence, sentence plus an
+    invented fact, sentence cited to the wrong page, altered number), not from human annotation."""
+    pool = list(pool)
+    rows = []
+    for k, i in enumerate(pool):
+        page = page_of(i)
+        d1 = _first(TOPICS[i][1])
+        d2 = _first(TOPICS[pool[(k + 1) % len(pool)]][1])
+        cite = [{"source": SOURCE, "page": page}]
+        rows += [
+            {"claim": d1, "cited_locations": cite, "label": "supported"},
+            {"claim": f"{d1[:-1]} and it was first published in 1987 by a committee of engineers.", "cited_locations": cite, "label": "partial"},
+            {"claim": d2, "cited_locations": cite, "label": "unsupported"},
+            {"claim": _altered(TOPICS[i][4]),
+             "cited_locations": cite, "label": "contradicted"},
+        ]
+    for n, r in enumerate(rows):
+        r["id"] = f"c{n + 1:03d}"
+    return rows
+
+
+def build_slice5() -> dict[str, list[dict]]:
+    cal, held = CAL_TOPICS, HELD_TOPICS
+
+    def rows(prefix, items):
+        return [{"id": f"{prefix}{n + 1:03d}", "question": q, "type": t, "gold": g, "reference_answer": a}
+                for n, (q, t, g, a) in enumerate(items)]
+
+    def direct(i):
+        term = TOPICS[i][0]
+        return f"Tell me what {term.lower()} is.", "direct", [loc(i, DEF_RECT)], TOPICS[i][1]
+
+    def multi(i, j):
+        a, b = TOPICS[i][0].lower(), TOPICS[j][0].lower()
+        return (f"What is the relationship between {a} and {b}?", "multi_source", [loc(i, DEF_RECT), loc(j, DEF_RECT)],
+                f"{TOPICS[i][1]} {TOPICS[j][1]}")
+
+    def diagram(i):
+        term = TOPICS[i][0]
+        return (f"Which quantity does the plot for {term.lower()} show on the horizontal axis?", "diagram",
+                [loc(i, FIG_RECT)], f"{TOPICS[i][5][0]}. {TOPICS[i][5][2]}")
+
+    def prereq(i):
+        term, pre = TOPICS[i][0], TOPICS[i][6]
+        j = TERM_IDX[pre]
+        return (f"Why do I need {pre.lower()} before {term.lower()}?", "prerequisite", [loc(j, DEF_RECT), loc(i, DEF_RECT)],
+                f"{TOPICS[j][1]} {TOPICS[i][1]}")
+
+    def numeric(i):
+        return f"Work through this example: {TOPICS[i][3]}", "numerical", [loc(i, EXAMPLE_RECT)], TOPICS[i][4]
+
+    cal_rag = rows("c", [direct(i) for i in cal]
+                   + [multi(i, i + 2) for i in range(0, 7)]
+                   + [diagram(i) for i in range(0, 6)]
+                   + [prereq(i) for i in (1, 2, 3, 4, 5, 6, 7, 9)]
+                   + [numeric(i) for i in (6, 7, 8, 9)]
+                   + [(q, "ambiguous", [], "Ask the student which concept they mean.") for q in CAL_AMBIGUOUS]
+                   + [(q, "off_material", [], "") for q in CAL_OFF_MATERIAL])
+    return {
+        "calibration/rag.jsonl": cal_rag,
+        "calibration/synonyms.jsonl": build_synonyms(cal),
+        "calibration/prereqs.jsonl": build_prereqs(cal),
+        "calibration/crosslinks.jsonl": build_crosslinks(cal),
+        "calibration/dedup.jsonl": build_dedup(cal),
+        "heldout/synonyms.jsonl": build_synonyms(held),
+        "heldout/prereqs.jsonl": build_prereqs(held),
+        "heldout/claims.jsonl": build_claims(held),
+    }
+
+
 def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -297,14 +490,53 @@ def read_jsonl(path: Path) -> list[dict]:
     return [json.loads(ln) for ln in path.read_text().splitlines() if ln.strip()]
 
 
+SPLITS = ("dev", "calibration", "heldout")
+
+
 def check_manifest() -> None:
-    """Refuse to use modified frozen files. Tools that read heldout call this first."""
+    """Refuse to use modified frozen files, or split files the manifest does not list. Tools call this first."""
     m = HERE / "MANIFEST.json"
     if not m.exists():
         return
-    for rel, digest in json.loads(m.read_text())["sha256"].items():
-        if sha(HERE / rel) != digest:
+    listed = json.loads(m.read_text())["sha256"]
+    for rel, digest in listed.items():
+        if not (HERE / rel).exists() or sha(HERE / rel) != digest:
             raise SystemExit(f"frozen file modified: {rel} does not match MANIFEST.json")
+    for split in SPLITS:
+        for f in sorted((HERE / split).glob("*.jsonl")):
+            if f.relative_to(HERE).as_posix() not in listed:
+                raise SystemExit(f"split file not in MANIFEST.json: {f.relative_to(HERE)}")
+
+
+def verify5() -> list[str]:
+    """Slice 5 splits: sizes, strata, label sets, no question shared between splits. Missing files are problems."""
+    problems = []
+    need = ["calibration/rag.jsonl", "calibration/synonyms.jsonl", "calibration/prereqs.jsonl", "calibration/crosslinks.jsonl",
+            "calibration/dedup.jsonl", "heldout/synonyms.jsonl", "heldout/prereqs.jsonl", "heldout/claims.jsonl"]
+    data = {rel: read_jsonl(HERE / rel) if (HERE / rel).exists() else None for rel in need}
+    problems += [f"{rel} is missing" for rel, rows in data.items() if rows is None]
+    cal = data["calibration/rag.jsonl"]
+    if cal is not None:
+        if len(cal) < 50:
+            problems.append(f"calibration/rag has {len(cal)} questions, need >= 50")
+        off = sum(r["type"] == "off_material" for r in cal) / max(len(cal), 1)
+        if not 0.10 <= off <= 0.30:
+            problems.append(f"calibration: off_material share {off:.2f} is not roughly 20%")
+        others = {r["question"] for n in ("dev", "heldout") for r in read_jsonl(HERE / n / "rag.jsonl")}
+        if {r["question"] for r in cal} & others or len({r["question"] for r in cal}) != len(cal):
+            problems.append("calibration/rag shares or repeats a question")
+    for rel, key, values in (("heldout/claims.jsonl", "label", {"supported", "partial", "unsupported", "contradicted"}),
+                             ("calibration/prereqs.jsonl", "label", {"a_prereq_of_b", "b_prereq_of_a", "none"}),
+                             ("heldout/prereqs.jsonl", "label", {"a_prereq_of_b", "b_prereq_of_a", "none"})):
+        rows = data.get(rel)
+        if rows is not None and {r[key] for r in rows} != values:
+            problems.append(f"{rel}: labels {sorted({r[key] for r in rows})} != {sorted(values)}")
+    for rel in ("calibration/synonyms.jsonl", "heldout/synonyms.jsonl"):
+        rows = data.get(rel)
+        if rows is not None and not (any(r.get("same") for r in rows if r["kind"] == "pair") and any(not r["same"] for r in rows if r["kind"] == "pair")
+                                     and any(r["match"] for r in rows if r["kind"] == "match") and any(not r["match"] for r in rows if r["kind"] == "match")):
+            problems.append(f"{rel}: needs positive and negative pairs and matches")
+    return problems
 
 
 def verify() -> list[str]:
@@ -338,6 +570,7 @@ def verify() -> list[str]:
                 words = page.get_text("words", clip=pymupdf.Rect(*g["bbox"]))
                 if not words:
                     problems.append(f"{r['id']}: no text inside gold bbox on page {g['page']}")
+    problems += verify5()
     mf = HERE / "MANIFEST.json"
     if mf.exists():
         try:
@@ -365,6 +598,27 @@ def main(argv: list[str]) -> int:
         (HERE / "MANIFEST.json").write_text(json.dumps(
             {"frozen": True, "sha256": {str(p.relative_to(HERE)): sha(p) for p in manifest_files()}}, indent=2) + "\n")
         print("frozen")
+    elif cmd == "build5":
+        mf = json.loads((HERE / "MANIFEST.json").read_text())["sha256"] if (HERE / "MANIFEST.json").exists() else {}
+        for rel, rows_ in build_slice5().items():
+            if rel in mf:
+                print(f"{rel} is already in MANIFEST.json; refusing to rewrite it", file=sys.stderr)
+                return 1
+            write_jsonl(HERE / rel, rows_)
+        print("built slice 5 files")
+    elif cmd == "freeze5":
+        mpath = HERE / "MANIFEST.json"
+        data = json.loads(mpath.read_text())
+        files = [p for split in SPLITS for p in sorted((HERE / split).glob("*.jsonl"))]
+        new = {p.relative_to(HERE).as_posix(): sha(p) for p in files}
+        changed = [k for k, v in data["sha256"].items() if new.get(k, v) != v]
+        if changed:
+            print(f"frozen files changed, refusing: {changed}", file=sys.stderr)
+            return 1
+        data["sha256"] = {**data["sha256"], **new}
+        data["version"] = 2
+        mpath.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        print(f"manifest lists {len(data['sha256'])} files")
     elif cmd == "verify":
         probs = verify()
         print("\n".join(probs) or "ok")

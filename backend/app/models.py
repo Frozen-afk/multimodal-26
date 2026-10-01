@@ -276,6 +276,16 @@ class ClaimVerdicts(BaseModel):
     verdicts: list[ClaimVerdict]
 
 
+class RelevanceVerdict(BaseModel):
+    idx: int
+    relevant: bool
+
+
+class RelevanceVerdicts(BaseModel):
+    """judge output for evaluation: one relevance verdict per item."""
+    verdicts: list[RelevanceVerdict]
+
+
 class Claim(BaseModel):
     """A shown claim. Dropped claims are stored but never returned."""
     text: str
