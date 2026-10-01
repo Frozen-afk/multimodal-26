@@ -43,6 +43,7 @@ from app.models import (
     Citation,
     ConceptUnitOut,
     CourseOut,
+    CourseSummary,
     Dashboard,
     Flashcard,
     Graded,
@@ -216,6 +217,11 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         return {"status": "ready", **body}
 
     # --- courses ---------------------------------------------------------------
+    @app.get("/courses")
+    def list_courses(request: Request) -> list[CourseSummary]:
+        with request.app.state.pool.connection() as conn:
+            return courses.list_courses(conn)
+
     @app.post("/courses", status_code=201)
     def create_course(body: CreateCourse, request: Request) -> CourseOut:
         with request.app.state.pool.connection() as conn:

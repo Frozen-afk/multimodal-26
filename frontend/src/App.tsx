@@ -1,6 +1,9 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { BrowserRouter, NavLink, Route, Routes } from "react-router";
+import { api, type CourseSummary } from "./api";
 import { Chat } from "./Chat";
+import { CourseBar } from "./CourseBar";
+import { loadCourse, reconcile, saveCourse } from "./courseLogic";
 import { CourseMap } from "./CourseMap";
 import { Dashboard } from "./Dashboard";
 import { Flashcards } from "./Flashcards";
@@ -9,13 +12,6 @@ import { Report } from "./Report";
 import { StudentBar } from "./StudentBar";
 import { TaxonomyReview } from "./TaxonomyReview";
 import { Upload } from "./Upload";
-
-function loadCourse(): number | null {
-  try {
-    const v = localStorage.getItem("courseId");
-    return v ? Number(v) : null;
-  } catch { return null; }
-}
 
 function loadStudent(): number | null {
   try {
@@ -27,10 +23,29 @@ function loadStudent(): number | null {
 export function App() {
   const [courseId, setCourseId] = useState<number | null>(loadCourse);
   const [studentId, setStudentId] = useState<number | null>(loadStudent);
-  const choose = (id: number) => {
-    setCourseId(id);
-    try { localStorage.setItem("courseId", String(id)); } catch { /* storage unavailable: keep it in memory */ }
-  };
+  const [courses, setCourses] = useState<CourseSummary[] | null>(null);
+  const [coursesError, setCoursesError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const choose = useCallback((id: number | null) => {
+    setCourseId(id); saveCourse(id);
+    if (id != null) setNotice(null);
+  }, []);
+  // Reload the list and drop a saved id the server no longer has (volume reset, deleted course). An outage keeps the id.
+  const refreshCourses = useCallback(async () => {
+    try {
+      const list = await api.courses();
+      setCourses(list); setCoursesError(null);
+      setCourseId((cur) => {
+        const keep = reconcile(cur, list);
+        if (cur != null && keep == null) {
+          saveCourse(null);
+          setNotice("The saved course no longer exists (the database may have been reset). Choose or create a course.");
+        }
+        return keep;
+      });
+    } catch (e) { setCoursesError((e as Error).message); }
+  }, []);
+  useEffect(() => { void refreshCourses(); }, [refreshCourses]);
   const chooseStudent = (id: number) => {
     setStudentId(id);
     try { localStorage.setItem("studentId", String(id)); } catch { /* storage unavailable: keep it in memory */ }
@@ -47,9 +62,11 @@ export function App() {
         <NavLink to="/review">Review</NavLink>
       </nav>
       <main>
+        <CourseBar courses={courses} courseId={courseId} onSelect={choose} />
         <StudentBar courseId={courseId} studentId={studentId} onStudent={chooseStudent} />
         <Routes>
-          <Route path="/" element={<Upload courseId={courseId} onCourse={choose} />} />
+          <Route path="/" element={<Upload courseId={courseId} courses={courses} error={coursesError} notice={notice}
+                                      onCourse={(id) => { choose(id); void refreshCourses(); }} onGone={refreshCourses} onRetry={refreshCourses} />} />
           <Route path="/chat" element={<Chat courseId={courseId} studentId={studentId} />} />
           <Route path="/quiz" element={<Quiz courseId={courseId} studentId={studentId} />} />
           <Route path="/report/:id" element={<Report courseId={courseId} studentId={studentId} />} />

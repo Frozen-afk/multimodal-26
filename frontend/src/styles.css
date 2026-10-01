@@ -43,6 +43,7 @@ blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--lin
 .map { height: 480px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); margin: 12px 0; }
 table { border-collapse: collapse; width: 100%; } th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); }
 details { margin: 8px 0; }
+.coursebar { display: block; margin-bottom: 8px; }
 .studentbar { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 16px; background: var(--card); }
 .studentbar summary { cursor: pointer; font-weight: 600; }
 .stack { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }

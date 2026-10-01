@@ -14,6 +14,7 @@ export interface Source {
 export interface Course {
   id: number; name: string; state: CourseState; taxonomy_warnings: string[]; sources: Source[]; jobs: Job[];
 }
+export interface CourseSummary { id: number; name: string; state: CourseState }
 export interface Citation {
   unit_id: number; origin: "source" | "derived"; modality: "text" | "table" | "figure" | "transcript";
   image_kind: "figure" | "slide" | "keyframe" | null;
@@ -137,6 +138,7 @@ const json = (body: unknown): RequestInit => ({
 });
 
 export const api = {
+  courses: () => call<CourseSummary[]>("/courses"),
   createCourse: (name: string) => call<Course>("/courses", json({ name })),
   getCourse: (id: number) => call<Course>(`/courses/${id}`),
   upload: (courseId: number, file: File) => {

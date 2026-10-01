@@ -438,6 +438,7 @@ The assessment stores its taxonomy version and `selection_params`.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
+| GET | `/courses` | | `[{id, name, state}]`, newest first (course picker) |
 | POST | `/courses` | `{name}` | `CourseOut` |
 | GET | `/courses/{id}` | | `CourseOut` (state, sources, job progress, taxonomy warnings) |
 | POST | `/courses/{id}/sources` | multipart file | source (queued) + job |

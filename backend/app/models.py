@@ -52,6 +52,13 @@ class SourceOut(BaseModel):
     job: JobOut | None = None        # latest ingest job
 
 
+class CourseSummary(BaseModel):
+    """One row of GET /courses (the course picker); GET /courses/{id} has the detail."""
+    id: int
+    name: str
+    state: CourseState
+
+
 class CourseOut(BaseModel):
     id: int
     name: str

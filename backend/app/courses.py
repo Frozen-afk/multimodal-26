@@ -8,7 +8,7 @@ that insert and maps the DB errors to Python exceptions.
 import psycopg
 from psycopg import errors
 
-from app.models import CourseOut, JobOut, SourceOut
+from app.models import CourseOut, CourseSummary, JobOut, SourceOut
 
 # What each state allows (SPEC §3.2 table). Routes return 409 when not allowed.
 CHAT_STATES = frozenset({"filling_bank", "ready", "updating"})
@@ -33,6 +33,11 @@ class IllegalTransition(CourseError):
 
 def create_course(conn: psycopg.Connection, name: str) -> dict:
     return conn.execute("INSERT INTO courses (name) VALUES (%s) RETURNING *", (name,)).fetchone()
+
+
+def list_courses(conn: psycopg.Connection) -> list[CourseSummary]:
+    """Every course, newest first."""
+    return [CourseSummary(**r) for r in conn.execute("SELECT id, name, state FROM courses ORDER BY id DESC").fetchall()]
 
 
 def get_course(conn: psycopg.Connection, course_id: int, *, lock: bool = False) -> dict:

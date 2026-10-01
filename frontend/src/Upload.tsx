@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, type Course, type Source } from "./api";
+import { api, ApiError, type Course, type CourseSummary, type Source } from "./api";
+import { isCourseGone } from "./courseLogic";
 import { progressPercent } from "./bbox";
 
 const STATE_LABEL: Record<string, string> = {
@@ -31,9 +32,28 @@ function SourceRow({ source, onRetry }: { source: Source; onRetry: (jobId: numbe
   );
 }
 
-export function Upload({ courseId, onCourse }: { courseId: number | null; onCourse: (id: number) => void }) {
-  const [course, setCourse] = useState<Course | null>(null);
+function NewCourse({ onCreated }: { onCreated: (id: number) => void }) {
   const [name, setName] = useState("My course");
+  const [error, setError] = useState<string | null>(null);
+  async function create() {
+    setError(null);
+    try { onCreated((await api.createCourse(name)).id); }
+    catch (e) { setError((e as Error).message); }
+  }
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); void create(); }}>
+      <label>Course name <input value={name} onChange={(e) => setName(e.target.value)} /></label>
+      <button disabled={!name.trim()}>Create course</button>
+      {error && <p role="alert" className="error">{error}</p>}
+    </form>
+  );
+}
+
+export function Upload({ courseId, courses, error: listError, notice, onCourse, onGone, onRetry }: {
+  courseId: number | null; courses: CourseSummary[] | null; error: string | null; notice: string | null;
+  onCourse: (id: number) => void; onGone: () => void; onRetry: () => void;
+}) {
+  const [course, setCourse] = useState<Course | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -41,10 +61,14 @@ export function Upload({ courseId, onCourse }: { courseId: number | null; onCour
   const refresh = useCallback(async () => {
     if (courseId == null) return;
     try { setCourse(await api.getCourse(courseId)); }
-    catch (e) { setError((e as Error).message); }
-  }, [courseId]);
+    catch (e) {
+      if (isCourseGone(e)) { setCourse(null); onGone(); }   // deleted or database reset: App clears the id and says so
+      else setError((e as Error).message);
+    }
+  }, [courseId, onGone]);
 
   useEffect(() => {
+    setCourse(null); setError(null);   // a switched course must not show the previous one
     void refresh();
     const t = setInterval(() => void refresh(), 2000);   // SPEC §11.2: poll every 2 s
     return () => clearInterval(t);
@@ -61,19 +85,16 @@ export function Upload({ courseId, onCourse }: { courseId: number | null; onCour
     } finally { setBusy(false); }
   }
 
-  async function create() {
-    setError(null);
-    try { onCourse((await api.createCourse(name)).id); }
-    catch (e) { setError((e as Error).message); }
-  }
-
   if (courseId == null) {
     return (
       <section>
         <h1>Start a course</h1>
-        <label>Course name <input value={name} onChange={(e) => setName(e.target.value)} /></label>
-        <button onClick={create} disabled={!name.trim()}>Create course</button>
-        {error && <p role="alert" className="error">{error}</p>}
+        {notice && <p role="status" className="warn">{notice}</p>}
+        {listError && <p role="alert" className="error">Could not load courses: {listError} <button onClick={onRetry}>Retry</button></p>}
+        {!listError && courses == null && <p className="muted">Loading courses…</p>}
+        {courses?.length === 0 && <p className="muted">No courses yet. Create one to start.</p>}
+        {courses && courses.length > 0 && <p className="muted">Choose a course in the bar above, or create a new one.</p>}
+        <NewCourse onCreated={onCourse} />
       </section>
     );
   }
@@ -99,6 +120,7 @@ export function Upload({ courseId, onCourse }: { courseId: number | null; onCour
         ))}
       </ul>
       {course && course.sources.length === 0 && <p className="muted">No sources yet.</p>}
+      <details><summary>New course</summary><NewCourse onCreated={onCourse} /></details>
     </section>
   );
 }

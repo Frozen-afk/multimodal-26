@@ -18,6 +18,15 @@ All remaining work (real models/tools, calibration, human labels, browser, deplo
   `SPEC.md`, `PROGRESS.md`, `NEEDED.md` are no longer gitignored.
 - **Stack task** (Ollama test stack, structured-output capability handling, smoke command, bge-m3 readiness, pinned Python + lock, provisional-threshold default off): implemented and tested with fakes. **No real model was run**; real-stack validation is PENDING (`NEEDED.md`).
 
+## Course management fix (2026-10-02, uncommitted)
+
+Problem: after `docker compose down -v` the frontend kept an old `courseId`; Upload showed "course not found" with no way to create or select a course.
+- Backend: `GET /courses` (`courses.list_courses`, `CourseSummary {id, name, state}`, newest first; SPEC §11 table updated). No other API change; `POST /courses` and 404 `course not found` unchanged. No auto-created or hardcoded course.
+- Frontend: `courseLogic.ts` (validated load/save of the saved id, `reconcile` against the server list, `isCourseGone` = 404), `CourseBar` (course picker, separate from `StudentBar`; student id and storage key untouched), `App` loads the list at start and drops a saved id the server no longer lists (with a notice), `Upload` shows loading / error+Retry / empty state ("No courses yet") / "choose or create", a "New course" form is always reachable, a 404 while polling clears the id, a created course is selected and saved.
+- Tests: `backend/tests/test_course_list.py` (6: empty DB, first course, select among several, stale id, deleted course, volume reset against a fresh database); `frontend/src/courseLogic.test.ts` (12: same scenarios plus storage failure, student key untouched).
+- Checks: backend `pytest tests/test_course_list.py tests/test_courses.py tests/test_main.py` 23 passed; `ruff check . ../eval` clean; frontend `npm run typecheck` clean, `npm test` 50 passed (38 before), `npm run build` ok. Full backend suite not re-run. No browser run (no UI component tests: vitest runs in node, no jsdom); the React wiring is covered by typecheck only.
+- No delete endpoint exists; the "deleted course" test deletes the row in SQL.
+
 ## Stack task (2026-10-01, uncommitted on top of `78978b4`)
 
 Test stack, every role configurable: provider Ollama; gen `qwen3:4b` (family qwen); verify `gemma3:4b` (gemma); vlm `qwen2.5vl:7b` (qwen); embed `bge-m3` via the endpoint (bge, 1024-d);
