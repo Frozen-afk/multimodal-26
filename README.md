@@ -1,131 +1,190 @@
 # Track D Study Companion
 
-A personalised study companion for a course made of PDFs, slide decks and lecture videos. It answers questions only from the
-uploaded material (every claim is checked against the passages it cites, and every citation opens the exact page, slide or video
-second), builds a versioned concept map with prerequisites, quizzes the student from a verified question bank, models what the student
-knows (with forgetting), and shows it on a dashboard with a revision schedule.
+A study companion for a course made of PDFs, slide decks and lecture videos. It answers only from the uploaded material (each claim is
+checked by a second model against the passages it cites; each citation opens the exact page, slide or video second), builds a versioned
+concept map with prerequisites, quizzes from a verified question bank, models what the student knows, and shows a dashboard with a revision schedule.
 
-Status: all six slices are implemented and pass the automated checks with **deterministic stand-in models**. Nothing here has been run
-with the real models yet, and no evaluation number in this repository is a real-model result (see [Validation status](#validation-status)).
+**Status.** All six slices are implemented. **Nothing has been validated with the real model stack yet**: every step marked
+**[pending validation]** below has not been run for real. Design: [SPEC.md](SPEC.md). Progress and verification record: [PROGRESS.md](PROGRESS.md).
+Everything still required for a validated release: [NEEDED.md](NEEDED.md). Internals, evaluation methods, demo script: [docs/](docs/)
+([development.md](docs/development.md), [evaluation.md](docs/evaluation.md), [demo.md](docs/demo.md)).
 
-## What it does
+Every command below runs from the repository root. Steps marked **[checked]** were run in the development environment (no Ollama or GPU there);
+**[not checked]** means the command is standard but was not run here.
 
-| Area | Behaviour |
-|---|---|
-| Grounded chat | Hybrid retrieval (full-text + vector, RRF, rerank, concept-graph expansion), evidence-sufficiency check, per-claim verification by a second model, refusal when the material does not cover the question. Outside knowledge is off by default and, when on, shown separately and never used for grading or learner state. |
-| Citations | `page` + `bbox` for PDFs, slide number for decks, `t_start`/`t_end` for video. Figure and keyframe descriptions are labelled "AI description". Linked chips switch between a slide and the video frame that shows it. |
-| Concept map | Versioned taxonomy (extraction, synonym clustering, topics, tags, prerequisite edges verified by a second model, acyclic by a database trigger). Rebuilding creates a new version with a migration table; learner state, questions and misconceptions carry over. |
-| Taxonomy review | Rename, merge, split, delete concepts and resolve tags that wait for review. Edits create a *candidate* version (reviewer recorded in the migration evidence); activate it or reject it. |
-| Assessment | Pre-generated question bank (MCQ with named misconceptions, short answer with a cited rubric, numeric with a sandboxed solver), blind cross-model verification, adaptive selection (prerequisite first, no repeats), diagnostic for new students, cited feedback, report with weak concepts and misconceptions. |
-| Learner model | Deterministic (no LLM): logistic EKF update per concept, forgetting half-life, prerequisite prior, append-only event log that replays to the stored state. |
-| Dashboard | Mastery and confidence per topic and concept, revision schedule, exam-date planning (says so when the plan cannot fit), recent reports, course map coloured by mastery. Read only. |
-| Flashcards | Made only from verified, source-backed bank questions; no model call; studying a card never changes learner state. |
-| Hindi | The grounded English answer is translated afterwards. Citations, grading, retrieval and learner state are untouched; a bad translation falls back to English. |
+## 1. Prerequisites
 
-## Repository layout
-
-```
-backend/app/        FastAPI app, durable job worker, ingestion, taxonomy, retrieval, grounding, learner, assessment, dashboard
-backend/tests/      pytest suite (real PostgreSQL, deterministic fakes), schema_check.sql
-frontend/           Vite + React + TypeScript (Upload, Chat, Quiz, Report, Dashboard, Flashcards, Course map, Review)
-eval/               gold splits + manifest, calibrate.py, rag_eval.py, simulate.py, run_all.py
-docs/               development.md (internals), evaluation.md (methods), demo.md (demo script + validation checklist)
-docker-compose.yml  Postgres 16 + pgvector
-.env.example        endpoint, model roles, prompt versions, flags
-```
-
-## Setup (reproducible)
-
-Requirements: **Python 3.11 or 3.12** (3.11 is the tested one; not 3.13+, see `backend/pyproject.toml`), Node 20+, PostgreSQL 16 with the
-`vector` extension. For real models also Ollama (the test stack below; any OpenAI-compatible endpoint works), plus `soffice` (decks) and
-`ffmpeg`/`ffprobe` (video) on `PATH`.
-
-Real-model test stack (all roles configurable in `.env`): Ollama with `qwen3:4b` (generator), `gemma3:4b` (verifier, another family),
-`qwen2.5vl:7b` (vision) and `bge-m3` (embeddings, **`ollama pull bge-m3` first**), in-process `BAAI/bge-reranker-v2-m3` and faster-whisper
-`large-v3`. Ollama loads and unloads models on demand; they need not fit in memory together. The judge is separate and optional.
-
-```bash
-# 1. database
-docker compose up -d db                       # or any PostgreSQL 16 + pgvector; see "Without Docker"
-cp .env.example .env                          # then edit LLM_BASE_URL and the model names
-
-# 2. backend (applies pending migrations on startup)
-cd backend
-python3.11 -m venv .venv && . .venv/bin/activate
-pip install --require-hashes -r requirements.lock && pip install --no-deps -e .   # exact versions (docling, FlagEmbedding, ...)
-python -m app.smoke --audio sample.wav        # real-stack smoke test (needs Ollama + models; see docs/development.md)
-uvicorn app.main:app --reload                 # API on :8000
-python -m app.worker                          # job worker (run several to scale)
-
-# 3. frontend
-cd ../frontend && npm install && npm run dev  # http://localhost:5173, proxies /api to :8000
-```
-
-`PARSER__NAME=pymupdf` ingests PDFs without downloading the Docling layout model. Models load lazily, so starting the API downloads nothing.
-
-**Without Docker.** The `pgserver` wheel bundles PostgreSQL 16 and pgvector:
-
-```bash
-pip install pgserver
-python -c "import pgserver; s = pgserver.get_server('/tmp/pgdata'); print(s.get_uri())"
-```
-
-Use the printed URI as `DATABASE_URL` / `TEST_DATABASE_URL`. The snapshot test (`pg_dump`) needs `PGHOST` (the socket directory) and `PGUSER=postgres`
-exported, or `PG_DUMP` set to a command that reaches the server (see `docs/development.md`).
-
-## Validation (automated, no real models)
-
-```bash
-cd backend
-TEST_DATABASE_URL=postgresql://tutor:tutor@localhost:5432/tutor pytest      # whole backend suite incl. schema_check.sql and the schema snapshot
-ruff check . ../eval                                                         # lint
-python -m app.learner                                                        # learner self-check
-python ../eval/gold/build.py verify                                          # gold splits match the frozen manifest
-cd ../frontend && npm run typecheck && npm test && npm run build
-```
-
-The suite uses a real PostgreSQL and deterministic stand-ins for the LLM, embedder, reranker and media tools (`backend/tests/fakes.py`). It checks
-plumbing and fail-closed rules, not answer quality. `docs/demo.md` has the end-to-end demo flow and the final validation checklist.
-
-## API summary
-
-| Method | Path | Purpose |
+| Need | Version | Notes |
 |---|---|---|
-| POST, GET | `/courses`, `/courses/{id}` | create; state, sources, job progress, taxonomy warnings |
-| POST | `/courses/{id}/sources` | upload `.pdf`, `.pptx`, `.mp4`, `.webm`, `.mkv` (magic bytes checked, duplicates return the existing source) |
-| POST | `/courses/{id}/rebuild-taxonomy`, `/archive` | new taxonomy version; archive |
-| GET | `/courses/{id}/taxonomy?version=`, `/graph?student_id=` | concepts, tags, migrations, versions; mastery-coloured graph |
-| GET | `/courses/{id}/concepts/{cid}/units?version=` | units tagged with a concept |
-| POST | `/courses/{id}/taxonomy/review` | reviewer edits -> candidate version |
-| POST | `/courses/{id}/taxonomy/{v}/activate`, `/reject` | activate (queues `activate_taxonomy`) or reject a reviewed candidate |
-| POST | `/jobs/{id}/retry` | re-queue a dead job |
-| GET | `/sources/{id}/file`, `/units/{id}`, `/units/{id}/image` | original file (Range), citation, figure/keyframe image |
-| POST | `/chat` | grounded answer (+ micro-check; Hindi for a Hindi student) |
-| POST, GET, PATCH | `/students`, `/students/{id}` | create, list, update goals / exam date / language |
-| POST | `/students/{id}/intake` | topic self-ratings |
-| POST | `/assessments`, `/attempts/{id}` | start a diagnostic / quiz / exam; answer |
-| GET | `/assessments/{id}/report` | weak concepts, misconceptions, next concepts |
-| GET | `/students/{id}/dashboard?course_id=&daily_minutes=` | mastery, schedule, exam plan, recent reports |
-| GET | `/students/{id}/flashcards?course_id=&concept_ids=&topic_ids=&limit=` | flashcards from the verified bank |
-| GET | `/health`, `/ready` | liveness; database + migrations + embedding model, plus warnings |
+| Python | 3.11 (tested) or 3.12 | `>=3.11,<3.13`; not 3.13+ (torch, ctranslate2, docling wheels). `backend/.python-version` is 3.11 |
+| Node | 22.22+ or 24 | tested with 24.18.0 (react-router needs 22.22+, vite 20.19+/22.12+) |
+| PostgreSQL | 16 with `pgvector` | Docker image or your own |
+| Ollama | current | serves the LLM, vision and embedding models |
+| LibreOffice (`soffice`) | any recent | only for `.pptx` decks |
+| FFmpeg (`ffmpeg`, `ffprobe`) | any recent | only for video |
 
-Errors are `{detail}` with a 4xx/5xx status; a course state that does not allow an action returns 409. There is no authentication: a student is picked
-from a list. Do not expose it publicly without adding auth.
+System packages **[not checked]**: Fedora `sudo dnf install ffmpeg libreoffice-impress` (ffmpeg comes from RPM Fusion; Hindi text needs
+`google-noto-sans-devanagari-fonts`); Debian/Ubuntu `sudo apt install ffmpeg libreoffice-impress fonts-noto`. Check with `soffice --version && ffmpeg -version && ffprobe -version`.
+A missing tool fails only the job that needs it (`MediaError: <tool> is not installed`).
 
-## Design rules the code keeps
+## 2. PostgreSQL 16 + pgvector
 
-- **Grounding.** A source claim is shown only if a different model confirms it against its own citations; a missing or duplicated verdict fails closed.
-- **Provenance.** Every stored result records the models, prompts, thresholds and parameters that produced it (append-only run, verification and learner-event tables).
-- **Versions.** A taxonomy build or review never edits another version; activation is one transaction and the old version serves until it commits.
-- **Verification level.** Only questions verified at the configured level (default cross-model) are served, and the level is shown.
-- **Learner state.** Only graded answers move mastery. Chat gives passive exposure only; outside knowledge, translation and flashcards never reach it.
-- **Thresholds** are calibrated per model on the calibration split; heldout data is never used for tuning (`eval/gold/MANIFEST.json`).
+```bash
+docker compose up -d db          # pgvector/pgvector:pg16, user/password/db = tutor  [compose file checked, `up` not checked]
+```
 
-## Validation status
+`DATABASE_URL=postgresql://tutor:tutor@localhost:5432/tutor` (the `.env.example` default) matches it. Any PostgreSQL 16 whose user may
+`CREATE EXTENSION vector` also works. **Migrations** (`backend/app/migrations/`) are applied automatically, under an advisory lock, when the API, the
+worker or any eval script starts; there is no separate migrate command **[checked: API and worker start applied them on a fresh database]**.
 
-Implemented and covered by automated checks (fake providers): everything above. **Pending external validation** (not run, no blocker for the code):
-real Docling / LibreOffice / ffmpeg / faster-whisper / PySceneDetect / bge-m3 / Qwen / Gemma stack; JSON-schema decoding of every prompt with real
-models; Hindi translation quality; question quality and verification agreement; threshold calibration with real model scores; a real-model evaluation
-run (`eval/run_all.py --provider real`) and human claim labels; browser and screen-recording checks of the UI. `docs/demo.md` lists them as a checklist.
-The recorded fake-provider simulation shows the adaptive policy **not** beating the baselines on true mastery gain; it is kept as found and is not a
-finding about the real system (`docs/evaluation.md`).
+## 3. Ollama and models
+
+```bash
+ollama serve                     # skip if Ollama already runs as a service; API on http://localhost:11434
+ollama pull bge-m3               # first: ingestion, retrieval and the taxonomy all need embeddings
+ollama pull qwen3:4b
+ollama pull gemma3:4b
+ollama pull qwen2.5vl:7b
+ollama list                      # all four must be listed
+```
+
+| Role | Model | Family | Runs in |
+|---|---|---|---|
+| generator (`GEN`) | `qwen3:4b` | qwen | Ollama |
+| verifier (`VERIFY`) | `gemma3:4b` | gemma (must differ from the generator's family) | Ollama |
+| vision (`VLM`) | `qwen2.5vl:7b` | qwen | Ollama |
+| embeddings (`EMBED`) | `bge-m3`, 1024-d | bge | Ollama (`EMBED_BACKEND=endpoint`) |
+| reranker (`RERANK`) | `BAAI/bge-reranker-v2-m3` | bge | in-process (FlagEmbedding), downloaded on first use |
+| speech (`ASR`) | faster-whisper `large-v3` | whisper | in-process, downloaded on first use |
+| judge (`JUDGE`) | **optional**, none configured | any family other than qwen and gemma | final evaluation only (section 9) |
+
+Ollama loads and unloads models on demand; they do not have to fit in memory together (the first call after a switch is slower: `LLM_TIMEOUT_SECONDS`).
+Every role is configurable in `.env`. **[pending validation]** The quantisation tags in `.env.example` (`q4_K_M`, bge-m3 `f16`) are assumed Ollama defaults:
+confirm with `ollama show <name>` and record the digests (NEEDED A2).
+
+## 4. Configuration (`.env`)
+
+```bash
+cp .env.example .env             # at the repository root; the API, worker, smoke test and eval scripts read ./.env from the directory you run them in
+```
+
+| Variable | Meaning |
+|---|---|
+| `DATABASE_URL`, `DATA_DIR` | database; uploaded files and derived images (`./data`, gitignored) |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_TIMEOUT_SECONDS` | OpenAI-compatible endpoint (`http://localhost:11434/v1` for Ollama), key (ignored by Ollama), per-request timeout |
+| `GEN__*`, `VERIFY__*`, `VLM__*`, `EMBED__*`, `RERANK__*`, `ASR__*`, `PARSER__*` | per role `KIND`, `NAME`, `FAMILY`, `VERSION`; family is never parsed from the name |
+| `JUDGE__*` | commented out; set all four to enable judge-based evaluation |
+| `ASR__NAME` | a size (`large-v3`), a local path or a repo id (`Systran/faster-whisper-large-v3`); `faster-whisper-large-v3` is rejected at startup |
+| `PARSER__NAME` | `docling` (layout model, downloaded on first PDF) or `pymupdf` (text blocks, no download) |
+| `EMBED_BACKEND` | `endpoint` (Ollama `bge-m3`) or `local` (in-process `BAAI/bge-m3`, then set `EMBED__NAME=BAAI/bge-m3`) |
+| `STRUCTURED_OUTPUT` | `auto` (strict JSON schema where supported, else JSON mode + validation) or `json` (always JSON mode) |
+| `VERIFY_MIN_LEVEL` | 1 self, 2 cross-model (default), 3 cross-family; startup fails if GEN/VERIFY cannot meet it |
+| `ALLOW_OUTSIDE_KNOWLEDGE`, `ALLOW_PROVISIONAL_THRESHOLDS` | both `false` by default; the second shows a warning in `/ready`, the logs and evaluation results |
+| `EXTRACT_FIGURES`, `MAX_VIDEO_SECONDS`, `CONVERSION_TIMEOUT_SECONDS`, `BANK_*`, `JOB_*`, `PROMPT_VERSIONS`, `LEARNER_PARAMS_VERSION` | tuning; see the comments in `.env.example` |
+
+Unknown keys in `.env` stop startup (a typo cannot be silently ignored).
+
+**Thresholds.** With `ALLOW_PROVISIONAL_THRESHOLDS=false` (the default) the taxonomy build, retrieval, cross-links and the bank need calibrated
+thresholds (section 9) and fail with `no calibrated '<name>' threshold` until they exist. For development only, set it to `true` (uncalibrated values; warnings everywhere);
+results made that way are not validated.
+
+## 5. Install (locked)
+
+```bash
+python3.11 -m venv .venv && . .venv/bin/activate
+pip install --require-hashes -r backend/requirements.lock     # exact versions with hashes: Linux x86-64, Python 3.11, includes torch, docling, FlagEmbedding, faster-whisper  [not checked: multi-GB install]
+pip install --no-deps -e backend                              # the `app` package  [checked with uv; same result expected with pip]
+cd frontend && npm ci && cd ..                                # package-lock.json  [dry run checked]
+```
+
+The lock resolves and an install plan builds **[checked]**; it has not been installed. To change dependencies edit `backend/pyproject.toml`, then on the target platform
+`pip install uv && cd backend && uv pip compile pyproject.toml --extra dev --python-version 3.11 --generate-hashes -o requirements.lock` (see [docs/development.md](docs/development.md)).
+The lock also contains the dev tools (pytest, ruff, pgserver); they are not used to run the app.
+
+## 6. Smoke test of the real stack
+
+```bash
+python -m app.smoke --audio path/to/short_speech.wav
+```
+
+Checks, in order: Ollama reachable; `GEN`, `VERIFY`, `VLM`, `EMBED` installed (the judge is not required); reranker and Whisper packages importable; one structured
+generator response; one verifier response from a different family; one image description; one embedding of 1024 dimensions; one rerank (relevant passage first);
+one Whisper transcription. Exit code 0 only if all pass; add `--json` for a record. It needs no database and proves plumbing and output shape only, not quality.
+Without Ollama it fails every check with a reason **[checked]**; a passing run on the real stack is **[pending validation]** (NEEDED C0).
+
+## 7. Run
+
+Four terminals (or services), in this order:
+
+```bash
+ollama serve                                          # 1. skip if already running
+uvicorn app.main:app --host 127.0.0.1 --port 8000     # 2. API  [checked: starts, applies migrations, /health 200]
+python -m app.worker                                  # 3. job worker; start several to ingest in parallel  [checked: starts]
+cd frontend && npm run dev                            # 4. UI on http://localhost:5173, /api proxied to :8000 (API_URL overrides)  [checked]
+```
+
+```bash
+curl -s localhost:8000/health        # {"status":"ok"}: process is up
+curl -s localhost:8000/ready         # 200 only if the database, all migrations and the embedding model are usable
+```
+
+`/ready` returns 503 with `components.embedding: "unavailable: ..."` while `bge-m3` is missing or Ollama is down **[checked]**; the worker logs the same at start.
+For a production-style frontend: `cd frontend && npm run build` (output `frontend/dist`, served by any static server with `/api` proxied to the API; not wired up here).
+There is no authentication; do not expose the API publicly.
+
+## 8. First use **[pending validation with real models]**
+
+1. **Course and upload** (Upload tab): enter a course name, *Create course*, then drop a `.pdf`, `.pptx` or `.mp4`/`.webm`/`.mkv` file. The badge goes
+   `ingesting` -> `building_taxonomy` -> `filling_bank` -> `ready`; a dead job shows *Retry*. Real ingestion of PDFs, decks and video has not been run (NEEDED Phase E).
+2. **Chat**: ask a covered question; each claim has citation chips that open the page region, slide or video second. An off-material question is refused with the nearest material.
+3. **Student** (student bar): *Create* with a name, goals, exam date and answer language (`en` or `hi`); rate topics 1-5 and *Save ratings*.
+4. **Quiz**: pick *diagnostic*, *quiz* or *exam*, a scope and a count, *Start*, answer; feedback cites the source and names misconceptions; *See the report*.
+5. **Dashboard**: mastery and confidence per topic, revision schedule (spread to the exam date), recent reports; also Flashcards, Course map and Review (rename, merge or split concepts, then activate).
+
+The full demo flow is in [docs/demo.md](docs/demo.md).
+
+## 9. Calibration and evaluation **[pending validation]**
+
+Each threshold is calibrated per model (so again after changing a model, backend or embedder). Run after `.env` is set and the stack runs:
+
+```bash
+python eval/calibrate.py cluster_distance  eval/gold/calibration/synonyms.jsonl
+python eval/calibrate.py tag_min_cosine    eval/gold/calibration/synonyms.jsonl
+python eval/calibrate.py edge_confidence   eval/gold/calibration/prereqs.jsonl
+python eval/calibrate.py crosslink_cosine  eval/gold/calibration/crosslinks.jsonl
+python eval/calibrate.py dedup_stem_cosine eval/gold/calibration/dedup.jsonl
+python eval/calibrate.py sufficiency       eval/gold/calibration/rag.jsonl --course-id <ready course id>   # needs an ingested course
+```
+
+The bundled gold files are templated from one synthetic course: they test plumbing, not real score distributions. Real calibration and heldout data, and human
+claim labels, do not exist yet (NEEDED G1, G2, I1). Heldout files are never used for calibration (`calibrate.py` refuses them).
+
+Evaluation of a ready course (judge-based; **refuses to run without a configured `JUDGE__*`**, because no suitable independent judge has been chosen: NEEDED A3):
+
+```bash
+python eval/rag_eval.py --course-id <id>                                        # heldout RAG, citation and refusal metrics, bootstrap CIs
+python eval/simulate.py --course-id <id>                                        # simulated students: adaptive vs random vs syllabus
+python eval/run_all.py --provider real --database-url <disposable database>    # calibrate + build the bundled synthetic course + both evaluations
+```
+
+Results go to `eval/results/` (gitignored) with provenance (commit, models, prompts, thresholds). A result is `FINAL` only with a real provider, calibrated thresholds, the heldout split and a
+named judge; otherwise it is marked `PENDING real-model evaluation` and must not be quoted as performance. `run_all` writes to its database: use a disposable one. Methods: [docs/evaluation.md](docs/evaluation.md).
+
+## 10. Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `/ready` 503, `embedding: ... not installed ... ollama pull bge-m3` | `ollama pull bge-m3`; check `LLM_BASE_URL` and `EMBED__NAME` |
+| `/ready` 503, `endpoint unreachable` | Ollama is not running or `LLM_BASE_URL` is wrong (`curl $LLM_BASE_URL/models`) |
+| Startup error `Extra inputs are not permitted` | a key in `.env` is not a setting; compare with `.env.example` |
+| Startup error `ASR name ... is not a faster-whisper size` | use `large-v3` or `Systran/faster-whisper-large-v3` |
+| Startup error `VERIFY is the same model as GEN` / `... different families` | lower `VERIFY_MIN_LEVEL` or use a verifier of another model/family |
+| `PROMPT_VERSIONS missing` | `PROMPT_VERSIONS` in `.env` must name every prompt (see `.env.example`) |
+| Job fails: `no calibrated '...' threshold` | calibrate (section 9) or, for development only, `ALLOW_PROVISIONAL_THRESHOLDS=true` |
+| Job fails: `<tool> is not installed`, `PARSER__NAME=docling but docling is not installed`, `faster-whisper is not installed` | install the tool or the locked packages (sections 1, 5) |
+| `LLMError` / timeouts on the first call | Ollama is loading the model; raise `LLM_TIMEOUT_SECONDS` |
+| `output invalid after retry` | the model broke the JSON schema twice; that item fails closed (refused or dropped, never accepted) or its job retries. Try `STRUCTURED_OUTPUT=json` or a larger model |
+| Job `dead` | read `last_error` in the Upload tab, fix, press *Retry* (or `POST /jobs/{id}/retry`) |
+| `refused: no judge model configured` | expected until `JUDGE__*` is set (section 9) |
+| `extension "vector" is not available` | use the `pgvector/pgvector:pg16` image or install pgvector for PostgreSQL 16 |
+| Hindi text shows boxes | install a Devanagari font (section 1) |

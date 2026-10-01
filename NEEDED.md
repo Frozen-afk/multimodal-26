@@ -120,7 +120,7 @@ Listed in Phase R. None is required for release.
 **A2 — Pull and pin the Ollama models** · blocker · infra · open
 - *Why:* SPEC §2.1 records name + version per role; results must name exact weights.
 - *Prereqs:* A0, A1.
-- *Procedure:* `ollama pull qwen3:4b gemma3:4b qwen2.5vl:7b` (one pull per name). `ollama show <name>` for each: confirm the quantisation matches `GEN__VERSION`/`VERIFY__VERSION`/`VLM__VERSION` (`q4_K_M` is an assumption), `EMBED__VERSION` (`f16` assumed), and record each digest here. Fix the example if different.
+- *Procedure:* `ollama pull qwen3:4b`, `ollama pull gemma3:4b`, `ollama pull qwen2.5vl:7b` (one pull per name). `ollama show <name>` for each: confirm the quantisation matches `GEN__VERSION`/`VERIFY__VERSION`/`VLM__VERSION` (`q4_K_M` is an assumption), `EMBED__VERSION` (`f16` assumed), and record each digest here. Fix the example if different.
 - *Evidence:* `ollama list` and `ollama show` output pasted here.
 - *Done when:* each role's `NAME`/`VERSION` in `.env` matches a pulled artefact.
 

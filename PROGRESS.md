@@ -55,6 +55,12 @@ Not done on purpose: no model downloaded or run, no gold or heldout data touched
 - `uv pip compile … --generate-hashes` produced the lock; `uv pip install --dry-run --require-hashes -r requirements.lock` printed an install plan. Not installed.
 - Not run (unavailable here): Ollama and every model, FlagEmbedding, faster-whisper, Docling, browser.
 
+### README status (2026-10-01)
+- `README.md` rewritten as a setup and run guide for the real stack only (Ollama stack, `.env`, locked install, media tools, smoke test, run, first-use flow, calibration/evaluation, troubleshooting, links); the fake-provider test/evaluation sections were removed from it (developer tests stay in `docs/development.md`).
+- Every step is labelled **[checked]** (run here) or **[not checked]** / **[pending validation]**. Checked here: `docker compose config`; API started from the repository root with a root `.env` (migrations applied on a fresh database, `/health` 200, `/ready` 503 with the embedding reason because Ollama is absent); worker start and its embedding error log; `npm ci --dry-run`; `npm run dev` + `/api` proxy; `python -m app.smoke` (fails without the stack); editable install with `uv`; lock dry-run.
+- Not checked: `docker compose up`, every `ollama` command, `pip install --require-hashes` of the full lock, Docling/LibreOffice/FFmpeg conversions (`ffmpeg`/`ffprobe` are not installed here), real calibration/evaluation commands, the first-use UI flow with real models.
+- Stale items fixed while verifying: `.env` is read from the working directory, so the old `cp .env.example .env` followed by `cd backend` read no `.env` (commands now run from the repository root); README sections on fake providers; `.env.example` and NEEDED A2 listed several models in one `ollama pull` (one model per command); with `ALLOW_PROVISIONAL_THRESHOLDS=false` a first run needs calibration or the development flag (documented).
+
 ### Stack task limits and honest notes
 - Contracts are tested against fakes that return queued replies; they prove request shape, validation, retry and fail-closed behaviour, not that qwen3/gemma/qwen-vl produce valid output or that Ollama accepts the strict schemas.
 - In JSON mode a reply with missing optional keys can validate (`UnitConcepts` with `{}` means "no concepts"); strict mode forces the key. Accepted: an empty extraction is a valid state.
