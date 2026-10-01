@@ -172,6 +172,8 @@ class Worker:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = Settings()
+    for w in settings.warnings():
+        log.warning(w)
     db.migrate(settings.database_url)
     pool = db.open_pool(settings.database_url, max_size=8)
     stop = threading.Event()
@@ -185,6 +187,8 @@ def main() -> None:
     from app.taxonomy_migration import make_activate_taxonomy
 
     models = Models(settings, pool)  # registry sync: fails startup on a model/prompt mismatch
+    if why := models.embedding_status():
+        log.error("embedding unavailable, ingestion jobs will fail and retry: %s", why)
     handlers = {**HANDLERS, "ingest_source": make_ingest_source(settings, models),
                 "crosslink": make_crosslink(settings, models),
                 "build_taxonomy": make_build_taxonomy(settings, models),

@@ -78,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{st['status']}")
     for reason in st["reasons"]:
         print(f"  - {reason}")
+    for warning in st["warnings"]:
+        print(f"  WARNING: {warning}")
     for p in (*out["rag_files"], *out["simulate_files"]):
         print(p)
     return 0

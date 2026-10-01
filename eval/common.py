@@ -119,7 +119,8 @@ def git_info() -> dict:
 def provenance(conn, settings, *, provider: str, seeds: dict, threshold_ids: list[int] | None = None) -> dict:
     """Everything a reader needs to reproduce or distrust a result: commit, manifest hashes, models, prompts, thresholds
     (provisional ones flagged), learner params version, seeds."""
-    roles = {r: getattr(settings, r).model_dump() for r in ("gen", "verify", "vlm", "judge", "embed", "rerank")}
+    roles = {r: getattr(settings, r).model_dump() for r in ("gen", "verify", "vlm", "judge", "embed", "rerank")
+             if getattr(settings, r) is not None}
     prompts = {}
     for name, version in sorted(settings.prompt_versions.items()):
         row = conn.execute("SELECT sha256 FROM prompts WHERE name = %s AND version = %s", (name, version)).fetchone()
@@ -131,14 +132,16 @@ def provenance(conn, settings, *, provider: str, seeds: dict, threshold_ids: lis
            WHERE t.active OR t.id = ANY(%s) ORDER BY t.id""", (list(threshold_ids or []),)).fetchall()
     thresholds = [{**r, "provisional": r["method"] == "provisional"} for r in rows]
     lp = conn.execute("SELECT sha256 FROM learner_params WHERE version = %s", (settings.learner_params_version,)).fetchone()
-    judge_family = settings.judge.family
+    judge = settings.judge
     return {
         "git": git_info(), "manifest_sha256": check_gold(), "provider": provider, "models": roles, "prompts": prompts,
         "thresholds": thresholds, "provisional_thresholds_in_use": sorted({t["name"] for t in thresholds if t["provisional"]}),
         "learner_params": {"version": settings.learner_params_version, "sha256": lp["sha256"] if lp else None},
         "seeds": seeds,
-        "judge": {"model": settings.judge.name, "family": judge_family,
-                  "shares_family_with": [r for r in ("gen", "verify") if getattr(settings, r).family == judge_family]},
+        "judge": None if judge is None else {
+            "model": judge.name, "family": judge.family,
+            "shares_family_with": [r for r in ("gen", "verify") if getattr(settings, r).family == judge.family]},
+        "allow_provisional_thresholds": settings.allow_provisional_thresholds, "warnings": settings.warnings(),
     }
 
 
@@ -151,7 +154,8 @@ def status(prov: dict, *, heldout: bool = True) -> dict:
         reasons.append(f"provisional thresholds in use: {prov['provisional_thresholds_in_use']}")
     if not heldout:
         reasons.append("not the heldout split")
-    return {"final": not reasons, "status": "FINAL" if not reasons else "PENDING real-model evaluation", "reasons": reasons}
+    return {"final": not reasons, "status": "FINAL" if not reasons else "PENDING real-model evaluation", "reasons": reasons,
+            "warnings": prov.get("warnings", [])}
 
 
 def prior_heldout(out_dir: Path, kind: str) -> list[dict]:
@@ -179,9 +183,10 @@ def write_results(kind: str, payload: dict, markdown: str, out_dir: Path = RESUL
 
 
 def banner(st: dict) -> str:
+    warn = "".join(f"> **WARNING.** {w}\n\n" for w in st.get("warnings", []))
     if st["final"]:
-        return ""
-    return ("> **" + st["status"] + ".** " + "; ".join(st["reasons"])
+        return warn
+    return (warn + "> **" + st["status"] + ".** " + "; ".join(st["reasons"])
             + ". These numbers must not be quoted as model performance.\n\n")
 
 
@@ -197,7 +202,7 @@ def fake_settings(database_url: str, data_dir: str, **over):
         "gen": model("llm", "qwen", "qwen"), "verify": model("llm", "gemma", "gemma"),
         "vlm": model("vlm", "qwen-vl", "qwen"), "judge": model("llm", "llama", "llama"),
         "embed": model("embedder", "bge-m3", "bge"), "rerank": model("reranker", "bge-rr", "bge"),
-        "asr": model("asr", "whisper", "whisper"),
+        "asr": model("asr", "large-v3", "whisper"),
         "parser": {"kind": "parser", "name": "pymupdf", "family": "pymupdf", "version": "1"},
         "job_lease_seconds": 4, "job_heartbeat_seconds": 1, "job_backoff_base_seconds": 0,
     }

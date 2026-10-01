@@ -2,6 +2,7 @@
 
 import pytest
 from conftest import concept_id
+from fakes import FakeChat
 
 from app.assessment import bank
 
@@ -208,7 +209,7 @@ def test_infrastructure_failure_retries_the_job_not_the_cell(stack, seed, conn):
     orig = stack.chat.chat
 
     def chat(**kw):
-        boom(kw["response_format"]["json_schema"]["name"])
+        boom(FakeChat.schema_name(kw["response_format"], kw["messages"][-1]["content"]))
         return orig(**kw)
     stack.chat.chat = chat
     cid, _, _ = seed(TEXTS)

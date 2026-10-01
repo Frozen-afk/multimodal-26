@@ -40,6 +40,8 @@ def sync(conn: psycopg.Connection, settings: Settings) -> Registry:
     model_ids: dict[str, int] = {}
     for role in ROLES:
         spec = getattr(settings, role)
+        if spec is None:   # judge: optional
+            continue
         conn.execute(
             "INSERT INTO model_configs (kind, name, family, version) VALUES (%s, %s, %s, %s)"
             " ON CONFLICT (name, version) DO NOTHING", (spec.kind, spec.name, spec.family, spec.version))

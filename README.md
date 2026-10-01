@@ -36,8 +36,13 @@ docker-compose.yml  Postgres 16 + pgvector
 
 ## Setup (reproducible)
 
-Requirements: Python 3.11+, Node 20+, PostgreSQL 16 with the `vector` extension. For real models also an OpenAI-compatible endpoint
-(vLLM or Ollama), plus `soffice` (decks) and `ffmpeg`/`ffprobe` (video) on `PATH`.
+Requirements: **Python 3.11 or 3.12** (3.11 is the tested one; not 3.13+, see `backend/pyproject.toml`), Node 20+, PostgreSQL 16 with the
+`vector` extension. For real models also Ollama (the test stack below; any OpenAI-compatible endpoint works), plus `soffice` (decks) and
+`ffmpeg`/`ffprobe` (video) on `PATH`.
+
+Real-model test stack (all roles configurable in `.env`): Ollama with `qwen3:4b` (generator), `gemma3:4b` (verifier, another family),
+`qwen2.5vl:7b` (vision) and `bge-m3` (embeddings, **`ollama pull bge-m3` first**), in-process `BAAI/bge-reranker-v2-m3` and faster-whisper
+`large-v3`. Ollama loads and unloads models on demand; they need not fit in memory together. The judge is separate and optional.
 
 ```bash
 # 1. database
@@ -46,8 +51,9 @@ cp .env.example .env                          # then edit LLM_BASE_URL and the m
 
 # 2. backend (applies pending migrations on startup)
 cd backend
-python -m venv .venv && . .venv/bin/activate
-pip install -e '.[dev]'                       # full stack (docling, FlagEmbedding, faster-whisper, ...)
+python3.11 -m venv .venv && . .venv/bin/activate
+pip install --require-hashes -r requirements.lock && pip install --no-deps -e .   # exact versions (docling, FlagEmbedding, ...)
+python -m app.smoke --audio sample.wav        # real-stack smoke test (needs Ollama + models; see docs/development.md)
 uvicorn app.main:app --reload                 # API on :8000
 python -m app.worker                          # job worker (run several to scale)
 
@@ -101,7 +107,7 @@ plumbing and fail-closed rules, not answer quality. `docs/demo.md` has the end-t
 | GET | `/assessments/{id}/report` | weak concepts, misconceptions, next concepts |
 | GET | `/students/{id}/dashboard?course_id=&daily_minutes=` | mastery, schedule, exam plan, recent reports |
 | GET | `/students/{id}/flashcards?course_id=&concept_ids=&topic_ids=&limit=` | flashcards from the verified bank |
-| GET | `/health`, `/ready` | liveness; database + migrations |
+| GET | `/health`, `/ready` | liveness; database + migrations + embedding model, plus warnings |
 
 Errors are `{detail}` with a 4xx/5xx status; a course state that does not allow an action returns 409. There is no authentication: a student is picked
 from a list. Do not expose it publicly without adding auth.

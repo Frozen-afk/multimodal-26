@@ -1,7 +1,7 @@
 """Role-based model access with run recording. SPEC §2.1.
 
     complete(role, prompt_name, variables, schema) -> Completion   gen / verify / vlm / judge
-    embed(texts) -> vectors                                         bge-m3, in-process
+    embed(texts) -> vectors                                         bge-m3, from the endpoint (Ollama) or in-process
     rerank(query, texts) -> scores                                  bge-reranker-v2-m3, in-process
 
 Code names a role, never a model. Every call writes `model_runs` rows: one per LLM
@@ -12,8 +12,10 @@ always set `fresh=True` so a check is never a replay.
 
 import base64
 import hashlib
+import importlib.util
 import json
 import logging
+import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -27,6 +29,7 @@ from pydantic import BaseModel, ValidationError
 from app import registry
 from app.config import Settings
 from app.ingest.media import Media
+from app.structured import mode_for, response_format, with_schema_hint
 
 log = logging.getLogger("llm")
 
@@ -64,12 +67,33 @@ class Reranker(Protocol):
     def score(self, query: str, texts: list[str]) -> list[float]: ...
 
 
+def openai_client(settings: Settings):
+    from openai import OpenAI
+    return OpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key, max_retries=2,
+                  timeout=settings.llm_timeout_seconds)
+
+
+def installed_models(client) -> list[str]:
+    """Names the endpoint has installed (Ollama: `ollama list`, with `:latest` on untagged ones). Loaded or not."""
+    return [x.id for x in client.with_options(timeout=5, max_retries=0).models.list()]
+
+
+def endpoint_model_status(client, name: str) -> str | None:
+    """None when `name` is installed on the endpoint, else the reason it is not usable."""
+    try:
+        names = installed_models(client)
+    except Exception as e:  # noqa: BLE001 - any failure to list means the endpoint is not usable
+        return f"endpoint unreachable ({type(e).__name__})"
+    if name in names or f"{name}:latest" in names:
+        return None
+    return f"model {name!r} is not installed on the endpoint (Ollama: ollama pull {name})"
+
+
 class OpenAIChat:
     """OpenAI-compatible endpoint (vLLM or Ollama)."""
 
-    def __init__(self, base_url: str, api_key: str):
-        from openai import OpenAI
-        self._client = OpenAI(base_url=base_url, api_key=api_key, max_retries=2, timeout=180)
+    def __init__(self, client):
+        self._client = client
 
     def chat(self, *, model, messages, response_format, temperature, seed) -> ChatReply:
         kwargs: dict[str, Any] = {"model": model, "messages": messages, "temperature": temperature, "seed": seed}
@@ -81,11 +105,31 @@ class OpenAIChat:
                          usage.prompt_tokens if usage else None, usage.completion_tokens if usage else None)
 
 
+class EndpointEmbedder:
+    """Embeddings from the OpenAI-compatible endpoint (Ollama: `ollama pull bge-m3`, 1024-d dense). Normalised here."""
+
+    def __init__(self, client, name: str):
+        self._client, self.name = client, name
+
+    def status(self) -> str | None:
+        return endpoint_model_status(self._client, self.name)
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        out = []
+        for d in sorted(self._client.embeddings.create(model=self.name, input=texts).data, key=lambda d: d.index):
+            n = math.sqrt(sum(x * x for x in d.embedding)) or 1.0
+            out.append([float(x) / n for x in d.embedding])
+        return out
+
+
 class BgeM3Embedder:
-    """BAAI/bge-m3 dense vectors (1024-d, normalised), loaded on first use."""
+    """BAAI/bge-m3 dense vectors (1024-d, normalised) in-process (EMBED_BACKEND=local), loaded on first use."""
 
     def __init__(self, name: str):
         self.name, self._model = name, None
+
+    def status(self) -> str | None:
+        return None if importlib.util.find_spec("FlagEmbedding") else "FlagEmbedding is not installed"
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         if self._model is None:
@@ -170,10 +214,59 @@ def render(template: str, variables: dict[str, str]) -> list[dict]:
     return [{"role": "user", "content": fill(template)}]
 
 
+def attach_images(messages: list[dict], images: list[bytes]) -> list[dict]:
+    """PNG bytes as data-URL parts of the last message (the OpenAI vision format; Ollama accepts it)."""
+    parts = [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(i).decode()}}
+             for i in images]
+    return [*messages[:-1], {"role": messages[-1]["role"],
+                             "content": [{"type": "text", "text": messages[-1]["content"]}, *parts]}]
+
+
+def make_embedder(settings: Settings, client=None) -> Embedder:
+    if settings.embed_backend == "endpoint":
+        return EndpointEmbedder(client or openai_client(settings), settings.embed.name)
+    return BgeM3Embedder(settings.embed.name)
+
+
 def _json_text(text: str) -> str:
-    t = text.strip()
+    t = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()   # reasoning models (qwen3) may print their thoughts
     m = re.match(r"^```(?:json)?\s*(.*?)\s*```$", t, re.S)
     return m.group(1) if m else t
+
+
+def structured_call(chat: ChatClient, *, model: str, messages: list[dict], schema: type[T], mode: str,
+                    temperature: float = 0.0, seed: int = 0, label: str = "model", observe=None) -> tuple[T, ChatReply]:
+    """One request, validated with Pydantic; one retry that shows the model its validation error. A reply still invalid
+    raises InvalidOutput and a transport failure LLMError: callers fail closed. `mode` is `strict` (JSON schema sent
+    as response_format) or `json` (JSON mode, schema in the prompt). `observe(attempt, status, reply, error,
+    latency_ms, parsed)` is called after every attempt; status is error / invalid_output / ok."""
+    if mode == "json":
+        messages = with_schema_hint(messages, schema)
+    fmt = response_format(schema, mode)
+    convo, last_error = list(messages), ""
+    for attempt in (1, 2):
+        t0 = time.monotonic()
+        try:
+            reply = chat.chat(model=model, messages=convo, response_format=fmt, temperature=temperature, seed=seed)
+        except Exception as e:
+            if observe:
+                observe(attempt, "error", None, f"{type(e).__name__}: {e}", int((time.monotonic() - t0) * 1000), None)
+            raise LLMError(f"{label} call failed: {type(e).__name__}: {e}") from e
+        latency = int((time.monotonic() - t0) * 1000)
+        try:
+            parsed = schema.model_validate_json(_json_text(reply.text))
+        except ValidationError as e:
+            last_error = str(e)
+            if observe:
+                observe(attempt, "invalid_output", reply, last_error, latency, None)
+            convo = [*messages, {"role": "assistant", "content": reply.text}, {
+                "role": "user", "content": "Your reply did not match the required JSON schema:\n"
+                                           f"{last_error[:1500]}\nReply again with valid JSON only."}]
+            continue
+        if observe:
+            observe(attempt, "ok", reply, None, latency, parsed)
+        return parsed, reply
+    raise InvalidOutput(f"{label}: output invalid after retry: {last_error[:300]}")
 
 
 class Models:
@@ -188,13 +281,13 @@ class Models:
     @property
     def chat_client(self) -> ChatClient:
         if self._chat is None:
-            self._chat = OpenAIChat(self.settings.llm_base_url, self.settings.llm_api_key)
+            self._chat = OpenAIChat(openai_client(self.settings))
         return self._chat
 
     @property
     def embedder(self) -> Embedder:
         if self._embedder is None:
-            self._embedder = BgeM3Embedder(self.settings.embed.name)
+            self._embedder = make_embedder(self.settings)
         return self._embedder
 
     @property
@@ -208,6 +301,11 @@ class Models:
         if self._media is None:
             self._media = Media.real(self.settings)
         return self._media
+
+    def embedding_status(self) -> str | None:
+        """None when embedding can work, else why not. Reads the endpoint's model list; loads nothing."""
+        check = getattr(self.embedder, "status", None)
+        return check() if check else None
 
     def model_id(self, role: str) -> int:
         return self.registry.model_ids["parser" if role == "parse" else role]
@@ -243,11 +341,16 @@ class Models:
                  temperature: float = 0.0, seed: int = 0, images: list[bytes] | None = None) -> Completion:
         if role not in LLM_ROLES:
             raise ValueError(f"{role!r} is not an LLM role")
+        if self.spec(role) is None:
+            raise LLMError(f"the {role} role is not configured ({role.upper()}__NAME ...)")
         prompt_id, template = self.registry.prompts[prompt_name]
         messages = render(template, variables)
         model_id = self.model_id(role)
+        mode = mode_for(schema, self.settings.structured_output) if schema else None
         params = {"temperature": temperature, "seed": seed, "schema": schema.__name__ if schema else None,
                   "prompt": prompt_name}
+        if mode:
+            params["mode"] = mode
         if images:   # the run is keyed by the image hashes, so a retried job reuses the stored description
             params["images"] = [hashlib.sha256(i).hexdigest() for i in images]
         input_sha = sha256_json({"messages": messages, "params": params})
@@ -267,48 +370,37 @@ class Models:
                 except (ValidationError, KeyError, TypeError):
                     pass  # stored output no longer fits the schema: call the model again
 
-        response_format = None
-        if schema:
-            response_format = {"type": "json_schema", "json_schema": {
-                "name": schema.__name__, "schema": schema.model_json_schema(), "strict": True}}
         if images:
-            parts = [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(i).decode()}}
-                     for i in images]
-            messages = [*messages[:-1], {"role": messages[-1]["role"],
-                                         "content": [{"type": "text", "text": messages[-1]["content"]}, *parts]}]
-        convo = list(messages)
-        last_error = ""
-        for attempt in (1, 2):
+            messages = attach_images(messages, images)
+        if schema is None:
             t0 = time.monotonic()
             try:
-                reply = self.chat_client.chat(model=self.spec(role).name, messages=convo,
-                                              response_format=response_format, temperature=temperature, seed=seed)
+                reply = self.chat_client.chat(model=self.spec(role).name, messages=messages, response_format=None,
+                                              temperature=temperature, seed=seed)
             except Exception as e:
-                self._record_now(RunRecord(role, {**params, "attempt": attempt}, input_sha, status="error",
+                self._record_now(RunRecord(role, {**params, "attempt": 1}, input_sha, status="error",
                                            error=f"{type(e).__name__}: {e}", prompt_id=prompt_id,
                                            latency_ms=int((time.monotonic() - t0) * 1000)), conn, job_id)
                 raise LLMError(f"{role} call failed: {type(e).__name__}: {e}") from e
-            latency = int((time.monotonic() - t0) * 1000)
-            rec = RunRecord(role, {**params, "attempt": attempt}, input_sha, tokens_in=reply.tokens_in,
-                            tokens_out=reply.tokens_out, latency_ms=latency, prompt_id=prompt_id)
-            if schema is None:
-                rec.output = {"text": reply.text}
-                run_id = self._record_now(rec, conn, job_id)
-                return Completion(reply.text, run_id, model_id, text=reply.text)
-            try:
-                parsed = schema.model_validate_json(_json_text(reply.text))
-            except ValidationError as e:
-                last_error = str(e)
-                rec.status, rec.error, rec.output = "invalid_output", last_error[:2000], {"text": reply.text[:4000]}
-                self._record_now(rec, conn, job_id)
-                convo = [*messages, {"role": "assistant", "content": reply.text}, {
-                    "role": "user", "content": "Your reply did not match the required JSON schema:\n"
-                                               f"{last_error[:1500]}\nReply again with valid JSON only."}]
-                continue
-            rec.output = parsed.model_dump(mode="json")
-            run_id = self._record_now(rec, conn, job_id)
-            return Completion(parsed, run_id, model_id, text=reply.text)
-        raise InvalidOutput(f"{role}/{prompt_name}: output invalid after retry: {last_error[:300]}")
+            run_id = self._record_now(RunRecord(
+                role, {**params, "attempt": 1}, input_sha, output={"text": reply.text}, tokens_in=reply.tokens_in,
+                tokens_out=reply.tokens_out, latency_ms=int((time.monotonic() - t0) * 1000), prompt_id=prompt_id),
+                conn, job_id)
+            return Completion(reply.text, run_id, model_id, text=reply.text)
+
+        run_ids: list[int] = []
+
+        def observe(attempt, status, reply, error, latency_ms, parsed):
+            rec = RunRecord(role, {**params, "attempt": attempt}, input_sha, status=status, prompt_id=prompt_id,
+                            latency_ms=latency_ms, error=None if error is None else error[:2000])
+            if reply is not None:
+                rec.tokens_in, rec.tokens_out = reply.tokens_in, reply.tokens_out
+                rec.output = {"text": reply.text[:4000]} if status == "invalid_output" else parsed.model_dump(mode="json")
+            run_ids.append(self._record_now(rec, conn, job_id))
+
+        parsed, reply = structured_call(self.chat_client, model=self.spec(role).name, messages=messages, schema=schema,
+                                        mode=mode, temperature=temperature, seed=seed, label=role, observe=observe)
+        return Completion(parsed, run_ids[-1], model_id, text=reply.text)
 
     # --- embeddings and reranking ---
     def embed_batches(self, texts: list[str]) -> tuple[list[list[float]], list[RunRecord]]:

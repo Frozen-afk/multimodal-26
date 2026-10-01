@@ -90,7 +90,7 @@ def make_settings():
             "gen": model("llm", "qwen", "qwen"), "verify": model("llm", "gemma", "gemma"),
             "vlm": model("vlm", "qwen-vl", "qwen"), "judge": model("llm", "llama", "llama"),
             "embed": model("embedder", "bge-m3", "bge"), "rerank": model("reranker", "bge-rr", "bge"),
-            "asr": model("asr", "whisper", "whisper"), "parser": model("parser", "docling", "docling"),
+            "asr": model("asr", "large-v3", "whisper"), "parser": model("parser", "docling", "docling"),
         }
         base.update(over)
         return Settings(_env_file=None, **base)

@@ -20,6 +20,7 @@ import pymupdf
 
 from app.ingest.media import ConversionError, Media, MediaError, MediaInfo, Transcript, Word
 from app.llm import EMBED_DIM, ChatReply
+from app.structured import HINT_MARK
 
 STOP = {"a", "an", "the", "is", "are", "was", "of", "to", "in", "on", "and", "or", "for", "what", "how", "does", "do", "why", "which", "who", "this", "that", "it", "its", "with", "by", "as", "at", "be", "from", "can", "you", "me", "my", "i", "about", "between", "explain", "define", "mean", "means"}
 
@@ -98,13 +99,21 @@ class FakeChat:
         self.translate_hook = None    # (claims: list[(idx, text)], default claims) -> claims list
         self._messages: list[dict] = []
 
+    @staticmethod
+    def schema_name(response_format, user: str) -> str:
+        """Strict mode names the schema in response_format; JSON mode puts `Schema (Name): {...}` in the prompt."""
+        if response_format["type"] == "json_schema":
+            return response_format["json_schema"]["name"]
+        return re.search(r"Schema \((\w+)\): ", user).group(1)
+
     def chat(self, *, model, messages, response_format, temperature, seed):
-        name = response_format["json_schema"]["name"]
         user = messages[-1]["content"]
         if isinstance(user, list):          # multimodal message: text part + image parts
             self._image = next(base64.b64decode(p["image_url"]["url"].split(",", 1)[1]) for p in user if p["type"] == "image_url")
             self.images.append(self._image)
             user = "".join(p["text"] for p in user if p["type"] == "text")
+        name = self.schema_name(response_format, user)
+        user = user.split(HINT_MARK)[0]      # the fake reads the prompt sections, not the schema appendix
         self.calls.append({"model": model, "schema": name, "user": user})
         self._messages = messages
         if self.raw_hook and (raw := self.raw_hook(name)) is not None:

@@ -3,10 +3,11 @@
 Routes: courses, sources (upload + file), taxonomy (rebuild, read), graph, jobs retry, chat, units, students
 (+ intake, update), assessments, attempts, reports, unit images, dashboard, flashcards, taxonomy review (create a
 reviewed candidate version, activate or reject it), plus /health and /ready.
-`/health` says the process is up; `/ready` says the database answers and every migration is applied
-with intact checksums. Routes are sync functions, so FastAPI runs them in a threadpool.
+`/health` says the process is up; `/ready` says the database answers, every migration is applied
+with intact checksums and the embedding model is usable (embedding is needed by ingestion and chat), and lists warnings. Routes are sync functions, so FastAPI runs them in a threadpool.
 """
 
+import logging
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -57,6 +58,7 @@ from app.models import (
     TaxonomyOut,
 )
 
+log = logging.getLogger("api")
 VIDEO_TYPES = {".mp4": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matroska"}
 
 
@@ -89,6 +91,8 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         db.migrate(s.database_url)
         app.state.pool = db.open_pool(s.database_url)
         app.state.settings = s
+        for w in s.warnings():
+            log.warning(w)
         try:
             app.state.models = (models_factory or (lambda st, pool: Models(st, pool)))(s, app.state.pool)
             yield
@@ -204,7 +208,12 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
             return JSONResponse({"status": "unavailable", "detail": f"database: {type(e).__name__}"}, status_code=503)
         if not current:
             return JSONResponse({"status": "unavailable", "detail": "migrations not current"}, status_code=503)
-        return {"status": "ready"}
+        embedding = request.app.state.models.embedding_status()
+        body = {"components": {"database": "ok", "embedding": "ok" if embedding is None else f"unavailable: {embedding}"},
+                "warnings": request.app.state.settings.warnings()}
+        if embedding is not None:
+            return JSONResponse({"status": "unavailable", "detail": f"embedding: {embedding}", **body}, status_code=503)
+        return {"status": "ready", **body}
 
     # --- courses ---------------------------------------------------------------
     @app.post("/courses", status_code=201)

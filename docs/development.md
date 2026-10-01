@@ -28,7 +28,10 @@ python -m app.worker                         # job worker; run several to scale
 ```
 
 - `GET /health`: process is up. No database access. Use for liveness.
-- `GET /ready`: 200 only if the database answers and every migration file is applied with a matching checksum; otherwise 503. Use for readiness.
+- `GET /ready`: 200 only if the database answers, every migration file is applied with a matching checksum and the embedding model is usable; otherwise 503.
+  The body lists `components` (`database`, `embedding`: `ok` or `unavailable: <reason>`, e.g. `model 'bge-m3' is not installed on the endpoint (Ollama: ollama pull bge-m3)`)
+  and `warnings` (`ALLOW_PROVISIONAL_THRESHOLDS=true` shows a warning here, in the API and worker logs and in every evaluation result's provenance and banner).
+  The embedding check reads the endpoint's model list only: it loads and runs nothing. Use for readiness.
 
 ## Tests
 
@@ -198,12 +201,48 @@ self-ratings), **Quiz** (diagnostic / quiz / exam, scope and type pickers, quest
 misconception note and the verification level per question) and **Report** (score, weak concepts, misconceptions, next concepts,
 "Practice these"); a chat answer carries an inline micro-check.
 
-## Running with real models
+## Running with real models (Ollama test stack)
 
 ```bash
-docker compose up -d db && cp .env.example .env     # point LLM_BASE_URL at vLLM/Ollama, set PARSER__NAME
-cd backend && pip install -e '.[dev]'
+docker compose up -d db && cp .env.example .env     # the example is the Ollama stack below; set DATABASE_URL, PARSER__NAME
+ollama pull bge-m3 && ollama pull qwen3:4b && ollama pull gemma3:4b && ollama pull qwen2.5vl:7b   # bge-m3 first: ingestion needs it
+cd backend && python3.11 -m venv .venv && . .venv/bin/activate
+pip install --require-hashes -r requirements.lock && pip install --no-deps -e .
+python -m app.smoke --audio path/to/short_speech.wav     # exit 0 only if every check passed
 uvicorn app.main:app & python -m app.worker
+```
+
+| Role | Model | Where |
+|---|---|---|
+| gen | `qwen3:4b` (family qwen) | Ollama |
+| verify | `gemma3:4b` (family gemma) | Ollama |
+| vlm | `qwen2.5vl:7b` | Ollama |
+| embed | `bge-m3` (1024-d) | Ollama (`EMBED_BACKEND=endpoint`) or in-process (`local`) |
+| rerank | `BAAI/bge-reranker-v2-m3` | in-process, FlagEmbedding |
+| asr | `large-v3` (or `Systran/faster-whisper-large-v3`) | in-process, faster-whisper; `faster-whisper-large-v3` is rejected at startup |
+| judge | not set | final evaluation only; independent family; see NEEDED.md |
+
+Models are loaded and unloaded by Ollama as calls arrive; nothing assumes two models are resident together (a role switch can cost a load, so the first call after
+a switch is slow: `LLM_TIMEOUT_SECONDS`). The smoke test and `/ready` check that models are *installed*, never that they are loaded.
+
+**Smoke test** (`python -m app.smoke`, no database): Ollama reachable; gen, verify, vlm, embed installed (judge not required); reranker and Whisper packages import;
+one structured generator response; one verifier response (and its family differs from the generator's); one vision description of a generated chart; one
+embedding with 1024 dimensions; one rerank (relevant passage first); one Whisper transcription of `--audio`. It proves plumbing and output shape only.
+
+**Structured output** (`app/structured.py`, `app/llm.py`): `PROMPT_SCHEMAS` maps each of the 15 prompts to its Pydantic schema. `STRUCTURED_OUTPUT=auto` sends a strict JSON schema
+(`response_format=json_schema`; every property required, no extra properties) when `unsupported()` finds the schema inside the subset Ollama's grammar converter handles;
+otherwise it requests `json_object` and appends the schema to the prompt. In both modes the reply is validated with Pydantic; an invalid reply is retried once with the
+validation error; a second failure raises `InvalidOutput` and the caller fails closed. `python -m app.structured` prints the audit. The audit is static and conservative:
+it does not prove that a given Ollama version accepts a schema (the smoke test and NEEDED.md D1 do). Set `STRUCTURED_OUTPUT=json` if a server rejects `json_schema`.
+The mode is part of the recorded run params, so changing it never replays runs made in the other mode.
+
+**Dependencies.** `backend/pyproject.toml` holds ranges (Python `>=3.11,<3.13`; `.python-version` is 3.11); `backend/requirements.lock` holds exact versions with hashes
+(Linux x86-64, Python 3.11, `dev` extra). Regenerate after changing the ranges, on the target platform:
+
+```bash
+pip install uv                                   # once
+cd backend && uv pip compile pyproject.toml --extra dev --python-version 3.11 --generate-hashes -o requirements.lock
+uv pip install --python .venv/bin/python --require-hashes -r requirements.lock && uv pip install --no-deps -e .   # or the pip form in README
 ```
 
 The automated tests use deterministic fakes for the LLM, embedder and reranker (`backend/tests/fakes.py`), so they check plumbing and

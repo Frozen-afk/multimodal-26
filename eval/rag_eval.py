@@ -448,6 +448,9 @@ def markdown(payload: dict) -> str:
 def run(pool, models, settings, course_id: int, *, provider: str, split: str = "heldout", out_dir: Path = common.RESULTS,
         n_boot: int = 1000, seed: int = 0, limit: int | None = None, allow_provisional: bool = False, judge: bool = True,
         modes=MODES) -> tuple[dict, Path, Path]:
+    if judge and settings.judge is None:
+        raise EvalRefused("no judge model configured (JUDGE__*): judge-based evaluation stays PENDING until an independent "
+                          "judge model or endpoint is chosen (NEEDED.md, judge section)")
     results = evaluate(pool, models, settings, course_id, split=split, modes=modes, judge=judge, n_boot=n_boot, seed=seed, limit=limit)
     with pool.connection() as conn:
         prov = common.provenance(conn, settings, provider=provider, seeds={"bootstrap": seed, "n_boot": n_boot},

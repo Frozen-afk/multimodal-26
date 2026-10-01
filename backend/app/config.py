@@ -23,11 +23,28 @@ PROMPT_NAMES = (
 )
 
 
+# faster-whisper accepts a size name, a local path or a Hugging Face repo id ("owner/name"); nothing else.
+WHISPER_SIZES = frozenset({
+    "tiny", "tiny.en", "base", "base.en", "small", "small.en", "medium", "medium.en", "large-v1", "large-v2", "large-v3",
+    "large", "turbo", "large-v3-turbo", "distil-small.en", "distil-medium.en", "distil-large-v2", "distil-large-v3",
+    "distil-large-v3.5"})
+
+PROVISIONAL_WARNING = ("ALLOW_PROVISIONAL_THRESHOLDS=true: uncalibrated provisional thresholds may be used. "
+                       "Results are not validated until every threshold is calibrated.")
+
+
 class ModelSpec(BaseModel):
     kind: Literal["llm", "vlm", "embedder", "reranker", "asr", "parser"]
     name: str        # served name at the endpoint, or package/model id
     family: str      # stated, never parsed from name
     version: str     # weights revision, quant tag or package version
+
+    @model_validator(mode="after")
+    def _asr_name(self) -> "ModelSpec":
+        if self.kind == "asr" and self.name not in WHISPER_SIZES and "/" not in self.name:
+            raise ValueError(f"ASR name {self.name!r} is not a faster-whisper size (e.g. large-v3), local path or "
+                             "repo id (e.g. Systran/faster-whisper-large-v3)")
+        return self
 
 
 class Settings(BaseSettings):
@@ -39,12 +56,21 @@ class Settings(BaseSettings):
     # One OpenAI-compatible endpoint serves all LLM/VLM roles.
     llm_base_url: str
     llm_api_key: str = "unused"
+    # Per request. Ollama loads a model on demand, so the first call after an unload can take a while.
+    llm_timeout_seconds: int = 300
+
+    # `auto`: strict JSON schema when the schema is in the supported subset (app/structured.py), else JSON mode +
+    # Pydantic validation. `json`: always JSON mode (a provider without schema-constrained decoding).
+    structured_output: Literal["auto", "json"] = "auto"
+
+    # `endpoint`: embeddings from the same OpenAI-compatible endpoint (Ollama `bge-m3`). `local`: FlagEmbedding in-process.
+    embed_backend: Literal["endpoint", "local"] = "endpoint"
 
     # Roles. Env: GEN__NAME, GEN__FAMILY, GEN__VERSION, GEN__KIND, ...
     gen: ModelSpec
     verify: ModelSpec
     vlm: ModelSpec
-    judge: ModelSpec
+    judge: ModelSpec | None = None   # final evaluation only; the app never needs it
     embed: ModelSpec
     rerank: ModelSpec
     asr: ModelSpec
@@ -99,6 +125,10 @@ class Settings(BaseSettings):
     job_backoff_base_seconds: int = 10
     job_backoff_max_seconds: int = 900
     job_poll_seconds: float = 1.0
+
+    def warnings(self) -> list[str]:
+        """Conditions that make results untrustworthy: shown in /ready, the logs and evaluation provenance."""
+        return [PROVISIONAL_WARNING] if self.allow_provisional_thresholds else []
 
     @model_validator(mode="after")
     def _check(self) -> "Settings":

@@ -1,0 +1,330 @@
+# PROGRESS
+
+**Implementation is complete (Slices 1–6). External validation and release readiness are pending.**
+All remaining work (real models/tools, calibration, human labels, browser, deployment, demo, release criteria) is tracked in [`NEEDED.md`](NEEDED.md).
+
+## Status
+- **S1A** (foundation: DB, migrations, lifecycle, durable jobs, worker): **COMPLETE**.
+- **Slice 1** (SPEC §14): implementation complete with fake backends; real-model demo **PENDING** (see Deferred validation).
+- **Slice 2** (taxonomy): implementation **COMPLETE** (code + automated checks pass with deterministic fakes). Real-model validation **PENDING**.
+- **Slice 3** (learner model, question bank, numeric sandbox, grading, selection, report, students/intake, micro-checks, Quiz + Report screens):
+  implementation **COMPLETE** (code + all automated checks pass with deterministic fakes). Real-model validation **PENDING** (deferred, not a blocker).
+- **Slice 4** (figures, PPTX, video, cross-modal links, serving, viewer): implementation **COMPLETE** (code + all automated checks pass with deterministic fakes). Real Docling/LibreOffice/Whisper/SceneDetect/VLM validation **PENDING** (deferred, not a blocker).
+- **Slice 5** (calibration, RAG eval, simulated students, versioned results): implementation **COMPLETE** (code + all automated checks pass with deterministic fakes).
+  **Real-model evaluation PENDING**: every result produced so far is from the fake provider and is marked `PENDING real-model evaluation` (`final: false`).
+- **Slice 6** (dashboard + schedule + exam planning, flashcards, Hindi, taxonomy review, docs, final navigation, end-to-end demo test): implementation **COMPLETE**
+  (code + all automated checks pass with deterministic fakes). **External validation PENDING** (real models/tools, Hindi quality, browser, demo video; list below).
+- Git: `78978b4` "slice 6" is committed (slices 1–6, HEAD of `master`). The **Stack task** below is uncommitted on top of it (not committed, per instruction).
+  `SPEC.md`, `PROGRESS.md`, `NEEDED.md` are no longer gitignored.
+- **Stack task** (Ollama test stack, structured-output capability handling, smoke command, bge-m3 readiness, pinned Python + lock, provisional-threshold default off): implemented and tested with fakes. **No real model was run**; real-stack validation is PENDING (`NEEDED.md`).
+
+## Stack task (2026-10-01, uncommitted on top of `78978b4`)
+
+Test stack, every role configurable: provider Ollama; gen `qwen3:4b` (family qwen); verify `gemma3:4b` (gemma); vlm `qwen2.5vl:7b` (qwen); embed `bge-m3` via the endpoint (bge, 1024-d);
+rerank `BAAI/bge-reranker-v2-m3` in-process; asr faster-whisper `large-v3`; judge **not configured** (separate; judge-based final evaluation stays PENDING). Ollama loads and unloads models on demand: nothing requires them resident together.
+
+Changes (checklist items 1–13):
+1. `.env.example` is the stack above with explicit kind/name/family/version per role. Versions are assumed Ollama default quants (`q4_K_M`, bge-m3 `f16`): **unconfirmed** until `ollama show` is run (NEEDED A2). New settings: `LLM_TIMEOUT_SECONDS` (300, cold model loads), `STRUCTURED_OUTPUT` (`auto`|`json`), `EMBED_BACKEND` (`endpoint`|`local`).
+   `.env.example` `PROMPT_VERSIONS` was missing `judge_relevance` (a copied `.env` failed startup): fixed; a test now parses `.env.example` into `Settings`.
+2. ASR name: `large-v3`; `ModelSpec` rejects an ASR name that is not a faster-whisper size, a local path or `owner/repo` (the old `faster-whisper-large-v3` fails at startup).
+3. Schema audit (`app/structured.py`, `python -m app.structured`): 13 of 15 prompt schemas are in the supported subset (strict); `GeneratedQuestion` (`NumericSpec.params` = `dict[str, tuple[float,float,float]]`: free-form object + `prefixItems`) and `FigureDescription` (`maxLength=4000`, grammar-size risk) fall back to JSON mode.
+   Strict form: all properties required, `additionalProperties: false`, defaults removed (nullable fields stay nullable). The audit is static and conservative; it is not a live check of any Ollama version.
+4. Capability handling (`app/llm.py` `structured_call`): strict `json_schema` when supported, else `json_object` + schema appended to the prompt; Pydantic validates every reply; one retry showing the validation error; then `InvalidOutput` (callers fail closed). Transport errors are not retried. `<think>…</think>` and code fences are stripped before parsing. The mode is part of the recorded run params and run-reuse key.
+5. Contract tests `tests/test_structured.py` (103): every prompt/schema pair (and every `.complete()` call site, by AST) × `auto` and `json` × valid reply / retry once / fail closed; Pydantic-only constraints (`confidence ≤ 1`) enforced in both modes; fences/think tolerated; transport failure fails closed; mode in the run key.
+   Under `auto` 13 prompts exercise strict mode and 2 exercise the fallback; under `json` all 15 exercise the fallback. Strict mode for `gen_question`/`describe_figure` is unavailable by design.
+6. `python -m app.smoke [--audio PATH] [--json]` (no database): ollama, models, generator, verifier (family must differ), vision (generated chart), embedding (1024-d), reranker, asr. Tested with fakes and a fake endpoint (`tests/test_stack.py`, 14 smoke/readiness tests).
+   Run here against the real defaults (no Ollama, no FlagEmbedding installed): all 8 checks FAILED with clear reasons, exit 1. Real-stack pass: PENDING.
+7. bge-m3: `EndpointEmbedder` (Ollama `/v1/embeddings`, normalised) with `status()`; `/ready` returns 503 `embedding: model 'bge-m3' is not installed on the endpoint (Ollama: ollama pull bge-m3)` plus `components`/`warnings`; the worker logs it at start; smoke reports it. The check reads the model list only (loads nothing).
+   `EMBED_BACKEND=local` keeps in-process FlagEmbedding. `/ready` body changed (`status`, `components`, `warnings`).
+8. No change required for on-demand loading beyond a configurable request timeout; no code path assumes residency, and readiness/smoke check *installed*, not loaded. Bank-fill time with model swapping is unmeasured (NEEDED A1).
+9. `judge` is optional (`ModelSpec | None`): registry skips it, provenance records `judge: null`, `complete("judge", …)` raises `the judge role is not configured`, `rag_eval` refuses (`no judge model configured`) so no judge-based result can be produced without one. `llama3.3:70b` no longer appears in the example.
+10. Python pinned `>=3.11,<3.13` (3.11 tested; `backend/.python-version`); dependency ranges in `pyproject.toml` (`scenedetect` without the removed `[opencv]` extra; unused `ragas`/`scipy`/`pandas` extra removed); `backend/requirements.lock` by `uv pip compile --generate-hashes` (175 pins, Linux x86-64, Python 3.11, `dev` extra).
+    The lock resolves and `uv pip install --dry-run --require-hashes` plans an install; it was **not installed** and the app was not run on it.
+11. `ALLOW_PROVISIONAL_THRESHOLDS=false` in `.env.example` (code default already false). When true: `Settings.warnings()` shows in `/ready.warnings`, API and worker logs, evaluation provenance (`warnings`, `allow_provisional_thresholds`) and the Markdown banner of every result.
+12. This file and `NEEDED.md` updated; `SPEC.md`/`PROGRESS.md` removed from `.gitignore` (`NEEDED.md` was never ignored).
+13. `NEEDED.md`: old ≥ 48 GB VRAM / 70B-judge plan replaced by the Ollama stack; two tracks (normal application validation vs judge-based final evaluation); A0 = bge-m3 first prerequisite; fixed items marked; real model, parser, media, calibration and human-review items stay pending.
+
+Not done on purpose: no model downloaded or run, no gold or heldout data touched (`build.py verify` ok), no threshold calibrated, no new feature beyond the items above, no real-model validation claimed.
+
+### Stack task checks (2026-10-01, this environment, Python 3.11.16 venv, PostgreSQL 16.2 via pgserver)
+- `pytest` (backend, whole suite) = **578 passed, 0 failed, 0 skipped** (7 min 11 s; 448 before + 103 `test_structured.py` + 27 `test_stack.py`; run with `TEST_DATABASE_URL`, `PGHOST=/tmp/claude-1000/pgdata`, `PGUSER=postgres`, `PG_DUMP=<pgserver pg_dump>`). Existing tests changed only where the contract changed: `FakeChat` reads the schema name from the JSON-mode prompt, `test_bank` uses that helper, `test_main` injects a fake embedder (`/ready` now checks embedding and has a new body), `conftest`/`eval.common` ASR name `large-v3`.
+- `ruff check . ../eval`: All checks passed. `python -m app.learner`: self-check passed. `python eval/gold/build.py verify`: ok (no gold or heldout file touched; `git status` shows none).
+- Frontend (unchanged): `npm run typecheck` clean, `npm test` 38 passed, `npm run build` ok (chunk-size warning only).
+- Mutation checks (each temporarily applied, the targeted tests failed, file restored and diffed): `mode_for` always strict, retry removed, `/ready` ignoring embedding, ASR validator off, `strict_form` not requiring properties.
+- `python -m app.smoke` against `.env.example` defaults in this environment: Ollama unreachable, `FlagEmbedding` not installed, no `--audio` → all 8 checks `FAIL` with reasons, exit 1. This is the expected result without the real stack, **not** a validation.
+- `uv pip compile … --generate-hashes` produced the lock; `uv pip install --dry-run --require-hashes -r requirements.lock` printed an install plan. Not installed.
+- Not run (unavailable here): Ollama and every model, FlagEmbedding, faster-whisper, Docling, browser.
+
+### Stack task limits and honest notes
+- Contracts are tested against fakes that return queued replies; they prove request shape, validation, retry and fail-closed behaviour, not that qwen3/gemma/qwen-vl produce valid output or that Ollama accepts the strict schemas.
+- In JSON mode a reply with missing optional keys can validate (`UnitConcepts` with `{}` means "no concepts"); strict mode forces the key. Accepted: an empty extraction is a valid state.
+- qwen3 is a reasoning model; behaviour with `format`/`json_object` and thinking enabled is unverified (replies' `<think>` blocks are stripped, nothing more).
+- Embeddings from Ollama's bge-m3 are not bit-identical to in-process FlagEmbedding; thresholds are calibrated per embedder, so none carries over (Phase G).
+- A judge on the same `LLM_BASE_URL` is the only option today; a separate judge endpoint needs a per-role base URL (NEEDED A3).
+- `frontend/tsconfig.tsbuildinfo` is still tracked (NEEDED P10); the frontend was not changed.
+
+## Slice 6 implemented (see README.md, docs/demo.md, docs/development.md "Slice 6")
+- No migration (schema unchanged; `answers.translation_run_id`, `students.exam_date/language`, `concept_migrations.evidence` already existed). `schema.sql` unchanged and still equal to a fresh dump.
+- `app/dashboard.py` + `GET /students/{id}/dashboard?course_id=&daily_minutes=`: read-only mastery/confidence per topic and concept (stored state or the prior a missing row would get, nothing written),
+  `learner.schedule` (SPEC §9: due when R = 0.7, lowest mastery first; with an exam date spread over the remaining days, at most `daily_minutes/4` a day), `exam_plan.over_capacity` (true when concepts > days x cap or the date has passed), status new/review/overdue, recent finished reports.
+- `PATCH /students/{id}` (goals, exam date, language; explicit `null` clears the exam date). Never touches learner state.
+- `app/flashcards.py` + `GET /students/{id}/flashcards`: only `bank.servable_sql` questions (verified, passed, level >= `VERIFY_MIN_LEVEL`) with at least one live source/derived evidence unit; no model call, no write, deterministic (numeric uses the first grid value); <= 2 per concept, concepts in schedule order; citations from `question_sources`.
+- `app/translate.py` + prompt `translate.v1` (now required at startup): Hindi after grounding, learner update and micro-check; one translation per shown claim by idx, Devanagari present, no `[U<id>]`, all numbers kept; otherwise (or on a model error) fails closed to English with `translation_failed`.
+  `Claim.original_text` holds the English; `answer_claims`, citations, retrieval, learner events, history and grading stay English/unchanged; `answers.translation_run_id` records the run.
+- `app/taxonomy_review.py` + `POST /courses/{id}/taxonomy/review`, `.../taxonomy/{v}/activate|reject`, `GET .../concepts/{cid}/units`: rename / merge / split / delete / tag decisions against the active version -> next version as `candidate` (reviewer in `config.review` and in every migration row's evidence),
+  accepted edges remapped (cycles stored `rejected_cycle`), migration table written from the edits; `taxonomy_migration._activate` uses stored rows for a reviewed version (otherwise unchanged compute path), then the normal atomic activation.
+  `TaxonomyOut` gained `versions` and `pending_version`.
+- Frontend: Dashboard (plan/language form, mastery by topic, schedule by day, recent reports, embedded course map), Flashcards, TaxonomyReview, Hindi marker + "Show English" in Chat, language in the student form, nav: Upload, Chat, Quiz, Dashboard, Flashcards, Course map, Review. Pure logic `dashboardLogic.ts`, `reviewLogic.ts` (+13 tests).
+- Docs: `README.md` (overview, reproducible setup incl. no-Docker pgserver path, validation commands, API summary, design rules, status), `docs/demo.md` (demo flow + final checklist), `docs/development.md` Slice 6 section.
+
+## Slice 6 checks (2026-10-01, this environment)
+- Pre-check before starting: Slice 5 recorded 420 passed; Slice 5 stays COMPLETE.
+- `pytest` (backend, whole suite) = **448 passed, 0 failed, 0 skipped** (6 min 48 s; real PostgreSQL 16.2 + pgvector 0.6.2 via pgserver; run with `PGHOST=/tmp/claude-1000/pgdata PGUSER=postgres PG_DUMP=<pgserver pg_dump>` so the snapshot test reaches the server).
+  420 before Slice 6; +28: `test_slice6.py` 27 (patch student, dashboard read-only/prior/practice/errors, exam plan + overflow, schedule order/status, flashcards verified-only/unverified/level-1/retired/unbacked/scope/order/errors, Hindi translates-and-changes-nothing,
+  refusal not translated, language switch, 6 bad-translation cases fail closed, Devanagari digits, model outage, review rename/merge/split/delete/tag, validation writes nothing, candidate lifecycle, failed activation keeps v1 serving, versions/pending/concept units) and `test_slice6_demo.py` 1 (PDF + PPTX + video end to end).
+  `schema_check.sql` and the schema snapshot test pass inside this run (no migration needed).
+- `ruff check . ../eval`: All checks passed. `python -m app.learner`: self-check passed. `python eval/gold/build.py verify`: ok.
+- Frontend: `npm run typecheck` clean, `npm test` **38 passed** (25 before, 6 files), `npm run build` ok (chunk-size warning only).
+- Evaluation CLI path re-run (fake provider, reduced scale, scratch DB, output in a temp dir, nothing written to `eval/results/`): `python eval/run_all.py --provider fake --students 6 --sessions 2 --per-session 6 --n-boot 100` exit 0, wrote `rag_*` and `simulate_*` (heldout), both `PENDING real-model evaluation` (`final: false`). Not a replacement for the Slice 5 full run below.
+- Mutation checks (temporarily broken, each fails a test, file restored and diffed): translation number check removed, flashcards `servable_sql` removed, flashcards retired-unit filter removed, activation using stored review migrations disabled, translation call removed from the tutor.
+- Browser: no Chromium/playwright here; UI not run in a browser (typecheck + unit tests + build only).
+
+## Slice 6 limits and honest notes
+- Fake translation is "हिंदी: " + English; it proves the checks and the fallbacks, not Hindi quality. The numbers/Devanagari/label checks are conservative guards, not a faithfulness verifier (a fluent but wrong Hindi sentence with the same numbers passes). Real quality is a pending human check.
+- Review limits: reviewer edits live in their version only; a later automatic rebuild starts from the units and drops them. Not carried: edges that were never accepted, `rejected` tags of a split concept. A split needs its `needs_review` tags resolved first. Topics can be renamed or deleted (only when empty), not created, moved or merged.
+- `create_review` calls the embedder (recomputing embeddings of renamed/merged/split concepts) while holding the course row lock in the request transaction; fine for a handful of concepts, would need restructuring for bulk edits.
+- Schedule covers every concept of the course; unpracticed concepts are `new` and due today. With an exam date they are spread evenly, so the plan is not weighted toward weak concepts beyond the (due, mastery) order.
+- Flashcards: MCQ cards show the options on the front (a stem like "which of the following" needs them); at most 2 cards per concept; a question appears under its highest-weight concept only.
+- Dashboard `daily_minutes` is a query parameter (no column to store it; no migration).
+- Observed in the reduced `run_all` log: `job 1: heartbeat found lease lost` (worker harness message at job end); results were written and the run exited 0.
+- The recorded Slice 5 result is unchanged and still stands as found: with the fake provider the adaptive policy did **not** beat random/syllabus on true mastery gain (0.004 vs 0.009 per session, CIs do not overlap), its AUC of p equals random, repetition rate 0.000 vs 0.958 / 0.333, served 35.1 of 75 questions per student. No heldout result was used for tuning; no evaluation data or gold file was modified (`build.py verify` ok).
+
+## Deferred external validation (PENDING, none is a blocker for implementation)
+- Real Docling/LibreOffice/ffmpeg/faster-whisper/PySceneDetect/Qwen-VL/bge-m3/Qwen/Gemma stack end to end (all earlier slice lists still apply).
+- JSON-schema decoding of every prompt with real models, including `translate`; Hindi translation quality read by a Hindi speaker (idiom, terminology, whether numbers/definitions were preserved in meaning).
+- Question quality, blind-verification agreement, real bank fill time; calibration files with real data for all six thresholds; `eval/run_all.py --provider real` (no provisional threshold), human `claims.jsonl` labels, judge family check.
+- Browser run of every screen (Dashboard, Flashcards, Review, Hindi rendering, split/merge forms) and the recorded demo video.
+- Manual scan for duplicate synonyms and the prerequisite DAG on a real course.
+
+## Final validation checklist (Slice 6)
+- [x] Backend suite: 448 passed (includes `schema_check.sql`, schema snapshot, migrations, jobs, learner replay, selection, grounding, taxonomy, evaluation plumbing, slice 6).
+- [x] `ruff check . ../eval`; `python -m app.learner`; `python eval/gold/build.py verify`.
+- [x] Frontend typecheck, 38 unit tests, production build.
+- [x] End-to-end demo with fakes (PDF + PPTX + video; covered/off-material; diagnostic; distractor lowers mastery and appears in the report; second quiz repeats nothing; Hindi keeps citations; dashboard/schedule/flashcards; review -> activate -> state carried; replay equals projection): `test_slice6_demo.py`.
+- [x] Fake-provider evaluation chain runs and stays labelled non-final; recorded adaptive-policy result preserved.
+- [ ] Real-model/tool validation items above (pending, recorded as external).
+- [ ] Slice 6 committed as `78978b4`; the Stack task is uncommitted (per instruction).
+
+## Slice 5 implemented (see docs/evaluation.md)
+- Pre-check (2026-10-01): full backend suite re-run before starting: **388 passed** (the one failure in the first attempt was `pg_dump` not finding the socket because `PGHOST`/`PGUSER` were unset;
+  with `PGHOST=<pgdata dir> PGUSER=postgres` the schema snapshot test passes). Ruff, gold verify, frontend typecheck/tests(25)/build all passed. Slice 4 stays COMPLETE.
+- Gold splits (`eval/gold/build.py build5|freeze5|verify`): `calibration/{rag 51, synonyms 66, prereqs 24, crosslinks 25, dedup 40}.jsonl`, `heldout/{synonyms 58, prereqs 14, claims 40}.jsonl`.
+  `MANIFEST.json` v2 hashes the corpus and every split file (dev, calibration, heldout); `check_manifest()` stops on a modified file or an unlisted split file; `freeze5` refuses to change an existing entry.
+  Original entries (`corpus/intro_ml.pdf`, `heldout/rag.jsonl`) unchanged. The slice-5 files were regenerated once, before any heldout evaluation, because the first synonym wording was too hard for the lexical fake embedder.
+- `eval/calibrate.py`: added `sufficiency` (max refusal F1 on top reranker scores of the production `full` retrieval, rolled-back scoring, `--course-id`) and `dedup_stem_cosine`; all six SPEC §2.3 thresholds now calibratable; `run_calibration()` shared with `run_all`; refuses heldout, modified frozen and unlisted split files.
+- `eval/rag_eval.py`: modes vector|hybrid|rerank|full; citation precision/recall (micro+macro, page/time and region), top-1 location accuracy (source/page/region), refusal P/R/F1, per-type, bootstrap CIs, claim-support accuracy (+ judge kappa),
+  shipped-claim support rate, judge-scale support, RAGAS-style faithfulness/answer relevancy/context precision/context recall (judge role; new prompt `judge_relevance.v1`), taxonomy metrics. `--tune` refused on heldout; calibration split refused.
+  Refuses a heldout result with provisional thresholds unless `--allow-provisional`; notes earlier heldout reports from a different commit.
+- `eval/simulate.py`: SPEC §12.3 students; adaptive (real `selection` + `grading` + `learner`), random, syllabus; all metrics with bootstrap CIs, paired adaptive-minus-baseline, AUC by session, calibration curve, heldout seeds 10000+.
+- `eval/common.py` (provenance: commit/dirty, manifest hashes, models, prompt sha, thresholds with provisional flags, learner params, seeds; versioned JSON + Markdown; fake/real stack), `eval/run_all.py` (calibrate -> build course -> sufficiency -> rag_eval -> simulate).
+- Backend: `grounding.verify_batch` (public, `role=` param, reused by eval; `_judge_batch` unchanged in behaviour), `judge_relevance` prompt + `RelevanceVerdicts` contract (required at startup), FakeChat `_RelevanceVerdicts`; fake MCQ/short stems now vary per variant (otherwise calibrated dedup rejects nearly the whole fake bank).
+- Tests added: `test_rag_eval` (matcher page/IoU/+-15 s, P/R arithmetic, kappa, refusal to tune on heldout, modified frozen split), `test_simulate` (profile, 3PL, learning/forgetting, AUC/RMSE/curve, baselines, seeds), `test_calibrate` (+dedup, refusal threshold, sufficiency scoring/storage, manifest refusal),
+  `test_gold` (+every split hash-checked, freeze5 rules), `test_slice5_demo` (whole chain at small scale: provenance, no provisional thresholds, PENDING status, all modes/metrics, policy comparison).
+
+## Slice 5 checks (2026-10-01)
+- `pytest` = **420 passed** (0 failed, 0 skipped) in 6 min; real PostgreSQL 16.2 + pgvector 0.6.2 (pgserver; run with `PGHOST`/`PGUSER` set for the pg_dump snapshot test). 388 before Slice 5; +32 (rag_eval 10, simulate 9, calibrate +5, gold +3, slice5 demo 5).
+- `ruff check . ../eval`: all passed. `schema_check.sql` + snapshot test pass (inside pytest; no migration was needed). Gold `build.py verify`: ok (also confirms regenerated slice-5 files equal the frozen hashes).
+- Frontend: `npm run typecheck` clean, `npm test` 25 passed, `npm run build` ok (no frontend change in Slice 5).
+- Full fake chain, real CLI path: `python eval/run_all.py --provider fake --database-url <scratch db> --n-boot 300` (30 heldout students x 3 policies x 5 sessions x 15, 72 heldout questions x 4 modes, ~25 min):
+  wrote `rag_*.json/.md` and `simulate_*.json/.md`, status `PENDING real-model evaluation`, 0 provisional thresholds (6 calibrated rows, each from its calibration file sha).
+  Fake simulation outcome as found: adaptive served 35.1 of 75 questions per student (bank ran dry under the calibrated dedup threshold), repetition 0.000 vs random 0.958 / syllabus 0.333, but lower true mastery gain per session (0.004 vs 0.009, CIs do not overlap)
+  and worse `m` error; AUC of p equal to random (+0.002 [-0.039, 0.042]) and below syllabus. Not a finding about the real system.
+- Result files live in `eval/results/` only when generated locally (gitignored); the run above wrote to a scratch directory.
+
+## Slice 5 limits and honest notes
+- Fake-provider numbers are plumbing checks only. The lexical fake pipeline refuses all multi_source/diagram/prerequisite questions (its sufficiency verifier needs every query word in the passages) - not a finding about the system.
+- Fake simulation is dominated by a small, sparse fake bank (112 mcq/numeric questions, many cells below target): adaptive often serves fewer questions than the baselines and shows worse mastery gain, repetition and `m` error. Reported as found; it says nothing about the real bank or learner.
+- `claims.jsonl` labels are constructed, not human. Heldout prerequisite pairs are few (14). Shipped-claim support rate needs claims that equal labelled ones; the labelled share is reported next to it.
+- Calibration and heldout share one corpus (disjoint topics/questions, same PDF). Gold questions are templated.
+- Sufficiency is calibrated on reranker scores only; the verifier check is applied on top, as in production.
+- RAGAS is re-implemented in simplified form with the judge role (no `ragas` package).
+
+## Slice 4 implemented
+- Migration `0004_media_slice4.sql`: `source_artifacts` (crop/slide/keyframe/converted PDF, unique per `(source, kind, ingest_key)`), `unit_links_b` index, trigger `unit_links_guard`
+  (same course, keyframe -> page/slide unit). `schema.sql` regenerated; `schema_check.sql` extended.
+- `ingest/media.py` providers (soffice, ffprobe/ffmpeg, faster-whisper, PySceneDetect; lazy, arg lists, timeouts) injected via `Models(media=)`; `ingest/figures.py` (plan, 150 dpi crops, slide renders, VLM);
+  `ingest/units.py` (one fenced publish per group, abandon on terminal failure); `ingest/jobs.py` (pdf/pptx flow, conversion); `ingest/video.py` (segments, transcript + keyframe units);
+  `ingest/crosslink.py` (job + `link_course`); `taxonomy.after_source_ready` queues `crosslink` only when a ready video and ready page/slide units exist, else advances directly.
+- `sources.py`: `.pptx` (OOXML zip safety checks), `.mp4/.webm/.mkv` (magic + probe), per-type caps. Routes: `/sources/{id}/file` (PDF, converted deck, video; Range), `GET /units/{id}/image`; `Citation` gained `modality`, `image_kind`; `linked` now only eligible units.
+- Prompt `describe_figure.v1` (required at startup), `FigureDescription` contract, settings `EXTRACT_FIGURES`, `MAX_VIDEO_SECONDS`, `CONVERSION_TIMEOUT_SECONDS`, `ctx.fence()`.
+- `eval/calibrate.py crosslink_cosine` (`crosslinks.jsonl`: keyframe text, page text, linked). Frontend: `citation.ts`, `VideoView`, linked-chip switching in `CitationPanel`, AI label by image kind, uploads accept pptx/video.
+
+## Checks run (2026-10-01, Slice 4, this environment)
+- `pytest` = **388 passed** (0 failed, 0 skipped), real PostgreSQL 16.2 + pgvector 0.6.2 (pgserver). 332 before Slice 4; new: figures 18, video 14, crosslink 9, serving 4, media providers 6, slice4 demo 1, calibrate +1, plus schema/migration updates.
+- `ruff check . ../eval`: all passed. `schema_check.sql` + snapshot test pass (inside pytest). Gold `build.py verify`: ok.
+- Frontend: `npm run typecheck` clean, `npm test` 25 passed (14 before), `npm run build` ok. No browser run (no Chromium here).
+- Mutation checks (copy of the tree): threshold compare, retired/unready link filter, course filter (DB guard fires), `ctx.fence()`, abandon retire, checkpoint reset, asr reuse, derived provenance: each breaks a test.
+- Demo as tests: diagram-only query retrieves the derived figure (origin derived, image served); slide citation = `pptx` page N and the served PDF page N holds the text; video citation `t_start` within 15 s of the spoken time, Range 206;
+  slide -> keyframe -> slide links (modality switches, `linked` resolvable); corrupt media / conversion failure / terminal failure / lease loss leave no retrievable units, artifact rows, links, or files; retries reuse rows, asr run, conversion; only ready non-retired units retrieved.
+
+## Deferred validation (PENDING, not blockers) - Slice 4
+- Never run for real: Docling picture detection, `soffice` conversion of real decks, ffprobe/ffmpeg, faster-whisper word timestamps, PySceneDetect, Qwen2.5-VL descriptions (prompt + JSON schema), bge-m3 cosine on keyframe vs slide text.
+- `crosslink_cosine` 0.80 is provisional; `calibration/crosslinks.jsonl` does not exist (calibrate function tested on synthetic pairs). Browser check of the slide/video viewer and linked chips not done.
+- PyMuPDF figure heuristic (vector-drawing clusters, 40 pt / 1 % / 90 % filters) untested on real PDFs; Docling path untested.
+
+## Decisions / deviations (Slice 4)
+- Gold corpus has a plotted figure on pages 2-21, so ingest now adds 20 derived units there (`test_e2e`, `test_ingest` expectations updated; fake VLM names no concept, so they stay untagged).
+- Keys: full-slide unit `p{page}:slide`, keyframe `k{n}`, transcript `s{n}`. Keyframe unit's `parent_unit_id` = its transcript unit.
+- Scene cuts live in the `asr` run output (no separate run role). `model_runs` from VLM/asr calls are written unfenced by design (immutable audit), after a `ctx.fence()` check.
+- Terminal failure retires (never deletes) units, deletes links/artifacts/files, resets checkpoint: a retry restarts and upserts the same rows.
+- `crosslink` is skipped when no video+page/slide pair exists; a late source queues it without changing course state. The job fails loudly without a threshold.
+- Units of sources that never became ready hold no data after failure; partial groups before a transient failure stay (source not ready, invisible) and resume.
+
+## Remaining blockers
+- None for implementation.
+
+## Next
+1. On a machine with the tools/models: the pending external validation list above (real stack, `eval/run_all.py --provider real`, human claim labels, Hindi review, browser run, demo video).
+2. Slices 1-6 are implemented with fakes; nothing else is planned in SPEC §14.
+
+## Slice 3 implemented
+- Migration `0003_assessment_slice3.sql`: learner/item columns -> `double precision` (replay must be exact), `questions.reason` + `dedup_threshold_id`
+  (rejected needs a reason), `attempts.selection` (concept asked, prerequisite check), indexes. `schema.sql` regenerated; `schema_check.sql` extended.
+- `app/learner.py`: full SPEC §9 (forgetting, uncertainty growth, EKF multi-concept update, bounded half-life, prior, passive, `due_at`/`schedule`),
+  the only writer of `student_concepts` (event + projection in one savepoint), `replay` / `replay_mismatches`, `__main__` self-check.
+- `app/assessment/`: `bank.py` (generate, blind verify, dedup, servable_sql, `fill_bank` job, `generate_one`), `numeric.py` + `numeric_runner.py`
+  (AST allowlist + `python -I -S` subprocess, rlimits, 3 s kill), `selection.py` (adaptive / exam / diagnostic / microcheck, prerequisite-first,
+  repeat prevention), `grading.py`, `report.py`. `app/students.py` (students, intake). `tutor.py`: passive exposure + micro-check.
+- Pipeline: activation queues `fill_bank`; first build `filling_bank -> ready` when the fill ends; `catch_up` (late sources) now runs after the fill.
+- Routes: `POST/GET /students`, `POST /students/{id}/intake`, `POST /assessments`, `POST /attempts/{id}`, `GET /assessments/{id}/report`; chat returns `micro_check`.
+  `RequestValidationError` handler no longer echoes `input` (NaN in a body was a 500).
+- Prompts v1: `gen_question`, `blind_answer`, `mark_keypoints`, `pick_misconception` (required at startup). Settings: `BANK_QUESTIONS_PER_CELL`, `BANK_MAX_TRIES`, `DIAGNOSTIC_MAX_QUESTIONS`.
+- Frontend: student bar (pick/create/intake), Quiz (kind, scope, type mix, runner, feedback, chips, verification level), Report (+ "Practice these"), inline micro-check in Chat.
+
+## Checks run (2026-10-01, this environment)
+- `pytest` = **332 passed in 251 s (0 failed, 0 skipped)**. Real PostgreSQL 16.2 + pgvector 0.6.2 (pgserver wheel). 188 before Slice 3; new: numeric 42, learner 20, bank 18, selection 25, grading 22, assessment_api 17 (incl. the gold-course demo).
+- `ruff check . ../eval`: all passed. `schema_check.sql` + snapshot test pass (inside pytest). `python -m app.learner`: self-check passed. Gold `build.py verify`: ok.
+- Frontend: `npm run typecheck` clean, `npm test` 14 passed (7 before), `npm run build` ok. No browser run this time (no Chromium/playwright here).
+- Demo as tests (`test_assessment_api.py`):
+  - gold course end to end: upload -> ingest -> taxonomy -> bank (mcq/short/numeric) -> new student -> diagnostic (branching, roots first, <= 10, distinct concepts, medium) -> adaptive quiz
+    with a deliberate misconception distractor (mastery falls below 0.5, misconception in the report) -> second quiz repeats no question (numeric re-asked only with new parameters) -> replay = projection.
+  - prerequisite-first substitution (selection tests, thresholds 0.5 both sides, one level only, outside scope, not in exams/micro-checks).
+  - replay reproduces `student_concepts` bit for bit after 24 observations + passive + self-rating; tampering with the projection is caught; events cannot be updated.
+  - failed grading (bad marks, model outage, solver failure, injected learner failure) leaves no attempt/event/projection/item change, and the attempt can be answered afterwards.
+  - taxonomy v2: assessments, attempts, reports, learner rows and misconception ids stay in their own version; carried question served in v2 with v2 concept; v1 row untouched.
+  - only `verified` questions at level >= `VERIFY_MIN_LEVEL` are served (mutation-checked: removing the level test fails two tests); pending/rejected/retired/level-1 never served.
+
+## Deferred validation (PENDING, not blockers)
+- Everything in the Slice 1/2 list below still applies. Additionally never run with real models: JSON-schema decoding of the four new prompts, question quality
+  (distractor plausibility, rubric quality, numeric solver correctness written by a real gen model), blind-verification agreement rate, short-answer marking and
+  misconception picking quality, real bank fill time (30-80 concepts x up to 18 questions), `dedup_stem_cosine` 0.92 (provisional, uncalibrated), learner constants
+  (params v1 never tuned; simulation is slice 5), and the Docling/bge-m3 stack.
+- The lexical fakes cannot always make 2 distinct questions per cell; the gold-course test therefore only requires >= 4 per concept and type on average.
+
+## Decisions / deviations (Slice 3)
+- Micro-check and `exam` never substitute prerequisites (the micro-check is "on the main answered concept"). Main concept = most accepted-tag weight on the cited units, then a definition role beats a mention.
+- Prerequisite-first is one level (SPEC: replace c with p), weakest prerequisite wins.
+- `next_concepts` ranks the whole course (scope-limited would give 1 item for a 1-concept quiz); `weak_topics` stays scope-limited plus the concepts actually asked.
+- Short answer counts as "wrong" for misconception picking below score 0.5.
+- Diagnostic is stateless (frontier from the assessment's attempts); a concept with a wrong prerequisite is not asked, a passed concept's prerequisites are skipped. Concepts with no servable question are listed in `selection_params.unavailable`.
+- Replay = chain check (`before` equals the previous `after`) + snapshot fold, compared bit for bit with the projection; it does not recompute the EKF (inputs are stored in the observation event for audit).
+- Dedup runs at store time, after verification (SPEC order); a dedup loser is stored `rejected` with its reason and the threshold id. Structural failures store nothing (no verification row exists).
+- `schedule()` is implemented as a pure function (no UI, no route; dashboard is slice 6).
+- Pool: grading and the on-demand fallback use a second pool connection while the request holds one (same pattern as chat); pool max is 10.
+- No auth: any caller can answer any attempt (SPEC §15).
+- SPEC's API list says nothing about how the diagnostic continues; `Graded.next_question` / `assessment_done` were added.
+
+## Remaining blockers
+- None for implementation. Real-model runs (Slice 1, 2 and 3 demos) need a machine with the models.
+
+## Next (written at Slice 3, superseded)
+1. On a machine with models: Slice 1 demo, Slice 2 manual scan + calibration files + `eval/calibrate.py`, then a real Slice 3 run (bank fill, diagnostic, quiz, report) and read the rejected-question reasons.
+2. Slice 4: figures, PPTX, video, crosslink (+ crosslink calibration). Do not start before the above is decided.
+
+## Slice 2 implemented
+- Migration `0002_taxonomy_slice2.sql`: no-evidence rejected edges allowed (`concept_edges_verdict_check`), one pending version per course,
+  deferred weights-sum-to-1 trigger on `concept_migrations`, carried-misconception uniqueness, `learner_params` v1 seed, edge indexes.
+  `schema.sql` regenerated; `schema_check.sql` extended.
+- `app/taxonomy.py`: `start_build`, `after_source_ready` (ingest -> building_taxonomy + build job, atomic), build pipeline (extract, canonicalize
+  with own average-linkage clustering, advisory size warnings, topics, tags accepted/needs_review/untagged, structural+semantic+LLM candidates,
+  evidence packs, batched fresh verification, fail-closed verdict checks, cycle -> `rejected_cycle` with path). One atomic write; candidate + activate job.
+- `app/taxonomy_migration.py`: `compute_mappings`, atomic `activate_taxonomy` (migrations, student state carry via `learner_events`, questions,
+  misconceptions, pointer, course state), catch-up rebuild for sources that arrived mid-build. `BANK_STAGE=False`: first activation goes
+  filling_bank -> ready until slice 3.
+- `app/learner.py`: params loader, mastery/confidence display, merge/split carry math only (no updates; slice 3).
+- `app/retrieval.py`: mode `full` (default) = graph expansion before rerank (`via='graph'`, `graph_path`), scopes `concept_ids`/`topic_ids`, version recorded.
+- API: `POST /courses/{id}/rebuild-taxonomy`, `GET /courses/{id}/taxonomy`, `GET /courses/{id}/graph`. Jobs: retry of a failed version refused (409).
+- Prompts v1: extract_concepts, canonicalize, group_topics, propose_prereqs, verify_prereqs (required at startup). Contracts in `models.py`.
+- `eval/calibrate.py`: cluster_distance, tag_min_cosine, edge_confidence; refuses heldout/modified frozen files; stores per model.
+- Frontend: Course map (cytoscape) with warnings, counts, review/untagged outlines, migration table, review tags, rebuild button.
+- Changed Slice 1 behaviour: chat needs serving state (the "ingesting with a ready source may chat" deviation is removed).
+  Removed unused scikit-learn dependency (clustering is numpy).
+
+## Slice 2 checks (2026-09-30, historical)
+- `pytest` = **188 passed** (154 before; new: taxonomy 26, graph retrieval 3, calibrate 5). Real PostgreSQL 16.2 + pgvector 0.6.2 (pgserver).
+- `ruff check . ../eval`: all passed. `schema_check.sql` + snapshot test pass. Gold `build.py verify`: ok.
+- Frontend: `npm run typecheck` clean, `npm test` 7 passed, `npm run build` ok.
+- Automated demo (`test_e2e`): upload -> ingest -> build -> activate -> ready; chat cites right page; off-material refused; taxonomy (20 concepts, size warning,
+  1 untagged) and graph (edges = gold prerequisites) served. Also tested: rebuild creates v2 with migration table and carries student state; failed
+  rebuild keeps v1 serving; activation atomic (injected failure leaves no rows); transient retry; first-build failure + retry; cycles; fail-closed verdicts.
+
+## Deferred validation (PENDING, not blockers)
+- Real Docling / bge-m3 / reranker / Qwen+Gemma stack never run (as in Slice 1). Unverified with real models: extraction quality, cluster
+  threshold 0.25, tag threshold 0.60, edge threshold 0.70 (all provisional), JSON-schema decoding of the five new prompts, real-corpus concept
+  count (size warnings expected on small corpora), "no duplicate synonyms on a manual scan", DAG on real graphs (DAG is DB-enforced).
+- Calibration data (`calibration/synonyms.jsonl`, `prereqs.jsonl`) does not exist; calibrate.py tested on tiny synthetic files only.
+- Spec-mandated mapping rule (Jaccard >= 0.3) can produce spurious `split`s when concepts share most units on tiny corpora; revisit with real data.
+
+## Decisions / deviations
+- Singleton clusters skip the canonicalize LLM call. Proposal names match concept/alias case-insensitively.
+- Needs-review tags get weight 1/len(tags); only accepted tags carry meaning (weight of accepted = 1/n accepted).
+- Rejected-without-evidence edges are stored with no verification (needs migration 0002 rule). Failed first-build version stays `building` so retry resumes it.
+- Migrated questions keep referencing old-version misconception ids in `options`; copies exist with `migrated_from_id` (slice 3 must map).
+- Taxonomy review screen (rename/merge/split) is slice 6; `POST /students`, dashboard slice 3+.
+
+## Next (written at Slice 2, superseded by the Next above)
+1. On a machine with models: run Slice 1 demo + Slice 2 manual scan (upload real PDF, check duplicate synonyms, DAG, counts, warnings), write calibration files and run `eval/calibrate.py`.
+
+## How to run
+`docker compose up -d db; cd backend; pytest` (set `PG_DUMP` if no local `pg_dump`; see `docs/development.md`). Frontend: `cd frontend && npm install && npm run dev|typecheck|test|build`. Gold: `python eval/gold/build.py verify`.
+In this environment Postgres came from the `pgserver` wheel: `TEST_DATABASE_URL="postgresql://postgres:@/postgres?host=/tmp/claude-1000/pgdata"`.
+
+## Implemented (Slice 1)
+- `registry.py`: upserts `model_configs` (family/kind conflict fails startup) and `prompts` (edited template without version bump fails; missing required template fails). Templates `answer`, `verify_claims`, `sufficiency` v1 in `app/prompts/`.
+- `llm.py`: `Models.complete(role, prompt, vars, schema, fresh=)` with JSON-schema output, one validation retry, `model_runs` row per call, reuse by (model, prompt, input hash), verifier always `fresh=True`. `embed` (batches of 32, 1024-d checked) and `rerank` record runs. Real backends (`OpenAIChat`, `BgeM3Embedder`, `BgeReranker`) load lazily; tests inject fakes.
+- `sources.py`: `.pdf` only, magic bytes, 200 MB cap enforced while streaming, parse-open check (encrypted/corrupt/page count), generated storage path, display-name sanitising, per-course sha256 duplicate returns existing source, file moved before commit and removed on rollback.
+- `ingest/pdf.py`: PyMuPDF parser (text blocks + `find_tables` to Markdown) and Docling parser (selected by `PARSER__NAME`, no silent fallback); page-bounded chunks (~350 tokens, union bbox, tables alone, oversize blocks split on sentences), deterministic `ingest_key = p{page}:b{n}`.
+- `ingest/jobs.py` `ingest_source`: parse run recorded once (reused by hash), units upserted by `(source_id, ingest_key)`, embeddings in groups of >=32 chunks committed with the checkpoint in one fenced transaction, final commit retires leftovers + marks source ready + finishes job. Source `failed` on the last attempt. `worker.main` registers the handler.
+- `retrieval.py`: FTS top 50 + vector top 50 -> RRF (k=60) top 30 -> rerank -> top 8 -> sufficiency (calibrated/provisional reranker threshold AND verifier yes). Modes `vector|hybrid|rerank` (`full` raises: needs slice 2). Eligibility: course, source/derived, not retired, source `ready`. Every candidate persisted in `retrieval_results`.
+- `grounding.py`: sufficiency refusal; citation ids outside the retrieved set stripped; uncited source claim unsupported without verifier call; batched fresh verification; exactly one valid verdict per index else unsupported; invalid verifier output fails closed; level < `VERIFY_MIN_LEVEL` refuses; outside claims shown only when enabled, never cited; all claims/verdicts/citations persisted.
+- `tutor.py` + `main.py` routes: `POST/GET /courses`, `POST /courses/{id}/archive`, `POST /courses/{id}/sources`, `GET /sources/{id}/file` (Range, path confined to DATA_DIR, nosniff), `POST /jobs/{id}/retry`, `POST /chat`, `GET /units/{id}` (optional `course_id` isolation check), `/health`, `/ready`.
+- `frontend/` (Vite + React + TS): Upload (create course, drop PDF, progress polled every 2 s, retry, state badge) and Chat (claims + chips, refusal with nearest material, outside box, AI-description label, PDF.js page with bbox overlay).
+- Gold: `eval/gold/build.py` generates `corpus/intro_ml.pdf` (21 pages) and `dev/rag.jsonl` (48) and `heldout/rag.jsonl` (72); `MANIFEST.json` freezes corpus + heldout hashes; `verify` checks strata, gold bbox text and hashes.
+- No new migration was needed: `0001_initial.sql` already holds every Slice 1 table.
+
+## Validation (exact, run 2026-09-30 in this environment)
+- Fresh DB: `db.migrate()` on an empty database applied `[1]`; `psql -v ON_ERROR_STOP=1 -f tests/schema_check.sql` printed `schema_check passed`.
+- Backend: `pytest` = **154 passed** in 46 s (0 failed, 0 skipped). Real PostgreSQL 16.2 + pgvector 0.6.2 (pgserver wheel), one cloned DB per test. Per file: config 5, courses 13, e2e 1, gold 4, grounding 20, ingest 7, jobs 38, main 4, migrations 12, pdf 6, registry_llm 12, retrieval 8, schema 2, upload 10, worker 12. 68 new since S1A (86).
+- Ruff: `ruff check .` -> `All checks passed!`.
+- Frontend: `npm run typecheck` clean, `npm test` 5 passed (bbox math), `npm run build` ok.
+- Gold: `python eval/gold/build.py verify` -> `ok`.
+- **Slice 1 demo, automated** (fake models, PyMuPDF parser, 21-page synthetic course PDF):
+  - `test_e2e::test_upload_to_answer`: upload -> worker -> "What is gradient descent?" cites page 4 with a bbox inside the page containing the definition; "Who won the 1966 FIFA World Cup?" refused (`insufficient_evidence`); `/units/{id}` and ranged `/sources/{id}/file` (206) work; wrong `course_id` gives 404.
+  - `test_ingest::test_sigkill_then_restart_resumes_without_duplicate_units`: a separate worker process is SIGKILLed after its first commit (0 < units < 200, job still `running`), lease expires, a second worker finishes: 200 units, 200 distinct keys, attempts `[lease_expired, succeeded]`, committed pages not re-embedded.
+  - Also: resume from checkpoint after an exception, idempotent re-run (same row ids, stale unit retired, one parse run), dead job -> source/course `failed` -> `POST /jobs/{id}/retry` recovers, lease lost mid-ingest writes nothing.
+- **Browser check** (headless Chromium via playwright-core, dev API with fakes + real worker thread, not part of the repo): create course, upload PDF, progress bar reached 100, `ready` badge, chat answer with chip, click opened PDF.js page 4 (canvas 650x920) with the highlight at left 78.7 px = 72 pt x 1.09 scale and aligned with the merged chunk; off-material question showed "Not covered by your course material". Screenshots were inspected by eye.
+
+## Deviations and decisions to review
+- Slice 1 has no taxonomy stage, so a course whose first source is `ready` stays in `ingesting`; `can_chat` allows chat in `ingesting` when a source is `ready` (SPEC table says ingesting = no chat). Revisit when slice 2 adds `building_taxonomy`/`filling_bank`.
+- `POST /chat` without `student_id` uses one shared "Demo student" row because `chat_messages.student_id` is NOT NULL and `/students` is a slice 3 route.
+- `full` retrieval mode raises; `concept_ids` scope rejected (slice 2). Uploads accept `.pdf` only (pptx/video slice 4).
+- Only the three Slice 1 prompts are required at startup; other pinned prompts load if a template exists (SPEC says every pinned template must exist).
+- `answers.verification_id` holds the lowest-level batch verification when several batches were needed (one slot, one row per batch exists).
+- Merged chunks mean a citation bbox is the union of a page's merged blocks (often most of the page), as SPEC §5.1 prescribes; region-level match will be coarse.
+- HNSW with filters: sets `hnsw.ef_search=200` and tries `hnsw.iterative_scan=relaxed_order` (effective only on pgvector >= 0.8; this environment has 0.6.2).
+
+
+## Earlier notes (S1A, unchanged)
+- Lease fencing: every leased write needs matching `lease_token`, `status='running'` and `lease_expires_at > clock_timestamp()`; expired-but-unreclaimed workers get `LeaseLost` and write nothing.
+- Fence = `SELECT ... FOR UPDATE` on the job row (also blocks the reaper until commit). Times use the PostgreSQL clock.
+- Ruff config in `backend/pyproject.toml` (`E4,E7,E9,F,I,UP,BLE,SIM,C4,RUF`, line length 120). `SPEC.md`, `plan.md`, `PROGRESS.md` are gitignored.
