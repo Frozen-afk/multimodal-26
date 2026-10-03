@@ -88,6 +88,8 @@ class FakeChat:
         self.answer_hook = None       # (question, passages: dict[id, text], default_claims) -> claims list
         self.verdict_hook = None      # (claims: list[dict], default_verdicts) -> verdicts list
         self.sufficient_hook = None
+        self.class_hook = None        # (question, default dict) -> QueryClass dict
+        self.fact_hook = None         # (claims: list[(idx, text)], default verdicts) -> FactVerdicts verdicts list
         self.relevance_hook = None    # (default verdicts) -> verdicts list
         self.raw_hook = None          # (schema_name) -> raw text or None
         self.question_hook = None     # (qtype, difficulty, variant, default dict) -> GeneratedQuestion dict
@@ -132,6 +134,14 @@ class FakeChat:
             ok = self.sufficient_hook(q, ok)
         return {"sufficient": ok}
 
+    def _QueryClass(self, user):
+        q = re.search(r"Question: (.*?)\n\nPassages:", user, re.S).group(1)
+        qw, text = words(q), words(" ".join(self._passages(user).values()))
+        hits = sum(w in text for w in qw)
+        out = {"coverage": "full" if qw and hits == len(qw) else "brief" if hits * 2 >= len(qw) > 0 else "none",
+               "related": any(w in words(user.split("\n\nQuestion:")[0]) for w in qw)}
+        return self.class_hook(q, out) if self.class_hook else out
+
     def _DraftAnswer(self, user):
         q = re.search(r"Question: (.*)\Z", user, re.S).group(1).strip()
         passages = self._passages(user.split("Passages:", 1)[1])
@@ -142,6 +152,8 @@ class FakeChat:
             if qw & set(words(best)):
                 claims.append({"text": best, "citation_ids": [uid], "kind": "source"})
             break
+        if not passages:                         # tutor prompt for a course_related question: general knowledge only
+            claims = [{"text": f"General knowledge about: {q}", "citation_ids": [], "kind": "outside", "section": ""}]
         if self.answer_hook:
             claims = self.answer_hook(q, passages, claims)
         return {"claims": claims}
@@ -157,6 +169,13 @@ class FakeChat:
             verdicts.append({"idx": idx, "verdict": "supported" if ok else "unsupported",
                              "supporting_unit_ids": list(ps) if ok else []})
         return {"verdicts": self.verdict_hook(claims, verdicts) if self.verdict_hook else verdicts}
+
+    def _FactVerdicts(self, user):
+        """General-knowledge check: the fake confirms everything unless a test says otherwise."""
+        claims = [(int(i), t) for i, t in re.findall(r"^Claim idx (\d+): (.*?)(?=\n\nClaim idx \d+: |\Z)",
+                                                     user.split("Statements:\n", 1)[1], re.S | re.M)]
+        out = [{"idx": i, "verdict": "supported"} for i, _ in claims]
+        return {"verdicts": self.fact_hook(claims, out) if self.fact_hook else out}
 
     def _TranslatedClaims(self, user):
         items = [(int(i), t) for i, t in re.findall(r"^\[(\d+)\] (.*)$", user, re.M)]

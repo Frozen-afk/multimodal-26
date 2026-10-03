@@ -16,7 +16,68 @@ All remaining work (real models/tools, calibration, human labels, browser, deplo
   (code + all automated checks pass with deterministic fakes). **External validation PENDING** (real models/tools, Hindi quality, browser, demo video; list below).
 - Git: `78978b4` "slice 6" is committed (slices 1–6, HEAD of `master`). The **Stack task** below is uncommitted on top of it (not committed, per instruction).
   `SPEC.md`, `PROGRESS.md`, `NEEDED.md` are no longer gitignored.
+- **Enriched tutor** (query categories, knowledge-enriched chat answers, Markdown + LaTeX, course diagrams; strict path kept): implemented and tested with fakes, uncommitted; then hardened (verified general knowledge, strict fallback on classification failure, LaTeX-safe JSON, generic exact-term protection, `tutor_answer.v2`). Real-model and browser validation **PENDING** (NEEDED I6, D4, L5).
 - **Stack task** (Ollama test stack, structured-output capability handling, smoke command, bge-m3 readiness, pinned Python + lock, provisional-threshold default off): implemented and tested with fakes. **No real model was run**; real-stack validation is PENDING (`NEEDED.md`).
+
+## Enriched tutor: verification and hardening (2026-10-03, uncommitted)
+
+Five gaps of the enriched tutor below were closed. SPEC §7.1, §8.1, §11.2, §13. Everything is tested with the deterministic fakes; no real model was installed or run.
+
+- **Enriched-claim verification** (`grounding._check_enrichment`, prompt `verify_enrichment.v1` → `FactVerdicts`): every general-knowledge block (proposed `outside`, or a `source` block the course check did not support) goes through a separate, fresh `verify` call. Only a block with exactly one `supported` verdict from a run at or above `VERIFY_MIN_LEVEL` is shown. `contradicted`, `unsupported`, missing, duplicated or unknown verdicts, invalid JSON and a failed or timed-out call drop it; the course blocks are still shown. Stored: `answer_claims.enrichment_verdict`, `answer_claims.enrichment_verification_id` → `verifications` (`target_kind='enriched_claims'`, run ids, `level`); a CHECK forbids showing a claim whose enrichment verdict is not `supported`. API: `Claim.verification_level`. Enriched claims stay uncited and in their own box, which now says "checked by a second model (verification level N)". An `outside` block that repeats a shown block word for word is dropped before the check.
+- **Isolation, now tested end to end:** a verified general-knowledge answer changes no row in `questions`, `question_sources`, `question_concepts`, `misconceptions`, `assessments`, `attempts`, `learner_events`, `student_concepts`, `content_units`, `unit_concepts`; with both kinds in one answer, passive exposure and the micro-check use the cited concepts only; the bank build and `rag_eval.run_question` make no classification or enrichment call and store no category.
+- **Fail-safe classification** (`retrieval.search`): a `classify_query` call that times out, fails, returns invalid JSON or a class outside the schema makes the retrieval strict: no category, no protected units, the yes/no sufficiency check, `evidence.classification='failed'`. The answer is then course-only (§8) and an uncovered question is refused. Behaviour change: before, such a failure was a 503 for the whole chat request.
+- **LaTeX** (`llm._json_text`): backslashes are made safe once, before JSON parsing, instead of repaired afterwards. Inside `$...$` a single backslash before exactly a LaTeX command name starting with `b f n r t` is doubled (`\nabla`, `\neq`, `\nu`, `\theta`, `\rho`, `\frac`, `\beta`); a `\n` before anything else stays a line break; text outside math is not touched; prices (`$5`) are not math. `grounding.fix_latex` (control-character replacement on parsed text) was removed. Frontend `Markdown.tsx` rewrites nothing, shows unparsable math as source text (`.katex-error`) and falls back to plain text if rendering throws; raw HTML and Markdown images stay blocked.
+- **Generic exact-term protection** (`retrieval._exact_units`, `norm`): next to taxonomy names and aliases, strong evidence is now also an exact FTS phrase of the query (quoted, or 2–5 words between content words), a heading line (short, on at most 3 units) and a source title. Matching is normalised (NFKC, case, punctuation, spacing). No subject, concept or topic is named in code; stop words come from PostgreSQL's `english` dictionary. Every lookup uses the shared eligibility filter, so retired, unready, out-of-scope and other-course units are never protected. `retrievals.evidence.exact_terms` records the matched terms.
+- **Answer quality** (`tutor_answer.v2`, pinned by `config.DEFAULT_PROMPT_VERSIONS`; v1 kept on disk): depth follows the question, sections only when they help, no fixed number of blocks, sections or bullets, complete explanations, no filler, `outside` blocks never restate `source` blocks, display equations on their own lines, the dollar sign only for mathematics.
+- **Config / schema:** `PROMPT_NAMES` + `verify_enrichment`; an existing `.env` must add `"verify_enrichment":1` and set `"tutor_answer":2` in `PROMPT_VERSIONS` (`.env.example` updated). Migration `0006_enrichment_verification.sql`; `schema.sql` regenerated; `schema_check.sql` extended.
+- **Docs:** SPEC §2.2, §3.5, §4, §7.1, §8.1, §11, §13, §15; NEEDED (D2/D3 tables, D4, I6, P15–P18); README; `docs/demo.md`.
+
+### Checks (2026-10-03, same environment as below: Python 3.11 venv, PostgreSQL 16 + pgvector via pgserver, fakes)
+- Backend `pytest` (whole suite, run on the final code) = **644 passed, 0 failed, 0 skipped** (6 min 26 s), including `schema_check.sql`, the schema snapshot and the migration list with `0006`. 620 before; +24: `tests/test_tutor_enrichment.py` 9 → 21 functions (27 cases with parameters), `test_structured.py` covers `verify_enrichment`. Existing expectations changed only for the migration list and the removed `fix_latex`.
+- `ruff check . ../eval`: All checks passed. `python -m app.learner`: self-check passed. `python eval/gold/build.py verify`: ok. `python -m app.structured`: `verify_enrichment` / `FactVerdicts` is `strict`.
+- Frontend: `npm run typecheck` clean, `npm test` **59 passed** (55 before; 9 files), `npm run build` ok (chunk-size warning only).
+- Mutation checks (each applied, `test_tutor_enrichment.py` run, file restored), each fails at least one test: enrichment shown without a `supported` verdict; strict fallback keeping protected units; classification failure mapped to `course_related`; the LaTeX pass removed; the phrase lookup without the eligibility filter.
+
+### Pending real-model validation (not blockers for this change; NEEDED I6, D4, K5, L5)
+- `verify_enrichment.v1`: how often a wrong general-knowledge block passes and a correct one is dropped (the fake confirms everything unless a test says otherwise).
+- `classify_query.v1` accuracy, and how often the classification fails on the real stack.
+- `tutor_answer.v2`: depth, padding, repetition between course and additional blocks, completeness. The tests prove the prompt text and the plumbing, not what a model writes.
+- LaTeX as qwen3 actually emits it (single or doubled backslashes under strict decoding, commands outside `$...$`).
+- Exact-term protection on a real course: wrong protections from common phrases, missed single words.
+- Browser rendering (KaTeX fonts, error display, fallback block) and Hindi translation of enriched blocks.
+- Latency of the extra verifier calls.
+
+## Enriched tutor (2026-10-03, uncommitted)
+
+Superseded in part by "Enriched tutor: verification and hardening" above: `grounding.fix_latex` is gone and `\n...` commands are handled; general-knowledge blocks are verified; exact-term protection is wider; the tutor prompt is v2; the check counts below are the earlier ones.
+
+Goal: the tutor was strictly source-limited (refuse unless the passages answer the question). It is now course-grounded and knowledge-enriched for chat, with the strict path kept for evaluation and available for chat by a flag. SPEC §7.1, §8.1.
+
+- **Categories** (`retrieval.search(..., enrich=True)`): `course_supported | course_mentioned | course_related | off_topic`. One `verify` run (`classify_query.v1` → `QueryClass {coverage: full|brief|none, related}`) replaces the yes/no sufficiency check; code maps it, keeps the reranker gate, and never lets exact-term evidence be "no coverage". Stored: `retrievals.category`, `retrievals.evidence`, `answers.category`.
+- **Retrieval**: concepts whose name or alias occurs in the query seed the graph expansion and bring their units of every role and modality (across pages, slides, video); units that state such a name stay in the final 8 at any rerank score (`STRONG_KEEP` 4). No subject-specific word list: names come from the course taxonomy.
+- **Answer policy** (`grounding.answer`, prompt `tutor_answer.v1`): supported = grounded teaching explanation; mentioned = course blocks first, then general knowledge; related = general knowledge only (no passage reaches the generator), labelled; off_topic = refused without generation. Blocks carry a `section` heading; text is Markdown + LaTeX (`$...$`, `$$...$$`).
+- **Provenance**: source blocks pass the unchanged per-claim verification; everything else is an uncited `outside` claim; a `contradicted` block is now always dropped (also in the strict path with `ALLOW_OUTSIDE_KNOWLEDGE=true`: behaviour change, previously shown as outside); an answer with no supported block is downgraded to `course_related`. Learner exposure, micro-check and history still read cited units / `source` claims only: no code there changed.
+- **Diagrams**: `Answer.diagrams` = figure units of the retrieved set with a stored image that are cited, strong, or share an accepted concept with a cited unit; built by code as `Citation`s.
+- **LaTeX in JSON**: `llm._json_text` doubles invalid escapes (all prompts; valid JSON unchanged); `grounding.fix_latex` restores swallowed `\f`, `\b`, and `\t`, `\r` inside `$...$`. A swallowed `\n` is not repaired.
+- **Config**: `TUTOR_ENRICHMENT` (default `true`); `PROMPT_NAMES` + `classify_query`, `tutor_answer` (an older `.env` must add both to `PROMPT_VERSIONS`; `.env.example` updated). `answer.v1`, `sufficiency.v1` and the strict path are untouched, so `rag_eval` / `calibrate` behave as before.
+- **Migration** `0005_tutor_enrichment.sql` (`retrievals.category`, `retrievals.evidence`, `answers.category`, `answer_claims.section`); `schema.sql` regenerated; `schema_check.sql` extended.
+- **Frontend**: `react-markdown` + `remark-math` + `rehype-katex` + `katex` (new dependencies); `Markdown.tsx` (raw HTML dropped, images not rendered, unsafe URLs filtered); `answerView.ts` (section grouping, one block per claim); Chat shows "From your course material", "Additional explanation", "Outside course scope", "Course diagrams and citations"; equations, tables and code scroll inside their own box.
+- **Docs**: SPEC §3.5, §4, §7.1, §8, §8.1, §10.5, §11, §13, §15; README; NEEDED (D4, I6, K5, L5, P15–P19); `docs/demo.md`, `docs/evaluation.md` (scope note).
+
+### Checks (2026-10-03, this environment: Python 3.11 venv with the light dependencies only, PostgreSQL 16 + pgvector 0.6.2 via pgserver, fakes)
+- Backend `pytest` (whole suite) = **620 passed, 0 failed, 0 skipped** (6 min 41 s), including `schema_check.sql` and the schema snapshot. New: `tests/test_tutor_enrichment.py` (9); `test_structured.py` covers the two new prompts; `test_figures.py` checks the returned diagram. Existing expectations changed only for the migration list (`test_migrations.py`). The 9 enrichment tests and `test_grounding.py` / `test_figures.py` were re-run after the last one-line simplification; the whole suite was not.
+- `ruff check . ../eval`: All checks passed. `python -m app.learner`: self-check passed. `python eval/gold/build.py verify`: ok. `python -m app.structured`: both new schemas `strict`.
+- Frontend: `npm run typecheck` clean, `npm test` **55 passed** (50 before; `answerView.test.tsx` 5), `npm run build` ok (chunk-size warning; the bundle grew with KaTeX).
+- Mutation checks (each applied, enrichment tests run, file restored): contradicted shown as outside, strong units not kept, strong-evidence upgrade removed, tutor always enriched: each fails one test. A fifth (citations allowed for `course_related`) failed nothing because the line was redundant; it was removed.
+
+### Limits and honest notes
+- **Nothing here ran against a real model.** The fake classifier is lexical; category quality, the two new prompts, answer structure, enrichment correctness and LaTeX output of qwen3 are unknown (NEEDED I6, D4).
+- **No browser run** (none installed): the renderer is tested in node via `react-dom/server`; layout, KaTeX fonts, small-screen overflow, dark mode and diagram display are unverified (NEEDED L5).
+- No metric covers the enriched path: evaluation is strict on purpose (`docs/evaluation.md`).
+- General-knowledge blocks are verified by nothing; they are only labelled (P18). Enriched chat makes one more verifier call per question (P17).
+- Exact-term protection covers taxonomy names and aliases only (P15). Diagrams need extracted figure units that reached the final set (P19).
+- Hindi: `translate.v1` now receives Markdown blocks; guards unchanged and fail closed to English; untested beyond the existing fake tests (K5).
+- `Citation.modality` has no value for equations, truth tables or circuits: such content is retrieved as the text, table or figure unit it was ingested as. No new modality was added.
 
 ## Ollama native chat (2026-10-02, uncommitted)
 

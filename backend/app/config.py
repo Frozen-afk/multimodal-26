@@ -19,8 +19,10 @@ PROMPT_NAMES = (
     "extract_concepts", "canonicalize", "group_topics", "propose_prereqs",
     "verify_prereqs", "answer", "verify_claims", "sufficiency", "gen_question",
     "blind_answer", "mark_keypoints", "pick_misconception", "describe_figure",
-    "translate", "judge_relevance",
+    "translate", "judge_relevance", "classify_query", "tutor_answer", "verify_enrichment",
 )
+# Pinned version per prompt unless PROMPT_VERSIONS says otherwise. A template edit is a new file and a bump here.
+DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 2}
 
 
 # faster-whisper accepts a size name, a local path or a Hugging Face repo id ("owner/name"); nothing else.
@@ -86,13 +88,18 @@ class Settings(BaseSettings):
     parser: ModelSpec
 
     # Env: PROMPT_VERSIONS='{"answer": 1, ...}'
-    prompt_versions: dict[str, int] = dict.fromkeys(PROMPT_NAMES, 1)
+    prompt_versions: dict[str, int] = DEFAULT_PROMPT_VERSIONS
 
     # Minimum level for a question to be served and for claim checks (SPEC §8, §10.1).
     verify_min_level: VerificationLevel = VerificationLevel.CROSS_MODEL
 
-    # Outside knowledge: off = unsupported claims are dropped (SPEC §8).
+    # Outside knowledge in strict answers: off = unsupported claims are dropped (SPEC §8).
     allow_outside_knowledge: bool = False
+
+    # Normal tutoring (POST /chat): classify the question against the course and enrich course evidence with clearly
+    # separated general knowledge (SPEC §8.1), each general-knowledge claim checked by the verifier before it is shown.
+    # false = strict course-only chat. Evaluation and assessment never enrich.
+    tutor_enrichment: bool = True
 
     # Thresholds: use provisional values only when no calibrated row exists and
     # this flag is on. Every use records the threshold row id (SPEC §2.3).

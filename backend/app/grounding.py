@@ -8,8 +8,19 @@ unsupported -> disposition: supported = source; anything else = outside (if enab
 refuse if no source claim is shown, or if a batch's verification level is below VERIFY_MIN_LEVEL.
 Citations come from code (supporting ids the verifier named), never from the LLM's own list.
 Everything is persisted in the caller's transaction.
+
+A retrieval made with `enrich=True` carries a category, and the answer follows SPEC §8.1 instead:
+off_topic is refused; course_related is answered from general knowledge only; course_supported and
+course_mentioned get a teaching-style answer (prompt `tutor_answer`, Markdown + LaTeX) whose source
+blocks pass the same verification, while everything else is an uncited `outside` block. A block the
+verifier finds contradicted by the course is dropped, never shown as general knowledge. Every general-knowledge
+block then goes through a second, separate verifier call (`verify_enrichment`, fresh run): only a block judged
+factually `supported` is shown; contradicted, unsupported, missing, duplicated or unparsable verdicts drop it. The
+run, its level and the verdict are stored per claim. Course figures worth showing are picked by code from the
+retrieved set (`_diagrams`).
 """
 
+import logging
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -17,12 +28,23 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from app.config import Settings
-from app.llm import InvalidOutput, Models
-from app.models import Answer, Citation, Claim, ClaimVerdicts, DraftAnswer, VerificationLevel
+from app.llm import InvalidOutput, LLMError, Models
+from app.models import Answer, Citation, Claim, ClaimVerdicts, DraftAnswer, FactVerdicts, VerificationLevel
 from app.retrieval import Retrieval
 
-EXCERPT_CHARS = 300
+log = logging.getLogger("grounding")
 
+EXCERPT_CHARS = 300
+SECTION_CHARS = 80
+# What the generator is told per category (SPEC §8.1). Subject-neutral on purpose.
+POLICY = {
+    "course_supported": 'The passages cover this question. Build the whole explanation from them with "source" blocks. '
+                        'Add an "outside" block only for a clarification the passages lack.',
+    "course_mentioned": 'The passages cover this question only briefly. First state what they say in "source" blocks: '
+                        'that is the foundation. Then complete the explanation with "outside" blocks.',
+    "course_related": 'The uploaded course material does not cover this question. Answer from general knowledge: '
+                      'every block has kind "outside" and no citation_ids.',
+}
 
 @dataclass
 class Judged:
@@ -33,6 +55,10 @@ class Judged:
     verdict: str | None = None
     supporting: list[int] = field(default_factory=list)
     disposition: str = "dropped"
+    section: str = ""
+    fact: str | None = None             # enrichment verdict; None = never sent to the enrichment check
+    fact_vid: int | None = None         # verifications.id of the enrichment batch
+    fact_level: int | None = None
 
 
 def build_citations(conn: psycopg.Connection, unit_ids: list[int]) -> dict[int, Citation]:
@@ -112,18 +138,55 @@ def _judge_batch(models: Models, settings: Settings, conn: psycopg.Connection, b
     return row["id"], row["level"]
 
 
-def _persist(conn: psycopg.Connection, retrieval: Retrieval, settings: Settings, gen_run_id: int | None,
-             verification_id: int | None, refused: bool, reason: str | None, judged: list[Judged]) -> int:
+def _check_enrichment(models: Models, settings: Settings, conn: psycopg.Connection, claims: list[Judged], question: str,
+                      passages: str, gen_run_id: int, gen_model_id: int) -> None:
+    """Fact-check general-knowledge claims in place (SPEC §8.1), in batches, each a fresh verifier run that is separate
+    from the generator and from the course-claim check. A claim stays `outside` only with exactly one `supported`
+    verdict from a run at or above VERIFY_MIN_LEVEL; anything else (other verdict, missing or duplicated index, invalid
+    output, verifier failure) drops it."""
+    size = max(1, settings.claim_verify_batch_size)
+    for start in range(0, len(claims), size):
+        batch = claims[start:start + size]
+        for j in batch:
+            j.fact, j.disposition = "unsupported", "dropped"          # fail closed until a verdict says otherwise
+        try:
+            done = models.complete("verify", "verify_enrichment", {
+                "question": question, "passages": passages,
+                "claims": "\n\n".join(f"Claim idx {i}: {j.text}" for i, j in enumerate(batch))}, FactVerdicts, fresh=True)
+        except LLMError as e:                                         # includes InvalidOutput and timeouts
+            log.warning("enrichment check failed, %d general-knowledge claims dropped: %s", len(batch), e)
+            continue
+        counts = Counter(v.idx for v in done.output.verdicts)
+        for v in done.output.verdicts:
+            if 0 <= v.idx < len(batch) and counts[v.idx] == 1:
+                batch[v.idx].fact = v.verdict
+        row = conn.execute(
+            """INSERT INTO verifications (target_kind, generator_run_id, generator_model_id, generator_family,
+                                          verifier_run_id, verifier_model_id, verifier_family, passed, details)
+               VALUES ('enriched_claims', %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id, level""",
+            (gen_run_id, gen_model_id, settings.gen.family, done.run_id, done.model_id, settings.verify.family,
+             all(j.fact == "supported" for j in batch),
+             Jsonb({"verdicts": [{"idx": j.idx, "verdict": j.fact} for j in batch]}))).fetchone()
+        for j in batch:
+            j.fact_vid, j.fact_level = row["id"], row["level"]
+            if j.fact == "supported" and row["level"] >= int(settings.verify_min_level):
+                j.disposition = "outside"
+
+
+def _persist(conn: psycopg.Connection, retrieval: Retrieval, outside: bool, gen_run_id: int | None,
+             verification_id: int | None, refused: bool, reason: str | None, judged: list[Judged],
+             category: str | None) -> int:
     aid = conn.execute(
         """INSERT INTO answers (retrieval_id, generator_run_id, verification_id, outside_knowledge_enabled,
-                                refused, refusal_reason) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
-        (retrieval.id, gen_run_id, verification_id, settings.allow_outside_knowledge, refused, reason)).fetchone()["id"]
+                                refused, refusal_reason, category) VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+        (retrieval.id, gen_run_id, verification_id, outside, refused, reason, category)).fetchone()["id"]
     origins = {r["id"]: r["origin"] for r in conn.execute(
         "SELECT id, origin FROM content_units WHERE id = ANY(%s)", (list(retrieval.unit_ids),)).fetchall()}
     for j in judged:
         conn.execute(
-            "INSERT INTO answer_claims (answer_id, idx, text, proposed_kind, verdict, disposition)"
-            " VALUES (%s, %s, %s, %s, %s, %s)", (aid, j.idx, j.text, j.proposed, j.verdict, j.disposition))
+            "INSERT INTO answer_claims (answer_id, idx, text, proposed_kind, verdict, disposition, section,"
+            " enrichment_verdict, enrichment_verification_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (aid, j.idx, j.text, j.proposed, j.verdict, j.disposition, j.section, j.fact, j.fact_vid))
         if j.disposition == "outside":
             continue                                      # outside claims carry no citations
         for u in j.cited:
@@ -134,30 +197,61 @@ def _persist(conn: psycopg.Connection, retrieval: Retrieval, settings: Settings,
     return aid
 
 
-def _refuse(conn, retrieval: Retrieval, settings: Settings, reason: str, gen_run_id: int | None,
-            verification_id: int | None, level: int | None, judged: list[Judged]) -> Answer:
-    aid = _persist(conn, retrieval, settings, gen_run_id, verification_id, True, reason, judged)
-    cites = build_citations(conn, retrieval.nearest)
-    return Answer(answer_id=aid, refused=True, refusal_reason=reason,
-                  outside_knowledge_enabled=settings.allow_outside_knowledge,
-                  verification_level=VerificationLevel(level or 0),
-                  nearest=[cites[u] for u in retrieval.nearest if u in cites])
+def _refuse(conn, retrieval: Retrieval, outside: bool, reason: str, gen_run_id: int | None,
+            verification_id: int | None, level: int | None, judged: list[Judged], category: str | None) -> Answer:
+    aid = _persist(conn, retrieval, outside, gen_run_id, verification_id, True, reason, judged, category)
+    nearest = [] if category == "off_topic" else retrieval.nearest     # nothing of the course is near an off-topic question
+    cites = build_citations(conn, nearest)
+    return Answer(answer_id=aid, refused=True, refusal_reason=reason, outside_knowledge_enabled=outside,
+                  category=category, verification_level=VerificationLevel(level or 0),
+                  nearest=[cites[u] for u in nearest if u in cites])
+
+
+def _diagrams(conn: psycopg.Connection, retrieval: Retrieval, cited: list[int]) -> list[int]:
+    """Course figures to show with the answer, best first: figure units of the retrieved set that have a stored image
+    and are cited, are exact-term evidence, or share an accepted concept with a cited unit. Chosen by code from
+    stored units only; the model never names or draws a figure."""
+    if not cited:
+        return []
+    rows = conn.execute(
+        """SELECT c.id FROM content_units c JOIN source_artifacts a ON a.unit_id = c.id
+           WHERE c.id = ANY(%(final)s) AND c.modality = 'figure'
+                 AND (c.id = ANY(%(cited)s) OR c.id = ANY(%(strong)s) OR EXISTS (
+                      SELECT 1 FROM unit_concepts x JOIN unit_concepts y ON y.concept_id = x.concept_id
+                      WHERE x.unit_id = c.id AND y.unit_id = ANY(%(cited)s) AND x.status = 'accepted'
+                            AND y.status = 'accepted' AND x.taxonomy_version_id =
+                                (SELECT taxonomy_version_id FROM retrievals WHERE id = %(rid)s)))""",
+        {"final": list(retrieval.unit_ids), "cited": cited, "strong": retrieval.strong, "rid": retrieval.id}).fetchall()
+    found = {r["id"] for r in rows}
+    return [u.unit_id for u in retrieval.units if u.unit_id in found]
 
 
 def answer(conn: psycopg.Connection, models: Models, settings: Settings, question: str, retrieval: Retrieval,
            history: list[tuple[str, str]] | None = None) -> Answer:
-    if not retrieval.sufficient:
-        return _refuse(conn, retrieval, settings, "insufficient_evidence", None, None, None, [])
+    cat = retrieval.category                              # set by an enriched retrieval; None = strict course-only
+    outside = cat is not None or settings.allow_outside_knowledge
+    grounded = cat != "course_related"                    # course_related: general knowledge only, no passages
+    if cat == "off_topic" or (grounded and not retrieval.sufficient):
+        return _refuse(conn, retrieval, outside, "insufficient_evidence", None, None, None, [], cat)
 
     passages = "\n\n".join(f"[U{u.unit_id}] {retrieval.texts[u.unit_id]}" for u in retrieval.units)
     hist = "\n".join(f"{role}: {text}" for role, text in (history or [])) or "(none)"
-    gen = models.complete("gen", "answer", {
-        "question": question, "passages": passages, "history": hist,
-        "outside_rule": _outside_rule(settings.allow_outside_knowledge)}, DraftAnswer)
+    if cat is None:
+        gen = models.complete("gen", "answer", {
+            "question": question, "passages": passages, "history": hist,
+            "outside_rule": _outside_rule(settings.allow_outside_knowledge)}, DraftAnswer)
+    else:
+        gen = models.complete("gen", "tutor_answer", {
+            "question": question, "passages": passages if grounded else "(none)", "history": hist,
+            "policy": POLICY[cat]}, DraftAnswer)
 
     allowed = retrieval.unit_ids
-    judged = [Judged(i, c.text, c.kind, [u for u in dict.fromkeys(c.citation_ids) if u in allowed] if c.kind == "source" else [])
-              for i, c in enumerate(gen.output.claims)]
+    judged = []
+    for i, c in enumerate(gen.output.claims):
+        kind = c.kind if grounded else "outside"
+        judged.append(Judged(i, c.text, kind,
+                             [u for u in dict.fromkeys(c.citation_ids) if u in allowed] if kind == "source" else [],
+                             section=" ".join(c.section.split())[:SECTION_CHARS]))
     to_verify = []
     for j in judged:
         if j.proposed == "source":
@@ -177,23 +271,42 @@ def answer(conn: psycopg.Connection, models: Models, settings: Settings, questio
     for j in judged:
         if j.verdict == "supported":
             j.disposition = "source"
-        else:
-            j.disposition = "outside" if settings.allow_outside_knowledge else "dropped"
+        elif outside and j.verdict != "contradicted":     # the course says the opposite: never shown as knowledge
+            j.disposition = "outside"
 
     if min_level is not None and min_level < int(settings.verify_min_level):
         for j in judged:
             j.disposition = "dropped"
-        return _refuse(conn, retrieval, settings, "no_supported_claims", gen.run_id, verification_id, min_level, judged)
+        return _refuse(conn, retrieval, outside, "no_supported_claims", gen.run_id, verification_id, min_level, judged, cat)
+    if cat is not None:                                   # enriched: general knowledge is shown only when fact-checked
+        # ponytail: only a word-for-word repeat of a shown block is removed here; a paraphrase of course material in an
+        # "outside" block is the prompt's job (tutor_answer) and is counted in the real-model review (NEEDED I6).
+        def same(text: str) -> str:                       # case and spacing only: punctuation is meaning in a formula
+            return " ".join(text.split()).casefold()
+        seen = {same(j.text) for j in judged if j.disposition == "source"}
+        for j in judged:
+            if j.disposition == "outside":
+                if same(j.text) in seen:
+                    j.disposition = "dropped"
+                seen.add(same(j.text))
+        _check_enrichment(models, settings, conn, [j for j in judged if j.disposition == "outside"], question,
+                          passages if grounded else "(none)", gen.run_id, gen.model_id)
     if not any(j.disposition == "source" for j in judged):
-        return _refuse(conn, retrieval, settings, "no_supported_claims", gen.run_id, verification_id, min_level, judged)
+        if cat is None or not any(j.disposition == "outside" for j in judged):
+            return _refuse(conn, retrieval, outside, "no_supported_claims", gen.run_id, verification_id, min_level,
+                           judged, cat)
+        cat = "course_related"                            # nothing of the course backs the answer: say so
 
-    aid = _persist(conn, retrieval, settings, gen.run_id, verification_id, False, None, judged)
+    aid = _persist(conn, retrieval, outside, gen.run_id, verification_id, False, None, judged, cat)
     shown = [j for j in judged if j.disposition in ("source", "outside")]
     cited_ids = list(dict.fromkeys(u for j in shown if j.disposition == "source" for u in j.supporting))
-    cites = build_citations(conn, cited_ids)
+    figures = _diagrams(conn, retrieval, cited_ids) if cat is not None else []
+    cites = build_citations(conn, [*cited_ids, *figures])
     return Answer(
-        answer_id=aid, outside_knowledge_enabled=settings.allow_outside_knowledge,
+        answer_id=aid, outside_knowledge_enabled=outside, category=cat,
         verification_level=VerificationLevel(min_level or 0),
-        claims=[Claim(text=j.text, kind=j.disposition, citation_ids=j.supporting if j.disposition == "source" else [])
+        claims=[Claim(text=j.text, kind=j.disposition, section=j.section,
+                      citation_ids=j.supporting if j.disposition == "source" else [],
+                      verification_level=VerificationLevel((min_level if j.disposition == "source" else j.fact_level) or 0))
                 for j in shown],
-        citations=[cites[u] for u in cited_ids if u in cites])
+        citations=[cites[u] for u in cited_ids if u in cites], diagrams=[cites[u] for u in figures if u in cites])

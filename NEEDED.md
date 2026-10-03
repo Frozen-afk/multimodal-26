@@ -3,6 +3,9 @@
 Single source of truth for everything still required after Slices 1–6. Written 2026-10-01 from an audit of `plan.md`, `SPEC.md`,
 `PROGRESS.md`, `README.md`, `docs/`, the code, tests, migrations, prompts, `eval/` and git history (HEAD `78978b4`, "slice 6").
 **Updated 2026-10-01 (uncommitted, on top of `78978b4`) for the Ollama test stack** ("Stack task" below): the old 48 GB VRAM plan is gone, repository issues fixed by that task are marked **FIXED**.
+**Updated 2026-10-03 (uncommitted) for the enriched tutor** (SPEC §7.1, §8.1; `PROGRESS.md` → "Enriched tutor"): chat now classifies each question and may add general knowledge. New items: D4, I6, K5, L5, P15–P19; D1/D2 tables, B1 and B3 updated. Everything in it is tested with fakes only.
+
+**Updated again 2026-10-03 (uncommitted), "Enriched tutor: verification and hardening"** (`PROGRESS.md`): general-knowledge claims are now verified before they are shown (P18 closed in code, quality pending in I6), a failed classification falls back to strict mode, LaTeX backslashes including `\nabla` / `\neq` / `\nu` survive JSON (P16 closed in code, D4 still pending on real models), exact-term protection also covers exact phrases, headings and source titles (P15 narrowed), and the tutor prompt is `tutor_answer.v2`. New prompt `verify_enrichment.v1`, migration `0006`. Still fakes only: every real-model item below stays pending.
 Follow the phases in order. Each item can be executed without reading chat history.
 
 ## Test stack and the two validation tracks
@@ -174,7 +177,7 @@ Listed in Phase R. None is required for release.
 
 **B1 — Backend suite** · blocker · infra · done-auto (recorded elsewhere; re-run required here)
 - *Procedure:* `cd backend && TEST_DATABASE_URL=... PGHOST=... PGUSER=postgres pytest -q`.
-- *Evidence:* summary line. *Done when:* 448 (or more) passed, 0 failed, 0 skipped.
+- *Evidence:* summary line. *Done when:* the count recorded in `PROGRESS.md` → "Enriched tutor" (or more) passed, 0 failed, 0 skipped.
 
 **B2 — Lint, learner self-check, gold verify** · blocker · infra · done-auto
 - *Procedure:* `ruff check . ../eval && python -m app.learner && python ../eval/gold/build.py verify`.
@@ -182,7 +185,7 @@ Listed in Phase R. None is required for release.
 
 **B3 — Frontend checks** · blocker · infra · done-auto
 - *Procedure:* `cd frontend && npm ci && npm run typecheck && npm test && npm run build`.
-- *Done when:* clean, 38+ tests pass, build ok.
+- *Done when:* clean, 59+ tests pass, build ok.
 
 ## Phase C — Model and tool smoke tests
 
@@ -228,6 +231,9 @@ Listed in Phase R. None is required for release.
 | describe_figure | FigureDescription | **json** | `maxLength=4000` (a bound above 1000 is treated as a grammar-size risk) |
 | translate | TranslatedClaims | strict | |
 | judge_relevance | RelevanceVerdicts | strict | |
+| classify_query | QueryClass | strict | enum + boolean |
+| tutor_answer | DraftAnswer | strict | same schema as `answer` plus `section`; LaTeX backslashes: see D4 |
+| verify_enrichment | FactVerdicts | strict | idx + enum |
 
 - *Not verified:* that a real Ollama version accepts each strict schema, enforces `minLength`/`maxItems`/`minimum`, or ignores `strict`; that the 1000 bound is right; qwen3 behaviour with native `format` + `think=false` on the real stack (**FIXED in code 2026-10-02**: Ollama chat uses native `/api/chat`, `think=false`, schema in `format`; the earlier `/v1` path was confirmed to ignore `/no_think` and return empty content; the live re-run through the app is still **unvalidated** — see D1b).
 - *Procedure:* for each schema run the smoke test or one `Models.complete`; record accepted? first-try valid? per mode; if Ollama rejects a strict schema, add it to the fallback (tighten `unsupported()`), or set `STRUCTURED_OUTPUT=json`.
@@ -259,11 +265,19 @@ Listed in Phase R. None is required for release.
 | `describe_figure` | vlm | `FigureDescription` | no hallucinated values |
 | `translate` | gen | `TranslatedClaims` | see Phase K |
 | `judge_relevance` | judge | `RelevanceVerdicts` | agreement with a human on 20 items |
+| `classify_query` | verify | `QueryClass` | see I6: `full` / `brief` / `none` and `related` against a human label |
+| `tutor_answer` (v2) | gen | `DraftAnswer` | see I6: depth follows the question, no padding and no fixed number of sections, `outside` blocks do not repeat `source` blocks, `source` blocks cite real passages, LaTeX valid, every symbol explained |
+| `verify_enrichment` | verify | `FactVerdicts` | see I6: wrong general-knowledge blocks are rejected, correct ones are not; one verdict per idx |
 
 **D3 — Determinism and reuse** · required · infra · unvalidated
 - *Why:* SPEC §2.1 run reuse assumes temperature 0 + seed gives stable output; some servers ignore `seed`.
 - *Procedure:* run the same taxonomy build twice; compare concept sets; confirm second run reuses `model_runs` (`reused=True`).
 - *Done when:* variance recorded and accepted.
+
+**D4 — LaTeX through JSON with real models** · required · infra + human · unvalidated (the JSON handling is tested with fakes only)
+- *Why:* tutor answers carry LaTeX inside JSON strings. A model that writes `\frac` instead of `\\frac` produces an invalid escape or, for commands starting with `b f n r t`, a valid one that parses to a control character. `llm._json_text` handles both before parsing: inside `$...$` a single backslash followed by exactly a known LaTeX command name is doubled (`\nabla`, `\neq`, `\nu`, `\theta`, `\rho`, `\frac`, `\beta`), and any invalid escape is doubled anywhere. Nothing is repaired after parsing. Known limits: a command outside `$...$` that starts with `b f n r t` is not protected; a real line break inside math directly followed by a word that spells a command (`$$a\nu = 1$$` meant as a break + `u`) is read as the command; the command list is finite. Whether strict (grammar-constrained) decoding makes qwen3 double its backslashes is unknown.
+- *Procedure:* 30 real chat answers that need equations (fractions, Greek letters, matrices, `\nabla`, `\neq`); read the raw `model_runs.output` and the rendered answer. Count: invalid-after-retry, repaired, visibly broken formulas.
+- *Done when:* broken-formula rate recorded and accepted, or the handling / prompt (`tutor_answer.v3`) is changed with a test.
 
 ## Phase E — Real ingestion
 
@@ -378,6 +392,13 @@ Current calibration files are synthetic (C5). The calibrate tool and splits are 
 **I5 — Manual grounding spot-check** · required · human · unvalidated
 - *Done when:* 30 real answers read: every shown claim supported by its chips; no outside knowledge leaks with the flag off; refusals justified.
 
+**I6 — Enriched tutor validation** · blocker for the tutor claim · human + infra · missing
+- *Why:* `POST /chat` now runs the enriched path (SPEC §7.1, §8.1). No evaluation measures it: `rag_eval` and calibration use the strict path on purpose, so I2–I4 say nothing about categories or enrichment. Fake models prove plumbing only.
+- *Prereqs:* E, F, G4 (the `sufficiency` threshold still gates coverage).
+- *Procedure:* on the real course write ≥ 60 questions with a human category label (≥ 12 per category; `course_mentioned` = the material names the topic in one or two places). Run chat; record the confusion matrix of `retrievals.category` and of the final `answers.category`. A subject reviewer reads ≥ 40 answers: every `source` block backed by its chips; every `outside` block correct and really absent from the material; equations right and symbols explained; no course citation on general knowledge; diagrams belong to the answer. Record how often strong exact-term evidence overrode the verifier (`evidence.coverage = 'none'` with `category = 'course_mentioned'`) and whether that was right. **Enriched-claim check:** for every general-knowledge block the generator wrote, a subject reviewer labels it correct / wrong; record the `verify_enrichment` confusion matrix (wrong blocks shown, correct blocks dropped) from `answer_claims.enrichment_verdict`, and how often the check failed closed (`enrichment_verification_id IS NULL`). **Classification failures:** count `retrievals.evidence->>'classification' = 'failed'` and confirm each was answered strictly. **Exact terms:** for `evidence.exact_terms`, record how often a phrase / heading / title match was right, and how often a common phrase protected irrelevant units. **Answer quality:** the reviewer marks padding, forced sections, missing steps and `outside` blocks that repeat course blocks.
+- *Evidence:* the labelled file (frozen like other gold), the confusion matrices, the reviewer's sheet.
+- *Done when:* off-topic recall and `course_related`-vs-`course_mentioned` accuracy recorded; no general-knowledge block shown as course material in the sample; wrong `outside` blocks counted and the rate accepted or the prompt bumped. The rate of wrong general-knowledge blocks that passed `verify_enrichment` is recorded and accepted, or the prompt is bumped.
+
 ## Phase J — Learner model and adaptive policy
 
 **J1 — Simulation on the real bank** · blocker · infra · missing
@@ -410,6 +431,10 @@ Current calibration files are synthetic (C5). The calibrate tool and splits are 
 **K3 — Hindi queries** · optional · human · unvalidated
 - *Done when:* 10 Hindi questions retrieve the right English passages (bge-m3 is multilingual).
 
+**K5 — Hindi with enriched answers** · required · human · unvalidated
+- *Why:* `translate.v1` was written for one-sentence course claims. It now receives multi-line Markdown blocks with LaTeX, including general-knowledge blocks. The guards (Devanagari present, numbers kept, no labels) still apply and fail closed to English; nothing checks that LaTeX survived.
+- *Done when:* 20 enriched answers translated on the real stack: formulas intact, sections readable; or the translate prompt is bumped (v2) or enriched blocks are left in English.
+
 **K4 — Rendering** · required · infra · unvalidated
 - *Done when:* Devanagari renders in the browser and in the demo recording (fonts from A5).
 
@@ -421,6 +446,10 @@ Last browser run was Slice 1 only. Screens since then were checked by typecheck,
 - *Procedure:* Chromium + playwright (or manual): Upload (progress, retry, warnings), Chat (chips per modality, PDF bbox, slide, video seek, AI-description label, linked chip, refusal, micro-check), Quiz, Report ("Practice these"), Dashboard (schedule, exam warning, map), Flashcards, Course map, Review (split/merge forms), Hindi + "Show English", student bar/intake.
 - *Evidence:* screenshots per screen, console free of errors.
 - *Done when:* all flows of `docs/demo.md` work by hand.
+
+**L5 — Tutor rendering in a browser** · blocker · infra + human · unvalidated (node tests of the renderer only; no browser was available)
+- *Procedure:* in Chrome and Firefox, ask one question per category. Check: the four blocks and their labels; section headings; inline and display KaTeX; a long display equation, a wide matrix, a table and a code block at 360 px width (each scrolls inside its box, the page does not scroll sideways); KaTeX fonts load (`katex.min.css` is bundled); a diagram shows its image, file and page, and its "AI description" label, and opens the citation panel; dark mode contrast; Hindi + "Show English" on a Markdown answer; an answer containing `<script>` or a Markdown image shows neither.
+- *Done when:* screenshots per case, console free of errors.
 
 **L2 — Automated browser smoke test** · required · code · missing
 - *Procedure:* add a playwright script (not CI-blocking if no browser) covering upload → chat → chip → quiz.
@@ -512,13 +541,19 @@ Each needs a decision (fix with code + test, or accept and document in README "L
 | P13 | Heartbeat "lease lost" message at job end seen in reduced `run_all` (Slice 6 notes) | required | code (investigate) |
 | P14 | Video keyframe = middle frame only; slide changes inside a segment are missed | optional | human |
 
+| P15 | Exact-term protection (SPEC §7.1) now covers concept names and aliases, exact FTS phrases of the query, heading lines and source titles. Still open: phrases have no document-frequency cut (a phrase the whole course repeats makes its top-ranked units strong and turns `none` into `brief`); a single word that is not a concept, heading or title is unprotected; headings are scanned from unit text on every question | required | human (I6) / code |
+| P16 | LaTeX commands starting with `\n`, `\t`, `\r`, `\b`, `\f` are now kept through JSON (inside `$...$`, known command names; D4). Open: commands outside math, the newline-plus-command-word ambiguity, validation on real model output | required | human (D4) |
+| P17 | Enriched chat costs extra verifier calls per question: one classification (also for off-topic questions), and one enriched-claim check per batch of general-knowledge blocks; when the classification fails, one strict sufficiency call instead. Latency unmeasured (M4) | required | infra |
+| P18 | General-knowledge blocks are now shown only when a separate verifier run judges them factually `supported` (SPEC §8.1), fail closed. Open: the check is the verifier model's own knowledge, not a source; its error rate is unmeasured (I6); a verifier outage silently removes all enrichment (logged, course blocks still shown) | required | human (I6) |
+| P19 | Course diagrams need an extracted figure unit with a stored image (`EXTRACT_FIGURES=true`) that reached the final retrieved set; a relevant figure on the cited page that was not retrieved is not shown | optional | code |
+
 ## Phase Q — Final release and acceptance criteria
 
 Release only when **all** are true:
 
 1. Every `blocker` item above is done with evidence; every `required` item is done or explicitly accepted in Phase P / release notes.
 2. Phase B passes on the release commit; git tree clean; release tagged (e.g. `v1.0.0`).
-3. SPEC §14 "done when" for slices 1–6 demonstrated with **real** models on the real course (PDF + PPTX + video).
+3. SPEC §14 "done when" for slices 1–6 demonstrated with **real** models on the real course (PDF + PPTX + video), and the enriched tutor validated (I6 including the enriched-claim check, D4, L5).
 4. (Track 2, needs the judge) `eval/results/rag_*.json` and `simulate_*.json` from the release commit: provider real, split heldout, no provisional thresholds, manifest hashes match, judge named; adaptive vs baselines reported with CIs whatever the outcome.
 5. Human claim labels, question review, Hindi review and taxonomy scan exist with reviewer names and dates.
 6. README "Validation status" and `docs/evaluation.md` updated with the real numbers and limitations; no fake-provider number quoted as performance.

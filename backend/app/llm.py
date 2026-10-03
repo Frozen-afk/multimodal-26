@@ -305,10 +305,49 @@ def make_embedder(settings: Settings, client=None) -> Embedder:
     return BgeM3Embedder(settings.embed.name)
 
 
+def _escape(m: re.Match) -> str:
+    c = m.group(1)
+    valid = c in '"\\/bfnrt' or (c == "u" and re.match(r"[0-9a-fA-F]{4}", m.string[m.end():]))
+    return m.group(0) if valid else "\\" + m.group(0)
+
+
+# LaTeX commands whose first letter JSON would read as an escape: `\nabla` is a line break + "abla" after parsing,
+# `\theta` a tab + "heta". Commands starting with any other letter are invalid JSON escapes and need no list.
+_LATEX_ESCAPE_NAMES = """
+    backslash bar because begin beta beth between bf big bigcap bigcirc bigcup bigg biggl biggr bigl bigoplus bigotimes
+    bigr bigsqcup bigstar bigtriangledown bigtriangleup biguplus bigvee bigwedge binom blacksquare bmod boldsymbol bot
+    bowtie boxed boxplus boxtimes breve bullet
+    fbox flat forall frac frak frown
+    nabla natural ncong ne nearrow neg neq newline nexists ngeq ni nleq nmid nolimits nonumber not notin nparallel nsim
+    nsubseteq nsupseteq nu nwarrow
+    rangle rbrace rbrack rceil rfloor rhd rho right rightarrow rightharpoondown rightharpoonup rightleftharpoons
+    rightrightarrows rightsquigarrow rm rvert
+    tag tan tanh tau tbinom text textbf textit textrm textstyle texttt tfrac therefore theta thickapprox thicksim tilde
+    times to top triangle triangleleft triangleq triangleright tt"""
+_LATEX_ESCAPES = frozenset(_LATEX_ESCAPE_NAMES.split())
+# `$$...$$` / `$...$` inside one raw JSON string: never across an unescaped quote, backslash pairs taken whole. Inline
+# math follows the pandoc rule (no space after the opening `$`, none before the closing one, no digit after it), so
+# a price ("$5 today, $6 later") neither is math nor shifts the pairing of the formulas after it.
+_RAW_MATH = re.compile(r'\$\$(?:\\.|[^$"\\])+?\$\$|\$(?=[^\s$])(?:\\.|[^$"\\])*?(?<=\S)\$(?!\d)')
+
+
+def _latex_escapes(span: re.Match) -> str:
+    def keep(m: re.Match) -> str:
+        return "\\" + m.group(0) if m.group(1) in _LATEX_ESCAPES else m.group(0)
+    return re.sub(r"\\(\\|[A-Za-z]+|.)", keep, span.group(0), flags=re.S)
+
+
 def _json_text(text: str) -> str:
+    """The JSON text of a reply, with LaTeX backslashes made safe before parsing. Nothing is repaired afterwards.
+    Inside `$...$` only: a single backslash followed by exactly a LaTeX command name that starts with b, f, n, r or t is
+    doubled, so `\\nabla`, `\\neq`, `\\nu`, `\\theta`, `\\frac` keep their backslash; `\\n` before anything else stays a
+    line break. Everywhere: a backslash that starts no JSON escape (`\\alpha`, `\\sum`) is doubled. Text outside math
+    and JSON that is already correct (`\\\\nabla`) are left unchanged."""
     t = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()   # reasoning models (qwen3) may print their thoughts
     m = re.match(r"^```(?:json)?\s*(.*?)\s*```$", t, re.S)
-    return m.group(1) if m else t
+    # ponytail: a real line break inside math directly followed by a word that spells a command ("$$a\nu = 1$$" meant
+    # as newline + "u") is read as the command. Ask for line breaks as `\\\\` in the prompt if this is ever seen.
+    return re.sub(r"\\(.)", _escape, _RAW_MATH.sub(_latex_escapes, m.group(1) if m else t), flags=re.S)
 
 
 def structured_call(chat: ChatClient, *, model: str, messages: list[dict], schema: type[T], mode: str,

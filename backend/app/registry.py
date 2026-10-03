@@ -19,7 +19,8 @@ ROLES = ("gen", "verify", "vlm", "judge", "embed", "rerank", "asr", "parser")
 # Prompts the running slice needs: a missing template fails startup. Later slices add theirs.
 REQUIRED_PROMPTS = ("answer", "verify_claims", "sufficiency", "extract_concepts", "canonicalize", "group_topics",
                     "propose_prereqs", "verify_prereqs", "gen_question", "blind_answer", "mark_keypoints",
-                    "pick_misconception", "describe_figure", "judge_relevance", "translate")
+                    "pick_misconception", "describe_figure", "judge_relevance", "translate", "classify_query", "tutor_answer",
+                    "verify_enrichment")
 
 
 class RegistryError(RuntimeError):

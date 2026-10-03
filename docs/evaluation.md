@@ -56,6 +56,8 @@ level), top-1 location accuracy at source / page-or-time / region level, refusal
 counts with the rest), per-type breakdowns, 95% percentile bootstrap CIs over questions. Answers with no gold (off_material, ambiguous) are
 excluded from citation metrics; a refusal of an answerable question counts as precision 0 and recall 0 in the macro averages.
 
+**Scope.** `rag_eval` and `calibrate.py` run the strict path (`retrieval.search(..., enrich=False)`, prompt `answer`): course-only answers and yes/no sufficiency. The enriched tutor that `POST /chat` uses by default (query categories, general-knowledge blocks; SPEC §7.1, §8.1) is **not** measured by any metric here; its validation is NEEDED I6.
+
 Claim and context metrics use the same verification code as the product (`grounding.verify_batch`):
 
 - **Claim-support accuracy**: the system's verifier on `claims.jsonl` (cited locations resolved to the source units on that page) against the

@@ -11,16 +11,33 @@ accepted prerequisites and topic siblings) BEFORE reranking, so a graph unit rea
 if the reranker scores it high enough against the query.
 Only origin source/derived units of ready, non-retired sources in the course are eligible, and graph
 units obey the same filters and scope.
+
+`enrich=True` (normal tutoring, SPEC §7.1) replaces the yes/no sufficiency check with a category:
+concepts whose name or an alias occurs in the query bring their tagged units of every role and modality
+into the pool; exact-term evidence stays in the final set whatever the reranker scores it; the verifier
+then grades the passages `full | brief | none` and says whether the question belongs to the course at
+all. Exact-term evidence is found by normalised, case-insensitive matching of the query against the
+course's own data, never against a fixed word list: taxonomy concept names and aliases, heading lines
+and source titles, and exact FTS phrases of the query. It is looked up through the same eligibility
+filter as every other candidate (course, ready and non-retired source, non-retired unit, scope).
+If the classification fails in any way (timeout, transport error, invalid JSON, unknown class) the
+retrieval falls back to the strict path below: no category, no protected units, yes/no sufficiency.
+`enrich=False` is the strict path, unchanged: evaluation and calibration use it.
 """
 
+import logging
+import re
+import unicodedata
 from dataclasses import dataclass, field
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 from app.config import Settings
-from app.llm import Models, vec_literal
-from app.models import ScoredUnit, SufficiencyCheck
+from app.llm import LLMError, Models, vec_literal
+from app.models import QueryClass, ScoredUnit, SufficiencyCheck
+
+log = logging.getLogger("retrieval")
 
 POOL_FTS = 50
 POOL_VEC = 50
@@ -29,6 +46,15 @@ DIRECT_POOL = 30
 FINAL_K = 8
 SEED_UNITS = 5          # top direct units whose concepts seed the graph expansion
 GRAPH_UNITS = 10        # most graph units added to the pool
+STRONG_KEEP = 4         # enrich: exact-term units kept in the final set whatever their rerank score
+TOPIC_NAMES = 150       # enrich: most topic/concept names shown to the classifier
+EXACT_UNITS = 10        # enrich: most exact-phrase / heading units added to the pool
+QUERY_WORDS = 32        # enrich: query words scanned for exact phrases
+PHRASE_WORDS = 5        # enrich: longest query n-gram tried as an exact phrase
+EXACT_ROWS = 200        # enrich: most phrase matches read
+HEADING_WORDS = 10      # enrich: a line of at most this many words that does not end a sentence is a heading
+HEADING_UNITS = 3       # enrich: a heading on more units than this is generic and protects nothing
+CATEGORY = {"full": "course_supported", "brief": "course_mentioned"}
 MODES = ("vector", "hybrid", "rerank", "full")
 SCOPE_KEYS = {"source_ids", "concept_ids", "topic_ids"}
 
@@ -53,6 +79,8 @@ class Retrieval:
     texts: dict[int, str] = field(default_factory=dict)            # unit_id -> text, final set only
     nearest: list[int] = field(default_factory=list)               # unit ids shown on refusal, best first
     sufficiency_run_id: int | None = None
+    category: str | None = None                                    # enrich only; None = strict run
+    strong: list[int] = field(default_factory=list)                # enrich only: exact-term units of the final set
 
     @property
     def unit_ids(self) -> set[int]:
@@ -131,19 +159,109 @@ def _concept_scope(conn: psycopg.Connection, version_id: int | None, scope: dict
     return sorted(out) or [-1]      # an empty selection matches nothing
 
 
+def norm(text: str) -> str:
+    """Matching form: NFKC, case-folded, every run of punctuation or space one space. "Gradient-Descent" and
+    "gradient  descent" are the same term."""
+    return " ".join(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold()))
+
+
+def _has(text: str, term: str) -> bool:
+    """`term` occurs in `text` as whole words. Both are already normalised."""
+    return f" {term} " in f" {text} "
+
+
+def _named_concepts(conn: psycopg.Connection, version_id: int | None, query: str) -> dict[int, list[str]]:
+    """Concepts of the version whose name or an alias occurs in the query as whole words (normalised):
+    id -> every name of the concept, so a question that uses an alias also finds units that use the canonical name."""
+    if version_id is None:
+        return {}
+    q, out = norm(query), {}
+    for r in conn.execute("SELECT id, name, aliases FROM concepts WHERE taxonomy_version_id = %s AND kind = 'concept'"
+                          " ORDER BY id", (version_id,)):
+        names = [n for n in dict.fromkeys(norm(x) for x in [r["name"], *r["aliases"]]) if len(n) >= 2]
+        if any(_has(q, n) for n in names):
+            out[r["id"]] = names
+    return out
+
+
+def _exact_units(conn: psycopg.Connection, course_id: int, query: str, sources: list[int] | None,
+                 concepts: list[int] | None) -> tuple[dict[int, str], dict[int, str]]:
+    """Exact-term evidence that needs no taxonomy (SPEC §7.1): (unit id -> matched term, source id -> matched title).
+
+    - phrase: a quoted part of the query, or a run of 2..PHRASE_WORDS query words that starts and ends with a content
+      word, found as an exact phrase by FTS (`simple` config: case-insensitive, punctuation-insensitive);
+    - heading: a short line of a unit that does not end a sentence, occurs in the query as whole words and stands on at
+      most HEADING_UNITS units;
+    - title: a source's file name without its extension, occurring in the query as whole words.
+    Every lookup goes through `_ELIGIBLE`, so a retired, unready, out-of-scope or other-course unit is never found.
+    Which words are content words is decided by PostgreSQL's own stop-word dictionary, not by a list in this code."""
+    q = norm(query)
+    words = q.split()[:QUERY_WORDS]
+    if not words:
+        return {}, {}
+    content = {r["w"] for r in conn.execute(
+        "SELECT w FROM unnest(%s::text[]) AS w WHERE to_tsvector('english', w) <> ''::tsvector", (words,))}
+
+    def specific(term: str) -> bool:
+        return len(term) >= 2 and any(w in content for w in term.split())
+
+    phrases = [x for x in (norm(p) for p in re.findall(r'"([^"]+)"', query)) if specific(x)]
+    phrases += [" ".join(words[i:i + n]) for n in range(PHRASE_WORDS, 1, -1) for i in range(len(words) - n + 1)
+                if words[i] in content and words[i + n - 1] in content]
+    p = {"course": course_id, "sources": sources, "concepts": concepts, "phrases": list(dict.fromkeys(phrases)),
+         "n": EXACT_ROWS}
+    found: dict[int, str] = {}
+    # ponytail: no document-frequency cut on phrases. A phrase the whole course repeats protects only units the
+    # reranker already ranked first; add a cut like HEADING_UNITS if such phrases turn refusals into answers.
+    for r in conn.execute(
+            f"""SELECT c.id, ph.phrase FROM unnest(%(phrases)s::text[]) WITH ORDINALITY AS ph(phrase, pos)
+                JOIN content_units c ON c.tsv @@ phraseto_tsquery('simple', ph.phrase)
+                JOIN sources s ON s.id = c.source_id
+                WHERE {_ELIGIBLE} ORDER BY ph.pos, c.id LIMIT %(n)s""", p):      # longest phrase first
+        found.setdefault(r["id"], r["phrase"])
+    # ponytail: reads every short line of the course on each question; store headings at ingest if courses get large.
+    headings: dict[str, set[int]] = {}
+    for r in conn.execute(
+            f"""SELECT c.id, l.line FROM content_units c JOIN sources s ON s.id = c.source_id,
+                     LATERAL regexp_split_to_table(c.text, E'\\n') AS l(line)
+                WHERE {_ELIGIBLE} AND length(l.line) BETWEEN 2 AND 200 AND l.line !~ '[.!?]\\s*$'""", p):
+        line = norm(r["line"])
+        if len(line.split()) <= HEADING_WORDS:
+            headings.setdefault(line, set()).add(r["id"])
+    for line, ids in sorted(headings.items(), key=lambda x: -len(x[0])):
+        if len(ids) <= HEADING_UNITS and specific(line) and _has(q, line):
+            for u in sorted(ids):
+                found.setdefault(u, line)
+    titles: dict[int, str] = {}
+    for r in conn.execute(
+            """SELECT s.id, s.filename FROM sources s WHERE s.course_id = %(course)s AND s.state = 'ready'
+                      AND s.retired_at IS NULL AND (%(sources)s::int[] IS NULL OR s.id = ANY(%(sources)s))""", p):
+        title = norm(r["filename"].rsplit(".", 1)[0])
+        if specific(title) and _has(q, title):
+            titles[r["id"]] = title
+    return found, titles
+
+
+def _topic_names(conn: psycopg.Connection, version_id: int | None) -> str:
+    rows = conn.execute("SELECT name FROM concepts WHERE taxonomy_version_id = %s ORDER BY kind DESC, syllabus_order, id"
+                        " LIMIT %s", (version_id, TOPIC_NAMES)).fetchall()      # 'topic' sorts before 'concept'
+    return "\n".join(r["name"] for r in rows) or "(none)"
+
+
 def _expand(conn: psycopg.Connection, course_id: int, version_id: int, pool: list[int], qvec: list[float],
-            sources: list[int] | None, concepts: list[int] | None) -> dict[int, list[int]]:
+            sources: list[int] | None, concepts: list[int] | None, named: list[int] = ()) -> dict[int, list[int]]:
     """Graph expansion (SPEC §7 step 4): units to add to the pool, each with the concept path that led to it.
 
     Seeds are the accepted concepts of the top SEED_UNITS direct units. Related concepts are their accepted
     direct prerequisites and the other concepts of the same topic. Of the related concepts'
     definition/figure units that are not in the pool yet, the GRAPH_UNITS closest to the query are added.
+    `named` (enrich) are concepts the query names: they seed too, their units of every role qualify and come first.
     """
-    path: dict[int, list[int]] = {}                    # concept id -> path; first found wins: seed, prereq, sibling
+    path: dict[int, list[int]] = {c: [c] for c in named}   # concept id -> path; first found wins: named, seed, prereq, sibling
     for r in conn.execute(
             """SELECT DISTINCT concept_id FROM unit_concepts WHERE unit_id = ANY(%s) AND status = 'accepted'
                       AND taxonomy_version_id = %s ORDER BY concept_id""", (pool[:SEED_UNITS], version_id)):
-        path[r["concept_id"]] = [r["concept_id"]]
+        path.setdefault(r["concept_id"], [r["concept_id"]])
     seeds = list(path)
     if not seeds:
         return {}
@@ -160,23 +278,24 @@ def _expand(conn: psycopg.Connection, course_id: int, version_id: int, pool: lis
         f"""SELECT c.id, uc.concept_id, c.embedding <=> %(v)s::vector AS dist
             FROM unit_concepts uc JOIN content_units c ON c.id = uc.unit_id JOIN sources s ON s.id = c.source_id
             WHERE {_ELIGIBLE} AND uc.status = 'accepted' AND uc.taxonomy_version_id = %(version)s
-                  AND uc.role IN ('definition', 'figure') AND uc.concept_id = ANY(%(related)s)
+                  AND (uc.role IN ('definition', 'figure') OR uc.concept_id = ANY(%(named)s))
+                  AND uc.concept_id = ANY(%(related)s)
                   AND c.id <> ALL(%(pool)s) AND c.embedding IS NOT NULL""",
         {"course": course_id, "sources": sources, "concepts": concepts, "v": vec_literal(qvec),
-         "version": version_id, "related": list(path), "pool": pool}).fetchall()
+         "version": version_id, "related": list(path), "pool": pool, "named": list(named)}).fetchall()
     best: dict[int, tuple[float, int]] = {}            # unit -> (distance, concept rank); a unit may carry several concepts
     for r in rows:
         key = (r["dist"], rank[r["concept_id"]])
         if r["id"] not in best or rank[r["concept_id"]] < best[r["id"]][1]:
             best[r["id"]] = key
-    chosen = sorted(best, key=lambda u: (best[u][0], u))[:GRAPH_UNITS]
+    chosen = sorted(best, key=lambda u: (best[u][1] >= len(named), best[u][0], u))[:GRAPH_UNITS]
     by_rank = {v: k for k, v in rank.items()}
     return {u: path[by_rank[best[u][1]]] for u in chosen}
 
 
 def search(conn: psycopg.Connection, models: Models, settings: Settings, query: str, course_id: int,
-           scope: dict | None = None, mode: str = "full") -> Retrieval:
-    """Run one retrieval and persist it. `conn` is the caller's transaction."""
+           scope: dict | None = None, mode: str = "full", enrich: bool = False) -> Retrieval:
+    """Run one retrieval and persist it. `conn` is the caller's transaction. `enrich`: see the module docstring."""
     if mode not in MODES:
         raise RetrievalError(f"unknown mode {mode!r}")
     scope = scope or {}
@@ -207,15 +326,19 @@ def search(conn: psycopg.Connection, models: Models, settings: Settings, query: 
                 rrf[u] = rrf.get(u, 0.0) + 1.0 / (RRF_K + r)
     pool = sorted(rrf, key=lambda u: (-rrf[u], u))[:DIRECT_POOL]
 
+    named = _named_concepts(conn, version_id, query) if enrich else {}
+    exact, titles = _exact_units(conn, course_id, query, sources, concepts) if enrich else ({}, {})
+    pool += [u for u in exact if u not in pool][:EXACT_UNITS]     # exact matches the direct search missed
     graph: dict[int, list[int]] = {}                   # unit id -> concept path, graph units only
-    if mode == "full" and version_id is not None and pool:
-        graph = _expand(conn, course_id, version_id, pool, qvec, sources, concepts)
+    if mode == "full" and version_id is not None and (pool or named):
+        graph = _expand(conn, course_id, version_id, pool, qvec, sources, concepts, list(named))
     candidates = pool + list(graph)
 
     units: dict[int, dict] = {}
     if candidates:
         units = {r["id"]: r for r in conn.execute(
-            "SELECT id, origin, text FROM content_units WHERE id = ANY(%s)", (candidates,)).fetchall()}
+            "SELECT id, origin, text, modality, source_id, page, t_start FROM content_units WHERE id = ANY(%s)",
+            (candidates,)).fetchall()}
 
     rerank: dict[int, float] = {}
     rerank_model = None
@@ -227,11 +350,50 @@ def search(conn: psycopg.Connection, models: Models, settings: Settings, query: 
         order = sorted(candidates, key=lambda u: (-rerank[u], u))
     else:
         order = pool
-    final = order[:FINAL_K]
+    terms = [n for names in named.values() for n in names]
+
+    def why(u: int) -> str | None:
+        """The exact term that makes a candidate strong evidence, if any. Candidates are eligible units only."""
+        text = norm(units[u]["text"])
+        return (next((n for n in terms if _has(text, n)), None) or exact.get(u) or titles.get(units[u]["source_id"]))
+
+    def pick(protect: bool) -> tuple[list[int], dict[int, str]]:
+        """(final top-k in rank order, exact-term units among them -> term). Strict runs protect nothing."""
+        strong = {u: t for u in order if protect and (t := why(u))}
+        keep = set(list(strong)[:STRONG_KEEP])
+        keep |= set([u for u in order if u not in keep][:FINAL_K - len(keep)])
+        return [u for u in order if u in keep], {u: t for u, t in strong.items() if u in keep}
+
+    final, strong = pick(enrich)
     top = rerank[final[0]] if rerank and final else None
 
-    sufficient, run_id = False, None
-    if final:
+    sufficient, run_id, category, evidence, done = False, None, None, None, None
+    if enrich:
+        passages = "\n\n".join(f"[U{u}] {units[u]['text']}" for u in final) or "(none)"
+        try:
+            done = models.complete("verify", "classify_query", {
+                "question": query, "topics": _topic_names(conn, version_id), "passages": passages}, QueryClass,
+                fresh=True)
+        except LLMError as e:      # timeout, transport failure, invalid JSON or an unknown class: strict course-only
+            log.warning("query classification failed, strict course-only answer: %s", e)
+            enrich, evidence = False, {"classification": "failed", "error": str(e)[:300]}
+            final, strong = pick(False)
+            top = rerank[final[0]] if rerank and final else None
+    if enrich:
+        if rerank_model is not None:
+            rerank_threshold = get_threshold(conn, settings, "sufficiency", rerank_model)
+        # The reranker score gates coverage as in the strict path, except that exact-term evidence passes on its own.
+        evident = bool(final) and (bool(strong) or rerank_threshold is None or top >= rerank_threshold["value"])
+        coverage = done.output.coverage if evident else "none"
+        if coverage == "none" and strong:
+            coverage = "brief"                         # the course names the term: a mention, never "no coverage"
+        category = CATEGORY.get(coverage) or ("course_related" if done.output.related else "off_topic")
+        sufficient, run_id = coverage != "none", done.run_id
+        evidence = {"coverage": done.output.coverage, "related": done.output.related, "concept_ids": sorted(named),
+                    "strong_unit_ids": list(strong), "exact_terms": sorted(set(strong.values())), "sources": len({units[u]["source_id"] for u in final}),
+                    "locations": len({(units[u]["source_id"], units[u]["page"], units[u]["t_start"]) for u in final}),
+                    "modalities": sorted({units[u]["modality"] for u in final})}
+    elif final:
         if rerank_model is not None:
             rerank_threshold = get_threshold(conn, settings, "sufficiency", rerank_model)
         passes = rerank_threshold is None or (top is not None and top >= rerank_threshold["value"])
@@ -244,10 +406,11 @@ def search(conn: psycopg.Connection, models: Models, settings: Settings, query: 
     rid = conn.execute(
         """INSERT INTO retrievals (course_id, taxonomy_version_id, query, scope, mode, embedding_model_id,
                                    reranker_model_id, sufficiency_threshold_id, top_rerank_score,
-                                   sufficiency_run_id, sufficient)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                                   sufficiency_run_id, sufficient, category, evidence)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
         (course_id, version_id, query, Jsonb(scope), mode, models.model_id("embed"), rerank_model,
-         rerank_threshold["id"] if rerank_threshold else None, top, run_id, sufficient)).fetchone()["id"]
+         rerank_threshold["id"] if rerank_threshold else None, top, run_id, sufficient, category,
+         Jsonb(evidence) if evidence else None)).fetchone()["id"]
     rank_of = {u: i for i, u in enumerate(final, 1)}
     for u in candidates:
         conn.execute(
@@ -260,4 +423,5 @@ def search(conn: psycopg.Connection, models: Models, settings: Settings, query: 
         id=rid, course_id=course_id, query=query, mode=mode, sufficient=sufficient, top_rerank_score=top,
         units=[ScoredUnit(unit_id=u, origin=units[u]["origin"], via="graph" if u in graph else "direct",
                           graph_path=graph.get(u), rrf=rrf.get(u), rerank_score=rerank.get(u)) for u in final],
-        texts={u: units[u]["text"] for u in final}, nearest=final[:2], sufficiency_run_id=run_id)
+        texts={u: units[u]["text"] for u in final}, nearest=final[:2], sufficiency_run_id=run_id,
+        category=category, strong=list(strong))

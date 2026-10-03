@@ -88,7 +88,7 @@ Each role (`gen`, `verify`, `vlm`, `judge`, `embed`, `rerank`, `asr`, `parser`) 
 
 ### 2.2 Prompt versions
 
-Templates live in `backend/app/prompts/{name}.v{N}.txt`. `PROMPT_VERSIONS` pins one version per prompt name. `config.PROMPT_NAMES` lists every name, and startup fails if one is missing. At startup, each pinned template is hashed and upserted into `prompts`. If `(name, version)` already exists with a different hash, startup fails, because the template was edited without a version bump.
+Templates live in `backend/app/prompts/{name}.v{N}.txt`. `PROMPT_VERSIONS` pins one version per prompt name. `config.PROMPT_NAMES` lists every name, and startup fails if one is missing. At startup, each pinned template is hashed and upserted into `prompts`. If `(name, version)` already exists with a different hash, startup fails, because the template was edited without a version bump. Without `PROMPT_VERSIONS` the pins are `config.DEFAULT_PROMPT_VERSIONS`: version 1 of every prompt except `tutor_answer`, which is at 2.
 
 ### 2.3 Thresholds calibrated per model
 
@@ -196,8 +196,8 @@ Every stored result can be traced to the inputs, models, prompts, thresholds and
 | tag | version, `unit_tagging.extraction_run_id`, `match_cosine`, status |
 | prerequisite edge | candidate sources, verification (runs, level), confidence, threshold id, evidence units |
 | concept migration | from/to concept, kind, weight, evidence |
-| retrieval | query, scope, mode, embedder/reranker ids, taxonomy version, threshold id, sufficiency run, every candidate with its ranks and scores, via/graph path |
-| answer | retrieval, generator run, verification (level), outside flag, all claims with verdicts and dispositions, citations, translation run |
+| retrieval | query, scope, mode, embedder/reranker ids, taxonomy version, threshold id, sufficiency or classification run, every candidate with its ranks and scores, via/graph path; enriched runs also `category` and `evidence` (§7.1) |
+| answer | retrieval, generator run, verification (level), outside flag, final `category` (§8.1), all claims with verdicts, dispositions and section headings, the enrichment verdict and enrichment verification (run, level) of every general-knowledge claim, citations, translation run |
 | question | generator run, verification (level), taxonomy version, source units, supersedes |
 | attempt | question, params, predicted p, grading run (short answer), misconception |
 | learner update | `learner_events`: before/after state, kind, attempt/answer/migration id, evidence weight, `learner_params` version |
@@ -210,6 +210,7 @@ See `models.py`. Key points:
 
 - `Citation` carries everything the viewer needs (`page`+`bbox` or `t_start`/`t_end`) plus `origin`, and `linked` unit ids for cross-modal chips.
 - LLM output and API output are separate types. `DraftAnswer`/`DraftClaim` are generator output. `ClaimVerdicts` is the batched verifier output. `Answer`/`Claim` are what the API returns: only shown claims, with `citations` filled by code, never by the LLM.
+- `QueryClass` (`coverage: full|brief|none`, `related`) is the verifier output of the enriched tutor (§7.1), `FactVerdicts` (`verdicts[{idx, verdict: supported|unsupported|contradicted}]`) that of the enriched-claim check (§8.1). `Claim.verification_level` is the level of the check that let the claim through (0 = an unchecked `outside` claim of a strict answer). `Answer.category` is one of `course_supported | course_mentioned | course_related | off_topic`, or `null` for a strict answer. `Claim.text` is Markdown with LaTeX (never HTML) and `Claim.section` is its heading. `Answer.diagrams` are `Citation`s of course figures, built by code.
 - `UnitConcepts.concepts` may be empty, and the unit is then untagged.
 - `EdgeVerdict` and `ClaimVerdict` carry an `idx`. Code requires exactly one verdict per index. A missing or duplicated index fails closed.
 - `GeneratedQuestion` is generator output. `BlindAnswer` is verifier output, and the verifier never sees the key.
@@ -328,11 +329,33 @@ Old versions, with their concepts, states and attempts, remain queryable. Assess
 
 The `rerank` and `full` modes differ only in step 4, which isolates the graph's effect in the ablation.
 
+### 7.1 Enriched retrieval (`search(..., enrich=True)`, normal tutoring)
+
+Steps 1–3 and the rerank are unchanged. `enrich=False` (the default: evaluation, calibration, every direct caller) is exactly the pipeline above. With `enrich=True`:
+
+1. **Named concepts.** Every concept of the active version whose name or an alias occurs in the query as whole words is *named*. Matching is on a normalised form (`retrieval.norm`: NFKC, case-folded, every run of punctuation or space one space), so `Gradient-Descent`, `gradient  descent` and `GRADIENT DESCENT` are one term. Nothing is matched against a fixed word list: the names come from the course's own taxonomy.
+2. **Aggregation.** Named concepts seed the graph expansion (step 4) next to the tagged seeds. Their accepted units of **every** role and modality (text, table, figure description, transcript, so equations, truth tables, circuits and diagrams that were extracted as such units) qualify and are taken first, still at most `GRAPH_UNITS`, with `via='graph'` and `graph_path=[concept]`. A question that uses an alias therefore reaches units that use the canonical name, on any page, slide or video segment.
+3. **Exact-term evidence.** A candidate is *strong* when one of four exact matches holds, all of them found in the course's own data and none in a list of subjects, concepts or topics in code:
+   - **concept**: its normalised text states a name or alias of a named concept as whole words;
+   - **phrase**: FTS finds in it (`tsv @@ phraseto_tsquery('simple', p)`, case- and punctuation-insensitive) a quoted part of the query, or a run of 2–5 query words that starts and ends with a content word. Content words are those PostgreSQL's own `english` stop-word dictionary keeps;
+   - **heading**: one of its lines is short (≤ 10 words), does not end a sentence, occurs in the query as whole words and stands on at most 3 units (a heading the course repeats, such as "Overview", is generic and protects nothing);
+   - **title**: its source's file name without the extension occurs in the query as whole words.
+   Phrase and heading matches are looked up over the whole course and up to `EXACT_UNITS` (10) of them that the direct search missed join the pool (`via='direct'`). Every lookup uses the same eligibility filter as step 1 of §7 (this course, `ready` and non-retired source, non-retired unit, origin source/derived, the request's scope), so a retired, unready, out-of-scope or other-course unit is never protected. Up to `STRONG_KEEP` (4) strong units stay in the final 8 whatever their rerank score; the rest of the final set is filled by rerank score.
+4. **Classification** replaces the yes/no sufficiency check. One `verify` run (`classify_query`, `fresh=True`) sees the course's topic and concept names (at most 150), the question and the final passages, and returns `QueryClass`:
+   - `coverage`: `full` (the passages answer the question), `brief` (they name or partly explain its subject), `none`;
+   - `related`: the question belongs to the course's subject area.
+   Code then applies two rules. The reranker gate still holds: without strong evidence and with `top_rerank < sufficiency`, coverage is `none` whatever the verifier said. And strong evidence is never "no coverage": `none` with strong units becomes `brief`.
+5. **Category:** `full → course_supported`, `brief → course_mentioned`, `none` and related `→ course_related`, `none` and not related `→ off_topic`. `sufficient = coverage ≠ none`. One or two relevant units are enough for `course_mentioned`; a small number of units is never a reason to refuse.
+6. `retrievals.category` and `retrievals.evidence` (`coverage` and `related` as the verifier gave them, named concept ids, strong unit ids, the exact terms that made them strong (`exact_terms`), and the number of distinct sources, locations and modalities in the final set) are stored; the classification run is `sufficiency_run_id`.
+7. **Fail-safe.** If the classification call fails in any way (timeout or transport error, invalid JSON after the one retry, a class outside the schema), the retrieval is finished as a **strict** one: `category = NULL`, no protected units, the yes/no sufficiency check of §7 step 6, `evidence = {classification: 'failed', error}`. The answer then follows §8, so nothing is enriched and an uncovered question is refused. A failed classification never becomes `course_related` or any other category.
+
+Limits: phrases have no document-frequency cut, so a phrase the whole course repeats makes its top-ranked units strong; a single word that is neither a concept name, a heading nor a title depends on FTS, the vector search and the reranker like any other word; headings are found as short lines of unit text on every question (not stored at ingest).
+
 ## 8. Grounding (`grounding.py`)
 
 `answer(question, retrieval, history) -> Answer`
 
-Outside knowledge is **off by default** (`ALLOW_OUTSIDE_KNOWLEDGE=false`). PS 2b allows declining, and declining is the safer default.
+This section is the **strict** path: it applies whenever the retrieval was made without `enrich` (evaluation, and chat with `TUTOR_ENRICHMENT=false`). In the strict path outside knowledge is **off by default** (`ALLOW_OUTSIDE_KNOWLEDGE=false`). PS 2b allows declining, and declining is the safer default. Normal tutoring uses §8.1.
 
 1. If not sufficient: return `Answer(refused=True, refusal_reason='insufficient_evidence')`. The UI shows "Not covered by your course material" plus the 2 nearest units as "nearest material".
 2. `gen` writes a `DraftAnswer` from units labelled `[U{id}]`. The prompt receives the outside flag (recorded in run params). When the flag is off, the prompt says to write only claims supported by the passages.
@@ -340,14 +363,38 @@ Outside knowledge is **off by default** (`ALLOW_OUTSIDE_KNOWLEDGE=false`). PS 2b
 4. **Batched claim verification:** send up to `CLAIM_VERIFY_BATCH_SIZE` source claims per `verify` run (`fresh=True`, a separate run from the generator). Each claim is shown with only its own cited texts and its index. The result is `ClaimVerdicts`. Code validates exactly one verdict per index and `supporting_unit_ids ⊆ claim's citation_ids`. A missing or duplicated verdict, or an invalid output after one retry, makes that claim `unsupported` (fail closed). There is one `verifications` row per batch, and its `level` records self, cross-model or cross-family. If the level is below `VERIFY_MIN_LEVEL`, the answer is refused.
 5. Disposition per claim:
    - `supported` → `source`. Its citations are its supporting ids.
+   - `contradicted` → `dropped`, always: what the course contradicts is never shown as knowledge.
    - Anything else, and any claim the generator proposed as `outside`: `outside` if outside knowledge is enabled, else `dropped`.
 6. If no `source` claim is shown: refused (`no_supported_claims`).
 7. Persist the answer, all claims (including dropped ones) with verdicts and dispositions, and the citations. Code builds `Citation`s from the surviving ids, with `unit_links` as `linked`.
 
-**Outside-knowledge isolation (all modes):**
-- Outside claims have no citations and are shown in a separate "Outside your course material" box in a different colour.
+### 8.1 Enriched tutor answers (`TUTOR_ENRICHMENT=true`, the default for `POST /chat`)
+
+A retrieval made with `enrich=True` carries a category (§7.1), and `answer` follows this policy instead of steps 1–2 and 6:
+
+| Category | Answer |
+|---|---|
+| `course_supported` | A complete teaching-style explanation built from the passages (`source` blocks). An `outside` block only where the passages lack a clarification |
+| `course_mentioned` | The little the passages say is stated first as `source` blocks (the foundation); general model knowledge completes the explanation in `outside` blocks |
+| `course_related` | No passage is shown to the generator. The whole answer is general knowledge (`outside` blocks, no citations) and is labelled as beyond the uploaded material |
+| `off_topic` | Refused (`refusal_reason='insufficient_evidence'`, `category='off_topic'`), nothing generated, no "nearest material" |
+
+- **Prompt** `tutor_answer` (v2): the answer is an ordered list of blocks (`DraftAnswer.claims`). Each block has a `section` heading, a `kind`, `citation_ids` and a Markdown `text`. The per-category instruction is added by code (`grounding.POLICY`) and names no subject.
+- **Answer quality (prompt rules):** depth follows the question (one fact or a definition gets one or two blocks; explain / derive / compare gets every block the explanation needs and no more); there is no target length and no required number of blocks, sections or bullets; headings are examples and a section is used only when it helps; the explanation must be complete (no missing step); no filler (no introduction, restated question, closing recap or generic advice); an `outside` block adds something new and never restates what a `source` block says. Code removes an `outside` block that repeats a shown block word for word (normalised); a paraphrase is the prompt's job.
+- **Mathematics:** LaTeX, `$...$` inline and `$$...$$` display, for equations, formulas, symbolic definitions, derivations, matrices, logic and complexity expressions. The prompt asks for the notation of the passages, the meaning of every introduced symbol, intermediate derivation steps, and no invented equations: an equation is either in the passages (`source`, verified like any claim) or standard mathematics (`outside`). The text is returned as Markdown with LaTeX, never as HTML.
+- **LaTeX through the whole path:** backslashes are made safe once, before JSON parsing (`llm._json_text`), and nothing rewrites the text afterwards. Inside `$...$` / `$$...$$` of a raw JSON string, a single backslash followed by exactly a LaTeX command name that starts with `b`, `f`, `n`, `r` or `t` (the letters JSON reads as escapes) is doubled, so `\nabla`, `\neq`, `\nu`, `\theta`, `\rho`, `\frac`, `\beta` keep their backslash, while `\n` before anything else stays a line break. Anywhere, a backslash that starts no JSON escape (`\alpha`, `\sum`) is doubled. Text outside math and already-correct JSON are unchanged; inline math follows the pandoc delimiter rule, so a price (`$5`) is not math and does not shift the pairing. The parsed string is stored (`answer_claims.text`, `model_runs.output`), serialised by the API and handed to the renderer as is. The frontend rewrites nothing: KaTeX shows a formula it cannot parse as its source text (`.katex-error`), and a rendering failure shows the whole block as plain text.
+- **Course-claim verification is unchanged** (steps 3–5): every `source` block is checked by the verifier against only its own cited passages, one verdict per index, fail closed. `supported` → `source`; `contradicted` → `dropped`; everything else is a general-knowledge candidate.
+- **Enriched-claim verification:** every general-knowledge candidate (a block proposed as `outside`, or a `source` block the course check did not support) goes through a second, separate `verify` call (`verify_enrichment`, `fresh=True`, batches of `CLAIM_VERIFY_BATCH_SIZE`, never the run that checked the course claims). It sees the question, the passages and the candidates, and returns `FactVerdicts`: `supported` (factually correct, well-established, not contradicted by the passages), `unsupported` or `contradicted`. A block is shown as `outside` only with exactly one `supported` verdict from a run whose level is at least `VERIFY_MIN_LEVEL`. `contradicted`, `unsupported`, a missing or duplicated index, an unknown verdict, invalid JSON after the retry, a timeout: all drop the block (the course blocks of the answer are still shown). Stored per claim: `answer_claims.enrichment_verdict` and `enrichment_verification_id` → one `verifications` row per batch (`target_kind='enriched_claims'`, generator and verifier runs, `level`); a CHECK forbids showing a claim whose enrichment verdict is not `supported`. The API returns the level as `Claim.verification_level`.
+- **Final category:** if no `source` block is shown but `outside` blocks are, the answer is `course_related` (`answers.category`), so an answer the course does not back is never presented as course material. If nothing can be shown it is refused (`no_supported_claims`). A verification level below `VERIFY_MIN_LEVEL` refuses, as in the strict path.
+- **Course diagrams** (`Answer.diagrams`): figure units of the final retrieved set that have a stored image (crop, slide render or keyframe) and are cited by a shown claim, are strong evidence (§7.1), or share an accepted concept with a cited unit. Code builds them as `Citation`s from stored rows (file, page or time, bbox, `origin='derived'`); the model never names, draws or describes a figure on its own. Only answers with cited course claims have diagrams.
+- `answers.outside_knowledge_enabled` is true for enriched answers; `answer_claims.section` stores the heading.
+
+**Outside-knowledge isolation (all modes, enriched or strict):**
+- Outside claims have no citations. The UI shows them in their own box, never mixed with course claims: "Additional explanation" next to course claims, "Outside course scope" for a `course_related` answer. For an enriched answer the box says the content was checked by a second model and gives the level.
 - They never produce learner events. Passive exposure (§9) uses only units cited by shown `source` claims.
 - They are never assessment material. Questions, rubrics, answer keys and feedback are built only from `question_sources`, which the FK restricts to source/derived units. Grading never sees chat answers.
+- They never return as context: follow-up history carries shown `source` claims only.
+- Enrichment exists only in `POST /chat`. The question bank, question generation, grading, assessments, the learner model, flashcards, `eval/rag_eval.py` and `eval/calibrate.py` never call an enriched retrieval and never read `answer_claims`, so their behaviour and every reported metric are those of the strict path. Being verified changes none of this: a verified general-knowledge claim is still uncited and still has no effect outside the chat answer it is shown in.
 
 ## 9. Learner model (`learner.py`)
 
@@ -422,8 +469,8 @@ The assessment stores its taxonomy version and `selection_params`.
 **Diagnostic** (`kind="diagnostic"`, new student): start from the root concepts (no accepted prerequisites) in syllabus order and ask one medium question each. If an answer is correct, move to that concept's dependents and skip their easy prerequisites. If it is wrong, stop descending that branch. Stop at 10 questions.
 
 ### 10.5 Tutor turn (`tutor.py`)
-1. Save the user message. Retrieve, then produce a grounded `Answer` (§7, §8).
-2. Passive update (§9) on the concepts of the cited units.
+1. Save the user message. Retrieve with `enrich=TUTOR_ENRICHMENT` (§7.1), then produce the `Answer` (§8.1; §8 when enrichment is off).
+2. Passive update (§9) on the concepts of the cited units. An answer with no cited unit (`course_related`) changes nothing and gets no micro-check.
 3. If not refused, attach one micro-check: a new `assessments(kind='microcheck')` with one question on the main answered concept, chosen by §10.4 with `n=1`. When answered via `POST /attempts`, it is a normal observation.
 4. If `students.language='hi'`, translate the shown claim texts to Hindi with `gen` after grounding (`translation_run_id`). Citations stay the same, and the UI marks the text as translated.
 
@@ -450,7 +497,7 @@ The assessment stores its taxonomy version and `selection_params`.
 | GET | `/courses/{id}/graph` | `student_id?` | nodes (topic/concept, mastery), accepted prerequisite edges |
 | POST | `/students` | `{name, goals, exam_date?, language}` | student |
 | POST | `/students/{id}/intake` | `{course_id, self_ratings: {topic_id: 1..5}}` | ok |
-| POST | `/chat` | `{student_id, course_id, scope, message}` | `Answer` |
+| POST | `/chat` | `{student_id, course_id, scope, message}` | `Answer`: `category`, `claims[{text (Markdown + LaTeX), kind: source\|outside, section, citation_ids, verification_level}]`, `citations`, `diagrams`, `nearest`, `micro_check` |
 | POST | `/assessments` | `{student_id, course_id, kind, scope, n}` | `{id, questions: QuestionOut[]}` |
 | POST | `/attempts/{id}` | `{response}` | `Graded` |
 | GET | `/assessments/{id}/report` | | `Report` |
@@ -460,11 +507,17 @@ The assessment stores its taxonomy version and `selection_params`.
 Errors return `{detail}` with a 4xx status. A course state that does not allow the action returns 409 (§3.2). Uploads accept only `.pdf`, `.pptx`, `.mp4`, `.webm` and `.mkv`, and the file is checked by magic bytes, not only the extension. Size cap: 2 GB for video, 200 MB otherwise. A duplicate upload (same sha256 in the course) returns the existing source.
 
 ### 11.2 Frontend (`frontend/`)
-Scaffold: `npm create vite@latest frontend -- --template react-ts`. Libraries: `react-router`, `pdfjs-dist`, `cytoscape` (course map). No UI kit is required.
+Scaffold: `npm create vite@latest frontend -- --template react-ts`. Libraries: `react-router`, `pdfjs-dist`, `cytoscape` (course map), `react-markdown` + `remark-math` + `rehype-katex` (tutor text). No UI kit is required.
 
 Screens, built in this order:
 1. **Upload**: file drop, course state badge, per-source progress bars from job progress (poll `GET /courses/{id}` every 2 s), a retry button on dead jobs, and taxonomy warnings.
-2. **Tutor chat** plus **citation panel**. Chips open a right-hand panel: PDF.js at `page` with a bbox overlay (PDF points scaled to the viewport), or `<video>` with `currentTime = t_start`. Derived-unit chips are labelled "AI description". Linked chips switch the panel to the other modality. The refusal state must be visible, and so must the outside-knowledge box when enabled. The micro-check renders inline.
+2. **Tutor chat** plus **citation panel**. Chips open a right-hand panel: PDF.js at `page` with a bbox overlay (PDF points scaled to the viewport), or `<video>` with `currentTime = t_start`. Derived-unit chips are labelled "AI description". Linked chips switch the panel to the other modality. The refusal state must be visible. The micro-check renders inline. An answer is shown in up to four blocks, and a claim appears in exactly one of them:
+   - **From your course material**: `source` claims grouped under their section headings, each with its chips;
+   - **Additional explanation**: `outside` claims of an answer that also has course claims, labelled as general knowledge without course citations and, for an enriched answer, as checked by a second model with its level;
+   - **Outside course scope**: the `outside` claims of a `course_related` answer, or the refusal of an `off_topic` question;
+   - **Course diagrams and citations**: each diagram as its stored image with file and page/slide/time, labelled "AI description of figure/slide/video frame" (the caption is a model's description), opening the citation panel; then every citation chip.
+
+   Claim text is rendered as Markdown with KaTeX (`$...$`, `$$...$$`). Model output is untrusted: raw HTML is dropped, unsafe URLs are filtered and Markdown images are not rendered, so the only pictures in an answer are course figures the app serves. The renderer changes no character of the text; malformed LaTeX is shown as its source text and a rendering failure falls back to the plain text of that block, so neither breaks the answer or the chat. A display equation, a wide inline formula, a table or a code block scrolls inside its own box, and the page never scrolls sideways on a small screen.
 3. **Quiz**: scope picker (topics/concepts/sources), type mix, question runner, per-answer feedback with chips, and the verification level per question.
 4. **Report**: weak topics, misconceptions, next concepts, and a "practice these" button.
 5. **Dashboard**: mastery bars with confidence, the course map (nodes coloured by mastery, prerequisite arrows), and the schedule.
@@ -542,6 +595,7 @@ One small check per non-trivial module, runnable with `pytest backend/tests` (pl
 - `numeric`: an allowlisted solver runs; a forbidden AST node, an infinite loop and memory abuse are all rejected.
 - `selection`: prerequisite-first substitution; no repeated signature; questions below `VERIFY_MIN_LEVEL` are never served.
 - `grounding`: a citation outside the retrieved set is stripped; a missing or duplicated batch verdict gives unsupported; with the outside flag off, unsupported claims are dropped; outside claims create no learner events.
+- `tutor enrichment`: each of the four categories; course claims and enrichment are separate and enrichment is uncited; a `course_related` answer shows the generator no passage, writes no learner event and has no micro-check; `off_topic` generates nothing; exact-term evidence survives a zero rerank score, through an alias; a contradicted block is dropped; an answer with no supported block becomes `course_related`; strict chat makes no classification call; only enrichment verified as `supported` is shown (unsupported, contradicted, missing, duplicated, invalid and timed-out verdicts drop it) with its run, verdict and level stored; enrichment has no learner, question, assessment or strict-evaluation effect; a failed classification (invalid JSON, unknown class, wrong shape, timeout) gives a strict answer and refuses an uncovered question; LaTeX with single or doubled backslashes (`\nabla`, `\neq`, `\nu`, `\theta`, `\rho`, `\frac`) is identical after parsing, in the database and in the API response, and ordinary text is untouched; exact phrase, heading and title evidence without a taxonomy entry prevents a refusal, while retired, unready, out-of-scope and other-course units are never protected; the prompt sets no fixed counts and answers keep the generator's structure. Frontend: section grouping, one block per claim, KaTeX inline and display, unsafe HTML/images/links not rendered, the API's LaTeX string renders its symbols, malformed math shows as source text, a renderer failure falls back to plain text.
 - `retrieval`: graph units enter the pool before rerank and carry `via='graph'` and a path; generated and retired units are never returned.
 - `config`: missing prompt version, same-model verify at level ≥ 2 and same-family verify at level 3 all fail.
 - `rag_eval`: the citation matcher (page, IoU, ±15 s window), precision/recall arithmetic, and refusal to tune on heldout.
@@ -567,6 +621,7 @@ Slices 1–3 together give a complete system that scores in every rubric categor
 
 - Hindi: output translation only; retrieval stays in English. bge-m3 already handles Hindi queries.
 - Auth: none. A student is picked from a list. It is a demo, but do not deploy it publicly without adding auth.
-- Outside knowledge: off. Turning it on changes only what is displayed, never assessment or learner state.
+- Tutor enrichment: on for chat (`TUTOR_ENRICHMENT=true`), never used by assessment or evaluation. `TUTOR_ENRICHMENT=false` gives strict course-only chat. General knowledge is shown only after the enriched-claim check (§8.1); there is no setting that shows it unchecked. A failed classification means a strict answer (§7.1).
+- Outside knowledge in strict answers: off (`ALLOW_OUTSIDE_KNOWLEDGE=false`). Enrichment and this flag change only what is displayed, never assessment or learner state.
 - Verification minimum: cross-model (level 2). Cross-family (level 3) is the configured default pairing and is recorded when met.
 - Audio tutoring (6e): not planned.

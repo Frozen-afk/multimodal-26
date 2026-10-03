@@ -1,8 +1,9 @@
 # Track D Study Companion
 
-A study companion for a course made of PDFs, slide decks and lecture videos. It answers only from the uploaded material (each claim is
-checked by a second model against the passages it cites; each citation opens the exact page, slide or video second), builds a versioned
-concept map with prerequisites, quizzes from a verified question bank, models what the student knows, and shows a dashboard with a revision schedule.
+A study companion for a course made of PDFs, slide decks and lecture videos. The tutor is grounded in the uploaded material: each course claim is
+checked by a second model against the passages it cites, and each citation opens the exact page, slide or video second. Where the material is brief, the
+tutor adds general knowledge in a separate, clearly labelled, uncited block. It also builds a versioned concept map with prerequisites, quizzes from a
+verified question bank, models what the student knows, and shows a dashboard with a revision schedule. Quizzes, grading, the learner model and evaluation use course material only.
 
 **Status.** All six slices are implemented. **Nothing has been validated with the real model stack yet**: every step marked
 **[pending validation]** below has not been run for real. Design: [SPEC.md](SPEC.md). Progress and verification record: [PROGRESS.md](PROGRESS.md).
@@ -81,7 +82,8 @@ cp .env.example .env             # at the repository root; the API, worker, smok
 | `EMBED_BACKEND` | `endpoint` (Ollama `bge-m3`) or `local` (in-process `BAAI/bge-m3`, then set `EMBED__NAME=BAAI/bge-m3`) |
 | `STRUCTURED_OUTPUT` | `auto` (strict JSON schema where supported, else JSON mode + validation) or `json` (always JSON mode) |
 | `VERIFY_MIN_LEVEL` | 1 self, 2 cross-model (default), 3 cross-family; startup fails if GEN/VERIFY cannot meet it |
-| `ALLOW_OUTSIDE_KNOWLEDGE`, `ALLOW_PROVISIONAL_THRESHOLDS` | both `false` by default; the second shows a warning in `/ready`, the logs and evaluation results |
+| `TUTOR_ENRICHMENT` | `true` (default): chat classifies each question and may add general knowledge, separately and uncited (section 8). `false`: strict course-only chat. Never affects quizzes, grading, the learner model or evaluation |
+| `ALLOW_OUTSIDE_KNOWLEDGE`, `ALLOW_PROVISIONAL_THRESHOLDS` | both `false` by default; the first applies to strict answers only; the second shows a warning in `/ready`, the logs and evaluation results |
 | `EXTRACT_FIGURES`, `MAX_VIDEO_SECONDS`, `CONVERSION_TIMEOUT_SECONDS`, `BANK_*`, `JOB_*`, `PROMPT_VERSIONS`, `LEARNER_PARAMS_VERSION` | tuning; see the comments in `.env.example` |
 
 Unknown keys in `.env` stop startup (a typo cannot be silently ignored).
@@ -138,7 +140,17 @@ There is no authentication; do not expose the API publicly.
 
 1. **Course and upload** (Upload tab): enter a course name, *Create course*, then drop a `.pdf`, `.pptx` or `.mp4`/`.webm`/`.mkv` file. The badge goes
    `ingesting` -> `building_taxonomy` -> `filling_bank` -> `ready`; a dead job shows *Retry*. Real ingestion of PDFs, decks and video has not been run (NEEDED Phase E).
-2. **Chat**: ask a covered question; each claim has citation chips that open the page region, slide or video second. An off-material question is refused with the nearest material.
+2. **Chat**: ask a question. The tutor first decides how the question relates to the course, then answers in Markdown with LaTeX equations (rendered by KaTeX):
+
+   | The question is | You get |
+   |---|---|
+   | covered by the material (`course_supported`) | **From your course material**: a structured explanation; each block has citation chips that open the page region, slide or video second |
+   | only mentioned in the material (`course_mentioned`) | the course blocks, plus **Additional explanation**: general knowledge, labelled, with no course citations |
+   | about the subject but not in the material (`course_related`) | **Outside course scope**: a general-knowledge answer, labelled as beyond the uploaded material |
+   | not about the course (`off_topic`) | **Outside course scope**: a refusal |
+
+   **Course diagrams and citations** lists the course figures that belong to the answer (the stored image with its file and page; the caption is marked as an AI description) and every citation.
+   General knowledge is shown only after a second model has checked it as factually correct; a block it cannot confirm is dropped. It never gets a course citation and never changes mastery, quizzes or grading. If the question cannot be classified (model error, timeout, invalid reply), that question is answered in strict course-only mode. With `TUTOR_ENRICHMENT=false` chat is strict: a question the material does not answer is refused with the nearest material.
 3. **Student** (student bar): *Create* with a name, goals, exam date and answer language (`en` or `hi`); rate topics 1-5 and *Save ratings*.
 4. **Quiz**: pick *diagnostic*, *quiz* or *exam*, a scope and a count, *Start*, answer; feedback cites the source and names misconceptions; *See the report*.
 5. **Dashboard**: mastery and confidence per topic, revision schedule (spread to the exam date), recent reports; also Flashcards, Course map and Review (rename, merge or split concepts, then activate).
@@ -187,6 +199,10 @@ named judge; otherwise it is marked `PENDING real-model evaluation` and must not
 | `LLMError` / timeouts on the first call | Ollama is loading the model; raise `LLM_TIMEOUT_SECONDS` (or `GEN__TIMEOUT_SECONDS`). A retried job reuses the model runs that already completed |
 | `Ollama returned reasoning only, no content` / `empty content` | output budget spent or the model cannot answer: raise `GEN__NUM_PREDICT`; structured calls already send `think=false`. Treated as a provider error, not as invalid JSON |
 | `model '...' cannot chat` / `has no vision capability` | `/api/show` lists the capabilities: pick a chat model for GEN/VERIFY and a vision model for VLM |
+| An equation shows as raw `$...$` text or in red as its source | the model wrote LaTeX that KaTeX cannot parse (shown as source text on purpose), or a command outside `$...$`. Backslashes lost in JSON are handled before parsing for commands inside `$...$` (`\nabla`, `\neq`, `\nu`, `\theta`, `\frac`, ...). See NEEDED D4 |
+| `PROMPT_VERSIONS missing: ['classify_query', 'tutor_answer', 'verify_enrichment']` | an older `.env`: add `"classify_query":1,"tutor_answer":2,"verify_enrichment":1` (see `.env.example`) |
+| The "Additional explanation" box is missing from an answer | every general-knowledge block is checked by the verifier and dropped unless it is confirmed; the reason is in `answer_claims.enrichment_verdict`. If the verifier call itself failed, the API log says `enrichment check failed` |
+| Chat answers are course-only although `TUTOR_ENRICHMENT=true` | the question classification failed (log: `query classification failed`; `retrievals.evidence.classification = 'failed'`), so that question was answered in strict mode |
 | `output invalid after retry` | the model broke the JSON schema twice; that item fails closed (refused or dropped, never accepted) or its job retries. Try `STRUCTURED_OUTPUT=json` or a larger model |
 | Job `dead` | read `last_error` in the Upload tab, fix, press *Retry* (or `POST /jobs/{id}/retry`) |
 | `refused: no judge model configured` | expected until `JUDGE__*` is set (section 9) |

@@ -113,6 +113,10 @@ def test_diagram_only_query_retrieves_the_derived_figure_unit(diagram_vlm, conn,
     cit = ans["citations"][0]
     assert (cit["unit_id"], cit["origin"], cit["modality"], cit["page"]) == (fig["id"], "derived", "figure", 2)
     assert cit["bbox"] == [float(x) for x in fig["bbox"]]
+    # the cited figure is also returned as a course diagram: stored unit metadata, labelled as an AI description
+    [d] = ans["diagrams"]
+    assert (d["unit_id"], d["origin"], d["image_kind"], d["page"]) == (fig["id"], "derived", "figure", 2)
+    assert api.get(f"/units/{d['unit_id']}/image").status_code == 200
     # the page text never mentions the diagram: a source-only index could not have found it
     assert not any("hidden layers" in u["text"] for u in units(conn, sid, origin="source"))
 

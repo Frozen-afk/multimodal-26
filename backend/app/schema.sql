@@ -135,8 +135,14 @@ CREATE TABLE public.answer_claims (
     proposed_kind text NOT NULL,
     verdict text,
     disposition text NOT NULL,
+    section text DEFAULT ''::text NOT NULL,
+    enrichment_verdict text,
+    enrichment_verification_id integer,
     CONSTRAINT answer_claims_check CHECK (((disposition <> 'source'::text) OR (verdict = 'supported'::text))),
     CONSTRAINT answer_claims_disposition_check CHECK ((disposition = ANY (ARRAY['source'::text, 'outside'::text, 'dropped'::text]))),
+    CONSTRAINT answer_claims_enrichment_check CHECK (((enrichment_verdict IS NULL) OR (enrichment_verdict = 'supported'::text) OR (disposition = 'dropped'::text))),
+    CONSTRAINT answer_claims_enrichment_run_check CHECK (((enrichment_verification_id IS NULL) OR (enrichment_verdict IS NOT NULL))),
+    CONSTRAINT answer_claims_enrichment_verdict_check CHECK ((enrichment_verdict = ANY (ARRAY['supported'::text, 'unsupported'::text, 'contradicted'::text]))),
     CONSTRAINT answer_claims_proposed_kind_check CHECK ((proposed_kind = ANY (ARRAY['source'::text, 'outside'::text]))),
     CONSTRAINT answer_claims_verdict_check CHECK ((verdict = ANY (ARRAY['supported'::text, 'partial'::text, 'unsupported'::text, 'contradicted'::text])))
 );
@@ -151,6 +157,8 @@ CREATE TABLE public.answers (
     refusal_reason text,
     translation_run_id bigint,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    category text,
+    CONSTRAINT answers_category_check CHECK ((category = ANY (ARRAY['course_supported'::text, 'course_mentioned'::text, 'course_related'::text, 'off_topic'::text]))),
     CONSTRAINT answers_check CHECK ((refused = (refusal_reason IS NOT NULL))),
     CONSTRAINT answers_check1 CHECK (((generator_run_id IS NULL) OR (refusal_reason IS DISTINCT FROM 'insufficient_evidence'::text))),
     CONSTRAINT answers_refusal_reason_check CHECK ((refusal_reason = ANY (ARRAY['insufficient_evidence'::text, 'no_supported_claims'::text])))
@@ -694,6 +702,9 @@ CREATE TABLE public.retrievals (
     sufficiency_run_id bigint,
     sufficient boolean NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    category text,
+    evidence jsonb,
+    CONSTRAINT retrievals_category_check CHECK ((category = ANY (ARRAY['course_supported'::text, 'course_mentioned'::text, 'course_related'::text, 'off_topic'::text]))),
     CONSTRAINT retrievals_check CHECK (((mode = ANY (ARRAY['rerank'::text, 'full'::text])) = (reranker_model_id IS NOT NULL))),
     CONSTRAINT retrievals_mode_check CHECK ((mode = ANY (ARRAY['vector'::text, 'hybrid'::text, 'rerank'::text, 'full'::text])))
 );
@@ -909,7 +920,7 @@ END) STORED,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT verifications_check CHECK ((generator_run_id IS DISTINCT FROM verifier_run_id)),
     CONSTRAINT verifications_check1 CHECK ((num_nulls(generator_run_id, generator_model_id, generator_family) = ANY (ARRAY[0, 3]))),
-    CONSTRAINT verifications_target_kind_check CHECK ((target_kind = ANY (ARRAY['question'::text, 'answer_claims'::text, 'prereq_edges'::text])))
+    CONSTRAINT verifications_target_kind_check CHECK ((target_kind = ANY (ARRAY['question'::text, 'answer_claims'::text, 'prereq_edges'::text, 'enriched_claims'::text])))
 );
 
 CREATE SEQUENCE public.verifications_id_seq
@@ -1199,6 +1210,9 @@ CREATE TRIGGER verifications_append_only BEFORE UPDATE ON public.verifications F
 
 ALTER TABLE ONLY public.answer_claims
     ADD CONSTRAINT answer_claims_answer_id_fkey FOREIGN KEY (answer_id) REFERENCES public.answers(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.answer_claims
+    ADD CONSTRAINT answer_claims_enrichment_verification_id_fkey FOREIGN KEY (enrichment_verification_id) REFERENCES public.verifications(id);
 
 ALTER TABLE ONLY public.answers
     ADD CONSTRAINT answers_generator_run_id_fkey FOREIGN KEY (generator_run_id) REFERENCES public.model_runs(id);

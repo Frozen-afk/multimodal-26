@@ -22,6 +22,8 @@ JobStatus = Literal["queued", "running", "succeeded", "dead", "cancelled"]
 TagStatus = Literal["tagged", "untagged", "needs_review"]
 ClaimVerdictLabel = Literal["supported", "partial", "unsupported", "contradicted"]
 Disposition = Literal["source", "outside", "dropped"]
+# How a tutor question relates to the course (SPEC §7.1). None everywhere = a strict, course-only run.
+Category = Literal["course_supported", "course_mentioned", "course_related", "off_topic"]
 
 
 class VerificationLevel(IntEnum):
@@ -276,13 +278,21 @@ class SufficiencyCheck(BaseModel):
     sufficient: bool
 
 
+class QueryClass(BaseModel):
+    """verify output (enriched tutoring): how much of the question the passages cover, and whether the question
+    belongs to the course's subject at all."""
+    coverage: Literal["full", "brief", "none"]
+    related: bool
+
+
 # --- Grounded answers ----------------------------------------------------------
 
 class DraftClaim(BaseModel):
-    """gen output. citation_ids must come from the retrieved set."""
+    """gen output. citation_ids must come from the retrieved set. `text` is Markdown with LaTeX in the tutor prompt."""
     text: str
     citation_ids: list[int]
     kind: Literal["source", "outside"]
+    section: str = ""                # heading the block belongs under (tutor prompt only)
 
 
 class DraftAnswer(BaseModel):
@@ -299,6 +309,17 @@ class ClaimVerdicts(BaseModel):
     """verify output for one batch. Code requires one verdict per claim index;
     a missing or duplicated index makes that claim unsupported (fail closed)."""
     verdicts: list[ClaimVerdict]
+
+
+class FactVerdict(BaseModel):
+    idx: int                         # claim index in the batch
+    verdict: Literal["supported", "unsupported", "contradicted"]
+
+
+class FactVerdicts(BaseModel):
+    """verify output for one batch of general-knowledge claims (enriched tutoring). Same rule: exactly one verdict per
+    index, else the claim is unsupported. Only `supported` claims are shown."""
+    verdicts: list[FactVerdict]
 
 
 class RelevanceVerdict(BaseModel):
@@ -326,6 +347,10 @@ class Claim(BaseModel):
     text: str                        # the student's language once translated
     kind: Literal["source", "outside"]
     citation_ids: list[int] = []     # empty for outside claims; never touched by translation
+    section: str = ""                # heading chosen by the generator; "" = none
+    # Level of the check that let the claim through: the course-claim check for `source`, the enrichment check for an
+    # `outside` claim of an enriched answer. 0 = unchecked (an `outside` claim of a strict answer).
+    verification_level: VerificationLevel = VerificationLevel.UNVERIFIED
     original_text: str | None = None  # the grounded English text, set only when `text` is a translation
 
 
@@ -334,10 +359,12 @@ class Answer(BaseModel):
     refused: bool = False
     refusal_reason: Literal["insufficient_evidence", "no_supported_claims"] | None = None
     outside_knowledge_enabled: bool = False
+    category: Category | None = None   # None = strict course-only answer (no classification)
     verification_level: VerificationLevel = VerificationLevel.UNVERIFIED
     claims: list[Claim] = []
     citations: list[Citation] = []   # filled by code, not the LLM
     nearest: list[Citation] = []     # shown on refusal
+    diagrams: list[Citation] = []    # course figures worth showing, built by code from stored units (never model output)
     translated_to: Literal["hi"] | None = None   # claim texts are a translation of the grounded English claims
     translation_failed: bool = False             # Hindi was wanted but could not be produced: English is shown
     micro_check: "QuestionOut | None" = None

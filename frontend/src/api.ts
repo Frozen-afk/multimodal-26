@@ -22,11 +22,20 @@ export interface Citation {
   filename: string; page: number | null; bbox: number[] | null; t_start: number | null; t_end: number | null;
   excerpt: string; linked: number[];
 }
-export interface Claim { text: string; kind: "source" | "outside"; citation_ids: number[]; original_text: string | null }
+// `text` is Markdown with LaTeX ($...$, $$...$$), never HTML. `section` is the heading the claim belongs under ("" = none).
+// `verification_level`: level of the check that let the claim through (course-claim check for "source", the general-knowledge
+// check for "outside" in an enriched answer); 0 = unchecked. The text reaches the renderer unchanged, backslashes included.
+export interface Claim {
+  text: string; kind: "source" | "outside"; citation_ids: number[]; section: string; verification_level: number;
+  original_text: string | null;
+}
+// null = a strict course-only answer (TUTOR_ENRICHMENT=false): no classification was made.
+export type Category = "course_supported" | "course_mentioned" | "course_related" | "off_topic";
 export interface Answer {
   answer_id: number | null; refused: boolean; refusal_reason: "insufficient_evidence" | "no_supported_claims" | null;
-  outside_knowledge_enabled: boolean; verification_level: number; claims: Claim[]; citations: Citation[];
-  nearest: Citation[]; translated_to: "hi" | null; translation_failed: boolean; micro_check: Question | null;
+  outside_knowledge_enabled: boolean; category: Category | null; verification_level: number; claims: Claim[];
+  citations: Citation[]; nearest: Citation[]; diagrams: Citation[]; translated_to: "hi" | null; translation_failed: boolean;
+  micro_check: Question | null;
 }
 
 // Assessment (mirrors models.py: QuestionOut, Graded, Report, AssessmentOut, StudentOut)

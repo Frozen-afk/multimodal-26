@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { api, ApiError, type Answer, type Citation } from "./api";
+import { checked, layout, sections } from "./answerView";
+import { api, ApiError, type Answer, type Citation, type Claim } from "./api";
 import { aiLabel, locationLabel } from "./citation";
 import { CitationPanel } from "./CitationPanel";
+import { Markdown } from "./Markdown";
 import { QuestionCard } from "./QuestionCard";
 
 type Turn = { q: string; a?: Answer; error?: string };
@@ -16,9 +18,36 @@ function Chip({ c, n, onOpen }: { c: Citation; n: number; onOpen: (c: Citation) 
   );
 }
 
+/** A course figure: the stored crop, slide render or video frame of a retrieved unit, with its source location. The
+ *  caption is the model's description of that image and says so. */
+function Diagram({ c, onOpen }: { c: Citation; onOpen: (c: Citation) => void }) {
+  const where = `${c.filename}${locationLabel(c) ? ` ${locationLabel(c)}` : ""}`;
+  return (
+    <figure className="diagram">
+      <button className="imgbtn" onClick={() => onOpen(c)} aria-label={`Open ${where}`}>
+        <img src={api.imageUrl(c.unit_id)} alt={`Course figure from ${where}`} loading="lazy" />
+      </button>
+      <figcaption>
+        <strong>{where}</strong>
+        <span className="badge ai">{aiLabel(c) ?? "From your course"}</span>
+        <span className="muted"> {c.excerpt}{c.excerpt.length >= 300 ? "…" : ""}</span>
+      </figcaption>
+    </figure>
+  );
+}
+
 function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void }) {
   const [english, setEnglish] = useState(false);   // show the grounded English text of a translated answer
   const byId = new Map(a.citations.map((c, i) => [c.unit_id, { c, n: i + 1 }]));
+  const view = layout(a);
+  if (view.offTopic) {
+    return (
+      <div className="refusal" role="status">
+        <strong>Outside course scope</strong>
+        <p className="muted">This question is not about your course, so I did not answer it. Ask about a topic from your material.</p>
+      </div>
+    );
+  }
   if (a.refused) {
     return (
       <div className="refusal" role="status">
@@ -38,8 +67,20 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
     );
   }
   const hindi = a.translated_to === "hi";
-  const source = a.claims.filter((c) => c.kind === "source");
-  const outside = a.claims.filter((c) => c.kind === "outside");
+  const lang = hindi && !english ? "hi" : undefined;
+  const blocks = (claims: Claim[]) => sections(claims).map((s, i) => (
+    <div key={i} className="section">
+      {s.heading && <h3>{s.heading}</h3>}
+      {s.claims.map((c, k) => (
+        <div key={k} className="claim">
+          <Markdown text={hindi && english ? (c.original_text ?? c.text) : c.text} lang={lang} />
+          {c.citation_ids.map((id) => byId.get(id)).filter((x) => x != null).map(({ c: cit, n }) => (
+            <Chip key={cit.unit_id} c={cit} n={n} onOpen={onOpen} />
+          ))}
+        </div>
+      ))}
+    </div>
+  ));
   return (
     <div>
       {hindi && (
@@ -49,21 +90,34 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
         </p>
       )}
       {a.translation_failed && <p className="muted" role="note">Hindi translation was not available; showing the English answer.</p>}
-      {source.map((c, i) => (
-        <p key={i} lang={hindi && !english ? "hi" : undefined}>
-          {hindi && english ? (c.original_text ?? c.text) : c.text}{" "}
-          {c.citation_ids.map((id) => byId.get(id)).filter((x) => x != null).map(({ c: cit, n }) => (
-            <Chip key={cit.unit_id} c={cit} n={n} onOpen={onOpen} />
-          ))}
-        </p>
-      ))}
-      {outside.length > 0 && (
-        <div className="outside" role="note">
-          <strong>Outside your course material</strong>
-          {outside.map((c, i) => <p key={i} lang={hindi && !english ? "hi" : undefined}>{hindi && english ? (c.original_text ?? c.text) : c.text}</p>)}
-        </div>
+      {view.course.length > 0 && (
+        <section className="block course" aria-label="From your course material">
+          <h2>From your course material</h2>
+          {blocks(view.course)}
+        </section>
       )}
-      <p className="muted">Verification level {a.verification_level}</p>
+      {view.extra.length > 0 && (
+        <section className="block outside" role="note" aria-label="Additional explanation">
+          <h2>Additional explanation</h2>
+          <p className="muted">General knowledge added by the tutor{checked(view.extra)}. It is not from your uploaded material and has no course citations.</p>
+          {blocks(view.extra)}
+        </section>
+      )}
+      {view.beyond.length > 0 && (
+        <section className="block outside" role="note" aria-label="Outside course scope">
+          <h2>Outside course scope</h2>
+          <p className="muted">Your uploaded material does not cover this. The answer below is general knowledge{checked(view.beyond)}, beyond your course, with no course citations.</p>
+          {blocks(view.beyond)}
+        </section>
+      )}
+      {(a.diagrams.length > 0 || a.citations.length > 0) && (
+        <section className="block" aria-label="Course diagrams and citations">
+          <h2>Course diagrams and citations</h2>
+          {a.diagrams.length > 0 && <div className="diagrams">{a.diagrams.map((c) => <Diagram key={c.unit_id} c={c} onOpen={onOpen} />)}</div>}
+          <div>{a.citations.map((c, i) => <Chip key={c.unit_id} c={c} n={i + 1} onOpen={onOpen} />)}</div>
+        </section>
+      )}
+      {view.course.length > 0 && <p className="muted">Verification level {a.verification_level}</p>}
       {a.micro_check && (
         <div className="microcheck">
           <strong>Quick check</strong>

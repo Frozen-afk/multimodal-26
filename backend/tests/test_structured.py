@@ -43,6 +43,9 @@ SAMPLES = {
     "describe_figure": {"description": "A bar chart."},
     "translate": {"claims": [{"idx": 0, "text": "x"}]},
     "judge_relevance": {"verdicts": [{"idx": 0, "relevant": True}]},
+    "classify_query": {"coverage": "brief", "related": True},
+    "tutor_answer": {"claims": [{"text": "$x^2$", "citation_ids": [1], "kind": "source", "section": "Definition"}]},
+    "verify_enrichment": {"verdicts": [{"idx": 0, "verdict": "supported"}]},
 }
 # The audit's verdict per prompt: strict unless the schema has a free-form object or an oversized bound.
 JSON_ONLY = {"gen_question", "describe_figure"}

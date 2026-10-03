@@ -146,6 +146,52 @@ SELECT pg_temp.expect_error($$INSERT INTO source_artifacts (source_id, kind, ing
 SELECT pg_temp.expect_error($$INSERT INTO source_artifacts (source_id, kind, ingest_key, path, sha256, bytes) VALUES (2, 'converted_pdf', 'converted', 'c.pdf', 'h', 0)$$, 'check constraint');
 INSERT INTO source_artifacts (source_id, kind, ingest_key, path, sha256, bytes) VALUES (2, 'converted_pdf', 'converted', 'c.pdf', 'h', 5);
 
+-- Tutor enrichment (0005): only the four categories are storable
+DO $$ BEGIN
+    BEGIN
+        UPDATE answers SET category = 'anything' WHERE id = (SELECT min(id) FROM answers);
+        INSERT INTO retrievals (course_id, query, scope, mode, embedding_model_id, sufficient, category)
+            SELECT id, 'q', '{}', 'vector', (SELECT min(id) FROM model_configs), false, 'supported' FROM courses LIMIT 1;
+        RAISE EXCEPTION 'unknown category accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+END $$;
+
+-- Enrichment verification (0006): a general-knowledge claim that was checked and not found supported is never shown,
+-- an enrichment run needs a verdict, and only the three verdicts are storable
+DO $$
+DECLARE a int;
+BEGIN
+    INSERT INTO retrievals (course_id, query, scope, mode, embedding_model_id, sufficient)
+        SELECT id, 'q', '{}', 'vector', (SELECT min(id) FROM model_configs), true FROM courses LIMIT 1;
+    INSERT INTO answers (retrieval_id, outside_knowledge_enabled, refused, category)
+        VALUES (currval('retrievals_id_seq'), true, false, 'course_mentioned') RETURNING id INTO a;
+    INSERT INTO answer_claims (answer_id, idx, text, proposed_kind, disposition, enrichment_verdict) VALUES
+        (a, 900, 'ok', 'outside', 'outside', 'supported'), (a, 901, 'no', 'outside', 'dropped', 'contradicted');
+    BEGIN
+        INSERT INTO answer_claims (answer_id, idx, text, proposed_kind, disposition, enrichment_verdict)
+            VALUES (a, 902, 'x', 'outside', 'outside', 'unsupported');
+        RAISE EXCEPTION 'unverified enrichment shown';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO answer_claims (answer_id, idx, text, proposed_kind, disposition, enrichment_verdict)
+            VALUES (a, 903, 'x', 'outside', 'dropped', 'partial');
+        RAISE EXCEPTION 'unknown enrichment verdict accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO answer_claims (answer_id, idx, text, proposed_kind, disposition, enrichment_verification_id)
+            VALUES (a, 904, 'x', 'outside', 'outside', (SELECT min(id) FROM verifications));
+        RAISE EXCEPTION 'enrichment run without a verdict accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+END $$;
+INSERT INTO verifications (id, target_kind, verifier_run_id, verifier_model_id, verifier_family, passed)
+    SELECT 900, 'enriched_claims', verifier_run_id, verifier_model_id, verifier_family, true FROM verifications ORDER BY id LIMIT 1;
+SELECT pg_temp.expect_error($$INSERT INTO verifications (id, target_kind, verifier_run_id, verifier_model_id, verifier_family, passed)
+    SELECT 901, 'enriched', verifier_run_id, verifier_model_id, verifier_family, true FROM verifications ORDER BY id LIMIT 1$$, 'check constraint');
+
 -- Deleting a course cascades through append-only tables
 INSERT INTO model_runs (id, model_id, role, input_sha256, status, job_id) VALUES (6, 4, 'parse', 'f', 'ok', 1);
 DELETE FROM courses WHERE id = 1;

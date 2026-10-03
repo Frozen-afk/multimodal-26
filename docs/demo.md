@@ -8,7 +8,9 @@ Prepare: the stack from `README.md` running (API, worker, frontend), a textbook 
    Kill the worker once during ingest and restart it: the job resumes without duplicate units.
 2. **Chat**: ask a covered question. Each claim has chips; click one per modality: the PDF opens at the page with the region highlighted, the deck at the slide,
    the video at the second. A figure or keyframe chip says "AI description". A linked chip switches between the slide and the video frame.
-   Ask something off-material: "Not covered by your course material", with the nearest material.
+   Ask about something the material only mentions: the course blocks plus an "Additional explanation" block (general knowledge checked by the verifier model, no citations), with LaTeX equations.
+   Ask a subject question the material does not cover: an "Outside course scope" answer. Ask something unrelated to the course: an "Outside course scope" refusal.
+   (With `TUTOR_ENRICHMENT=false`: "Not covered by your course material", with the nearest material.)
 3. **Student**: create "Asha", exam date in two weeks, language Hindi; rate topics 1-5 (intake).
 4. **Diagnostic, then a quiz** (Quiz tab): the diagnostic starts at root concepts and branches. In the quiz, pick a distractor on purpose: the feedback names the
    misconception and cites the source; mastery drops. Open the **Report**: weak concepts, the misconception, next concepts, "Practice these". Take a second quiz: no repeat.

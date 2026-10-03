@@ -1,5 +1,9 @@
 """Chat turn. SPEC §10.5: retrieve -> grounded answer -> save the exchange -> passive exposure -> micro-check.
 
+With `TUTOR_ENRICHMENT` (default on) the retrieval classifies the question and the answer may carry general knowledge
+in separate, uncited `outside` claims (SPEC §8.1). Nothing below reads those claims: exposure, the micro-check and the
+follow-up history use cited units and `source` claims only.
+
 Passive exposure (`learner_events.kind = 'passive'`) counts only units cited by shown *source* claims, so outside
 knowledge never reaches the learner model. The micro-check is a one-question `microcheck` assessment on the main
 answered concept; answering it (`POST /attempts/{id}`) is a normal observation. A refused answer has neither. For a
@@ -59,7 +63,7 @@ def chat_turn(conn: psycopg.Connection, models: Models, settings: Settings, cour
     hist = _history(conn, student_id, course_id)
     conn.execute("INSERT INTO chat_messages (student_id, course_id, role, text) VALUES (%s, %s, 'user', %s)",
                  (student_id, course_id, message))
-    found = retrieval.search(conn, models, settings, message, course_id, scope)
+    found = retrieval.search(conn, models, settings, message, course_id, scope, enrich=settings.tutor_enrichment)
     ans = grounding.answer(conn, models, settings, message, found, hist)
     conn.execute("INSERT INTO chat_messages (student_id, course_id, role, answer_id) VALUES (%s, %s, 'assistant', %s)",
                  (student_id, course_id, ans.answer_id))
