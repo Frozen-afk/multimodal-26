@@ -7,6 +7,7 @@ Thresholds are not configured here: they are calibrated per model and stored in
 the `thresholds` table. The values below are provisional fallbacks only.
 """
 
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, model_validator
@@ -20,9 +21,12 @@ PROMPT_NAMES = (
     "verify_prereqs", "answer", "verify_claims", "sufficiency", "gen_question",
     "blind_answer", "mark_keypoints", "pick_misconception", "describe_figure",
     "translate", "judge_relevance", "classify_query", "tutor_answer", "verify_enrichment",
+    "repair_lesson", "repair_equation",
 )
 # Pinned version per prompt unless PROMPT_VERSIONS says otherwise. A template edit is a new file and a bump here.
-DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 2}
+DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 3}
+# Where `node_modules/katex` lives: the frontend's own copy, so the server and the browser parse with one KaTeX.
+DEFAULT_KATEX_DIR = str(Path(__file__).resolve().parents[2] / "frontend")
 
 
 # faster-whisper accepts a size name, a local path or a Hugging Face repo id ("owner/name"); nothing else.
@@ -100,6 +104,10 @@ class Settings(BaseSettings):
     # separated general knowledge (SPEC §8.1), each general-knowledge claim checked by the verifier before it is shown.
     # false = strict course-only chat. Evaluation and assessment never enrich.
     tutor_enrichment: bool = True
+
+    # Typed math blocks of a tutor lesson are validated with KaTeX through `node` (app/mathcheck.py). If node or the
+    # package is missing the formulas are sent unchecked and the browser validates them.
+    katex_dir: str = DEFAULT_KATEX_DIR
 
     # Thresholds: use provisional values only when no calibrated row exists and
     # this flag is on. Every use records the threshold row id (SPEC §2.3).

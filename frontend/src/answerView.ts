@@ -1,5 +1,5 @@
 // How a tutor answer is laid out. Pure, so the provenance rules are tested without a browser.
-import type { Answer, Claim } from "./api";
+import type { Answer, Citation, Claim, SectionType } from "./api";
 
 export interface Section { heading: string; claims: Claim[] }
 
@@ -39,4 +39,24 @@ export function layout(a: Answer): Layout {
 export function checked(claims: Claim[]): string {
   const level = Math.min(...claims.map((c) => c.verification_level));
   return claims.length > 0 && level > 0 ? ` and checked by a second model (verification level ${level})` : "";
+}
+
+/** Heading of each lesson part. The part is typed by the backend; the wording is the frontend's. */
+export const SECTION_LABELS: Record<SectionType, string> = {
+  direct_answer: "Short answer", prerequisite_bridge: "What you need first", intuition: "The idea", core_explanation: "Explanation",
+  working_steps: "Step by step", examples: "Example", equations: "Equations", diagram_walkthroughs: "Reading the diagram",
+  comparisons: "Compared with", limitations: "Limits", common_confusions: "Common confusions", exam_summary: "For the exam",
+  next_topics: "What to study next",
+};
+
+/** The claims of one block as connected prose: one paragraph, or a numbered list for working steps (`start` = steps
+ *  already shown in the part). The claim texts are joined, never rewritten. */
+export function prose(type: SectionType, texts: string[], start = 0): string {
+  return type === "working_steps" ? texts.map((t, i) => `${start + i + 1}. ${t}`).join("\n") : texts.join(" ");
+}
+
+/** Course figures of the answer that no walkthrough already shows next to its explanation. */
+export function otherDiagrams(a: Answer): Citation[] {
+  const walked = new Set((a.lesson?.sections ?? []).flatMap((s) => s.diagrams.map((d) => d.figure.unit_id)));
+  return a.diagrams.filter((d) => !walked.has(d.unit_id));
 }

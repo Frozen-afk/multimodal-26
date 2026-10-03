@@ -15,11 +15,14 @@ import struct
 import zipfile
 import zlib
 from pathlib import Path
+from typing import get_args
 
 import pymupdf
 
 from app.ingest.media import ConversionError, Media, MediaError, MediaInfo, Transcript, Word
 from app.llm import EMBED_DIM, ChatReply
+from app.mathcheck import MathUnavailable
+from app.models import SectionType
 from app.structured import HINT_MARK
 
 STOP = {"a", "an", "the", "is", "are", "was", "of", "to", "in", "on", "and", "or", "for", "what", "how", "does", "do", "why", "which", "who", "this", "that", "it", "its", "with", "by", "as", "at", "be", "from", "can", "you", "me", "my", "i", "about", "between", "explain", "define", "mean", "means"}
@@ -48,6 +51,22 @@ class FakeEmbedder:
             n = math.sqrt(sum(x * x for x in v)) or 1.0
             out.append([x / n for x in v])
         return out
+
+
+class FakeMath:
+    """Stands in for KaTeX: a formula is invalid when its braces do not balance, it uses `\\notacommand` or it still
+    carries a `$` delimiter. `unavailable` plays a server without node."""
+
+    def __init__(self):
+        self.calls: list[list[tuple[str, bool]]] = []
+        self.unavailable = False
+
+    def errors(self, items):
+        self.calls.append(list(items))
+        if self.unavailable:
+            raise MathUnavailable("node is not installed")
+        return [None if latex.count("{") == latex.count("}") and "\\notacommand" not in latex and "$" not in latex
+                else f"KaTeX parse error in: {latex}" for latex, _ in items]
 
 
 class FakeReranker:
@@ -99,6 +118,9 @@ class FakeChat:
         self.marks_hook = None        # (points, answer, default hits) -> hits
         self.pick_hook = None         # (misconceptions: list[(id, text)], answer, default) -> dict
         self.translate_hook = None    # (claims: list[(idx, text)], default claims) -> claims list
+        self.lesson_hook = None       # (question, passages, figures: dict[id, block text], lesson dict) -> DraftLesson dict
+        self.repair_hook = None       # (claims: list[(idx, text)], default parts) -> RepairedLesson parts list
+        self.math_hook = None         # (latex, error) -> repaired latex
         self._messages: list[dict] = []
 
     @staticmethod
@@ -157,6 +179,30 @@ class FakeChat:
         if self.answer_hook:
             claims = self.answer_hook(q, passages, claims)
         return {"claims": claims}
+
+    def _DraftLesson(self, user):
+        """The tutor lesson: the claims `_DraftAnswer` would write (so `answer_hook` applies), each in the part its
+        `section` names (any other value: direct_answer). `lesson_hook` adds equations and walkthroughs."""
+        lesson: dict = {}
+        for c in self._DraftAnswer(user)["claims"]:
+            part = c.get("section") if c.get("section") in get_args(SectionType) else "direct_answer"
+            lesson.setdefault(part, []).append({k: c[k] for k in ("text", "citation_ids", "kind")})
+        if self.lesson_hook:
+            figures = dict(re.findall(r"^\[F(\d+)\] (.*?)(?=\n\n\[F|\Z)", user.split("Figures:\n", 1)[1].split("\n\nPassages:")[0], re.S | re.M))
+            lesson = self.lesson_hook(re.search(r"Question: (.*)\Z", user, re.S).group(1).strip(),
+                                      self._passages(user.split("Passages:", 1)[1]), {int(i): t for i, t in figures.items()}, lesson)
+        return lesson
+
+    def _RepairedLesson(self, user):
+        """Post-verification repair: the fake leaves every accepted claim as written unless a test says otherwise."""
+        claims = [(int(i), t) for i, t in re.findall(r"^\[(\d+)\] (.*)$", user, re.M)]
+        out = [{"idx": i, "text": t} for i, t in claims]
+        return {"parts": self.repair_hook(claims, out) if self.repair_hook else out}
+
+    def _RepairedMath(self, user):
+        """Equation repair: the fake returns the formula unchanged (so it stays invalid) unless a test says otherwise."""
+        latex, error = re.search(r"^LaTeX: (.*)$", user, re.M).group(1), re.search(r"^Parser error: (.*)$", user, re.M).group(1)
+        return {"latex": self.math_hook(latex, error) if self.math_hook else latex}
 
     def _ClaimVerdicts(self, user):
         verdicts, claims = [], []

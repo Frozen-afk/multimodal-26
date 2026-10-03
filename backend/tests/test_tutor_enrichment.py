@@ -1,15 +1,14 @@
 """SPEC §7.1, §8.1: query categories, the answer policy per category, provenance and verification of enriched blocks,
 the strict fallback when classification fails, generic exact-term evidence, LaTeX through JSON, storage and the API,
-answer structure, and the strict path that stays available. Course figures: test_figures.py."""
+and the strict path that stays available. Course figures: test_figures.py. The lesson model: test_tutor_lesson.py."""
 
 import json
-import re
 import sys
 
 import pytest
 from conftest import ROOT, concept_id, new_student, pad, run_pipeline
 
-from app import grounding, retrieval
+from app import retrieval
 from app.llm import _json_text
 from app.retrieval import norm
 
@@ -52,16 +51,16 @@ def test_mentioned_question_keeps_course_claims_and_enrichment_apart(api, bankc,
     sid = new_student(conn)
     bankc.chat.class_hook = lambda q, out: {**out, "coverage": "brief"}
     bankc.chat.answer_hook = lambda q, p, c: [
-        {**c[0], "section": "  Definition "}, {"text": EQUATION, "citation_ids": [next(iter(p))], "kind": "outside", "section": "Derivation"}]
+        {**c[0], "section": "direct_answer"}, {"text": EQUATION, "citation_ids": [next(iter(p))], "kind": "outside", "section": "working_steps"}]
     ans = chat(api, bankc, Q, student_id=sid)
     assert ans["category"] == "course_mentioned" and ans["outside_knowledge_enabled"]
     src, extra = ans["claims"]
-    assert (src["kind"], src["section"]) == ("source", "Definition") and src["citation_ids"]
-    assert (extra["kind"], extra["section"], extra["text"], extra["citation_ids"]) == ("outside", "Derivation", EQUATION, [])
+    assert (src["kind"], src["section"]) == ("source", "direct_answer") and src["citation_ids"]
+    assert (extra["kind"], extra["section"], extra["text"], extra["citation_ids"]) == ("outside", "working_steps", EQUATION, [])
     cited = conn.execute("SELECT claim_idx FROM claim_citations WHERE answer_id = %s", (ans["answer_id"],)).fetchall()
     assert {c["claim_idx"] for c in cited} == {0}                              # an enriched block never gets a course citation
     stored = conn.execute("SELECT section, disposition FROM answer_claims WHERE answer_id = %s ORDER BY idx", (ans["answer_id"],)).fetchall()
-    assert [(s["section"], s["disposition"]) for s in stored] == [("Definition", "source"), ("Derivation", "outside")]
+    assert [(s["section"], s["disposition"]) for s in stored] == [("direct_answer", "source"), ("working_steps", "outside")]
     # learner state comes from the cited course units only
     tagged = {r["concept_id"] for r in conn.execute(
         "SELECT concept_id FROM unit_concepts WHERE unit_id = ANY(%s) AND status = 'accepted'", ([c["unit_id"] for c in ans["citations"]],))}
@@ -70,7 +69,7 @@ def test_mentioned_question_keeps_course_claims_and_enrichment_apart(api, bankc,
     # ... and the next question's history carries the course claim, not the enrichment
     bankc.chat.answer_hook = None
     chat(api, bankc, "What is the learning rate?", student_id=sid)
-    prompt = [c for c in bankc.chat.calls if c["schema"] == "DraftAnswer"][-1]["user"]
+    prompt = [c for c in bankc.chat.calls if c["schema"] == "DraftLesson"][-1]["user"]
     assert "minimises a loss function" in prompt and "leftarrow" not in prompt
 
 
@@ -83,7 +82,8 @@ def test_related_question_is_answered_as_outside_the_material(api, bankc, conn):
     assert ans["citations"] == [] and ans["diagrams"] == [] and ans["micro_check"] is None and ans["verification_level"] == 0
     assert conn.execute("SELECT count(*) AS n FROM claim_citations WHERE answer_id = %s", (ans["answer_id"],)).fetchone()["n"] == 0
     assert passive_events(conn, sid) == 0
-    assert "(none)" in [c for c in bankc.chat.calls if c["schema"] == "DraftAnswer"][-1]["user"]      # no course passage reaches the generator
+    prompt = [c for c in bankc.chat.calls if c["schema"] == "DraftLesson"][-1]["user"]
+    assert "Passages:\n(none)" in prompt and "Figures:\n(none)" in prompt and "[U" not in prompt     # no course passage or figure reaches the generator
     # a generator that cites anyway is not believed
     bankc.chat.answer_hook = lambda q, p, c: [{"text": "Invented.", "citation_ids": [bankc.units[2]], "kind": "source"}]
     again = chat(api, bankc, FAR + " Again?", student_id=sid)
@@ -95,7 +95,7 @@ def test_off_topic_question_is_refused(api, bankc, conn):
     ans = chat(api, bankc, "Who won the 1966 FIFA World Cup?", student_id=sid)
     assert ans["category"] == "off_topic" and ans["refused"] and ans["refusal_reason"] == "insufficient_evidence"
     assert ans["claims"] == [] and ans["nearest"] == [] and ans["micro_check"] is None and passive_events(conn, sid) == 0
-    assert not [c for c in bankc.chat.calls if c["schema"] == "DraftAnswer"]                           # nothing was generated
+    assert not [c for c in bankc.chat.calls if c["schema"] in ("DraftAnswer", "DraftLesson")]         # nothing was generated
     assert answer_row(conn, ans)["category"] == "off_topic"
 
 
@@ -155,7 +155,7 @@ def test_strict_chat_stays_available(api, bankc, conn):
 
 # What a model writes when it does not double its backslashes. `\n`, `\t`, `\f`, `\b`, `\r` are valid JSON escapes, so
 # without care `\nabla` parses as a line break + "abla". The first `\n` is a real line break in ordinary text.
-RAW_LATEX = (r'{"claims": [{"section": "S", "text": "Line one.\nNext: $\nabla L \neq 0$, $\nu$, $\theta$, $\rho$ and '
+RAW_LATEX = (r'{"direct_answer": [{"text": "Line one.\nNext: $\nabla L \neq 0$, $\nu$, $\theta$, $\rho$ and '
              r'$$\frac{\alpha}{2} \times \beta$$\tend", "citation_ids": [], "kind": "outside"}]}')
 LATEX = "Line one.\nNext: $\\nabla L \\neq 0$, $\\nu$, $\\theta$, $\\rho$ and $$\\frac{\\alpha}{2} \\times \\beta$$\tend"
 
@@ -177,14 +177,14 @@ def test_json_text_keeps_latex_and_leaves_ordinary_text_alone():
 @pytest.mark.parametrize("raw", [RAW_LATEX, RAW_LATEX.replace("\\", "\\\\").replace("\\\\nNext", "\\nNext").replace("\\\\tend", "\\tend")],
                          ids=["single backslashes", "doubled backslashes"])
 def test_latex_survives_parsing_storage_and_the_api(api, bankc, conn, raw):
-    bankc.chat.raw_hook = lambda name: raw if name == "DraftAnswer" else None
+    bankc.chat.raw_hook = lambda name: raw if name == "DraftLesson" else None
     r = api.post("/chat", json={"course_id": bankc.cid, "message": Q})
     assert r.json()["claims"][0]["text"] == LATEX
     assert json.dumps(LATEX)[1:-1] in r.text                                                   # the wire form is plain JSON escaping
     aid = r.json()["answer_id"]
     assert conn.execute("SELECT text FROM answer_claims WHERE answer_id = %s", (aid,)).fetchone()["text"] == LATEX
     run = conn.execute("SELECT m.output FROM answers a JOIN model_runs m ON m.id = a.generator_run_id WHERE a.id = %s", (aid,)).fetchone()
-    assert run["output"]["claims"][0]["text"] == LATEX
+    assert run["output"]["direct_answer"][0]["text"] == LATEX
 
 
 # --- enriched-claim verification ---------------------------------------------------------------------------------
@@ -404,27 +404,3 @@ def test_retired_unready_and_other_course_units_are_never_protected(extra, conn)
     conn.commit()
     gone = search(extra, "what is simulated annealing?", enrich=True)
     assert gone.strong == [] and gone.category == "off_topic"
-
-
-# --- answer structure ---------------------------------------------------------------------------------------------
-
-def test_tutor_prompt_asks_for_depth_that_follows_the_question(bankc):
-    assert bankc.settings.prompt_versions["tutor_answer"] == 2
-    system = bankc.models.registry.prompts["tutor_answer"][1].split("===USER===")[0]
-    for rule in ("Depth follows the question", "no required number of blocks, sections or bullet points", "No filler",
-                 "Use a section only when it helps", "Never restate, paraphrase or summarise in an \"outside\" block",
-                 "The explanation must be complete"):
-        assert rule in system, rule
-    assert not re.search(r"\b(at least|at most|exactly|minimum|maximum)\b[^.\n]*\b(\d+|two|three|four|five)\b[^.\n]*\b(blocks?|sections?|bullets?|points?|sentences?|words?)\b", system, re.I)
-    assert not any(k in "".join(grounding.POLICY.values()).lower() for k in ("at least", "sections", "bullet"))
-
-
-def test_answers_keep_the_generators_structure_without_padding(api, bankc, conn):
-    one = chat(api, bankc, Q)                                                         # a direct question: one block, no heading
-    assert [(c["kind"], c["section"]) for c in one["claims"]] == [("source", "")]
-    assert [r["idx"] for r in claim_rows(conn, one)] == [0]                            # nothing was added or stored beside it
-    bankc.chat.answer_hook = lambda q, p, c: [{**c[0], "section": "Definition"}, outside("Step one.", "Derivation"),
-                                              outside("Step two.", "Derivation"), {**c[0], "section": "Example"}]
-    deep = chat(api, bankc, Q + " Derive it.")
-    assert [(c["kind"], c["section"], c["text"] == one["claims"][0]["text"]) for c in deep["claims"]] == [
-        ("source", "Definition", True), ("outside", "Derivation", False), ("outside", "Derivation", False), ("source", "Example", True)]

@@ -222,6 +222,6 @@ def test_history_carries_source_claims_only(client, ingest):
         client.post("/chat", json={"course_id": cid, "message": "What is the learning rate?"})
     finally:
         s.settings.allow_outside_knowledge = False
-    prompt = [c for c in s.chat.calls if c["schema"] == "DraftAnswer"][-1]["user"]
+    prompt = [c for c in s.chat.calls if c["schema"] == "DraftLesson"][-1]["user"]
     assert "user: What is gradient descent?" in prompt and "minimises a loss function" in prompt
     assert "OUTSIDE-SENTINEL" not in prompt

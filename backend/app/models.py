@@ -24,6 +24,10 @@ ClaimVerdictLabel = Literal["supported", "partial", "unsupported", "contradicted
 Disposition = Literal["source", "outside", "dropped"]
 # How a tutor question relates to the course (SPEC §7.1). None everywhere = a strict, course-only run.
 Category = Literal["course_supported", "course_mentioned", "course_related", "off_topic"]
+# Parts of a tutor lesson, in the order the student reads them (SPEC §8.2). Every part is optional.
+SectionType = Literal[
+    "direct_answer", "prerequisite_bridge", "intuition", "core_explanation", "working_steps", "examples", "equations",
+    "diagram_walkthroughs", "comparisons", "limitations", "common_confusions", "exam_summary", "next_topics"]
 
 
 class VerificationLevel(IntEnum):
@@ -287,16 +291,83 @@ class QueryClass(BaseModel):
 
 # --- Grounded answers ----------------------------------------------------------
 
-class DraftClaim(BaseModel):
-    """gen output. citation_ids must come from the retrieved set. `text` is Markdown with LaTeX in the tutor prompt."""
+class DraftPoint(BaseModel):
+    """gen output: one checkable statement. citation_ids must come from the retrieved set."""
     text: str
     citation_ids: list[int]
     kind: Literal["source", "outside"]
-    section: str = ""                # heading the block belongs under (tutor prompt only)
+
+
+class DraftClaim(DraftPoint):
+    section: str = ""                # unused by the strict `answer` prompt; a tutor lesson sets its part by code
 
 
 class DraftAnswer(BaseModel):
+    """gen output of the strict `answer` prompt."""
     claims: list[DraftClaim]
+
+
+class SymbolDef(BaseModel):
+    symbol: str                      # raw LaTeX, no delimiters
+    meaning: str
+
+
+class DraftMath(BaseModel):
+    """gen output: one formula as data, never as Markdown. `latex` is raw LaTeX without `$` delimiters."""
+    latex: str
+    explanation: str                 # what the formula says in plain words; shown alone when the LaTeX cannot be used
+    symbols: list[SymbolDef]
+    mode: Literal["inline", "display"]
+    kind: Literal["source", "outside"]
+    citation_ids: list[int]
+
+
+class DiagramComponent(BaseModel):
+    label: str                       # as it is labelled in the figure
+    role: str                        # what that part does
+
+
+class DraftDiagram(BaseModel):
+    """gen output: how to read one course figure. `figure_unit_id` must be one of the figures code listed."""
+    figure_unit_id: int
+    components: list[DiagramComponent]
+    flow: list[str]                  # how information moves through the figure, in order
+    takeaway: str                    # the one thing the learner should take from it
+
+
+class DraftLesson(BaseModel):
+    """gen output of the `tutor_answer` prompt: an adaptive lesson. Every part is optional; an unused part is empty.
+    The field order is the reading order (`SectionType`). Each point, equation and walkthrough is one claim for
+    verification (grounding.py)."""
+    direct_answer: list[DraftPoint] = []
+    prerequisite_bridge: list[DraftPoint] = []
+    intuition: list[DraftPoint] = []
+    core_explanation: list[DraftPoint] = []
+    working_steps: list[DraftPoint] = []
+    examples: list[DraftPoint] = []
+    equations: list[DraftMath] = []
+    diagram_walkthroughs: list[DraftDiagram] = []
+    comparisons: list[DraftPoint] = []
+    limitations: list[DraftPoint] = []
+    common_confusions: list[DraftPoint] = []
+    exam_summary: list[DraftPoint] = []
+    next_topics: list[DraftPoint] = []
+
+
+class RepairedPart(BaseModel):
+    idx: int                         # index of the accepted claim it rewords
+    text: str
+
+
+class RepairedLesson(BaseModel):
+    """gen output of `repair_lesson`: one rewording per accepted claim of a part that lost claims. Code requires
+    exactly one per index and re-checks every changed text."""
+    parts: list[RepairedPart]
+
+
+class RepairedMath(BaseModel):
+    """gen output of `repair_equation`: the same formula with its syntax fixed."""
+    latex: str
 
 
 class ClaimVerdict(BaseModel):
@@ -347,11 +418,54 @@ class Claim(BaseModel):
     text: str                        # the student's language once translated
     kind: Literal["source", "outside"]
     citation_ids: list[int] = []     # empty for outside claims; never touched by translation
-    section: str = ""                # heading chosen by the generator; "" = none
+    section: str = ""                # lesson part (a SectionType) of a tutor answer; "" = strict answer
     # Level of the check that let the claim through: the course-claim check for `source`, the enrichment check for an
     # `outside` claim of an enriched answer. 0 = unchecked (an `outside` claim of a strict answer).
     verification_level: VerificationLevel = VerificationLevel.UNVERIFIED
     original_text: str | None = None  # the grounded English text, set only when `text` is a translation
+
+
+class MathBlock(BaseModel):
+    """A shown formula. `claim` indexes Answer.claims: that claim carries its kind, citations and verification level."""
+    claim: int
+    latex: str | None                # raw LaTeX, no delimiters; None = it could not be made valid: show `explanation`
+    mode: Literal["inline", "display"]
+    explanation: str
+    symbols: list[SymbolDef]
+    # valid / repaired: KaTeX parsed it (after one repair run); fallback: it did not; unchecked: no KaTeX on the server.
+    status: Literal["valid", "repaired", "fallback", "unchecked"]
+    repair_run_id: int | None = None
+
+
+class DiagramWalkthrough(BaseModel):
+    """How to read one course figure. `figure` is built by code from the stored unit; the walkthrough is a verified
+    `source` claim (`claim` indexes Answer.claims) that cites the figure and the course text around it."""
+    claim: int
+    figure: Citation
+    components: list[DiagramComponent]
+    flow: list[str]
+    takeaway: str
+
+
+class LessonBlock(BaseModel):
+    """Consecutive shown claims of one provenance: rendered as one piece of connected prose."""
+    kind: Literal["source", "outside"]
+    claims: list[int]                # indexes into Answer.claims, in order
+
+
+class LessonSection(BaseModel):
+    type: SectionType
+    blocks: list[LessonBlock] = []
+    equations: list[MathBlock] = []
+    diagrams: list[DiagramWalkthrough] = []
+    repaired: bool = False           # claims were rejected here and the remaining prose was reworded (and re-checked)
+
+
+class Lesson(BaseModel):
+    """The shown structure of an enriched tutor answer. It holds no prose of its own: every block points at shown
+    claims, so provenance, citations and translation stay per claim."""
+    sections: list[LessonSection]
+    repair_run_id: int | None = None  # the `repair_lesson` run, when rejected claims left a part incomplete
 
 
 class Answer(BaseModel):
@@ -365,6 +479,7 @@ class Answer(BaseModel):
     citations: list[Citation] = []   # filled by code, not the LLM
     nearest: list[Citation] = []     # shown on refusal
     diagrams: list[Citation] = []    # course figures worth showing, built by code from stored units (never model output)
+    lesson: Lesson | None = None     # enriched tutor answers: how the shown claims form a lesson (SPEC §8.2)
     translated_to: Literal["hi"] | None = None   # claim texts are a translation of the grounded English claims
     translation_failed: bool = False             # Hindi was wanted but could not be produced: English is shown
     micro_check: "QuestionOut | None" = None

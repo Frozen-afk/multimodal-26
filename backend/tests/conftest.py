@@ -104,7 +104,7 @@ CORPUS = ROOT / "eval" / "gold" / "corpus" / "intro_ml.pdf"
 @pytest.fixture
 def stack(dsn, pool, make_settings, tmp_path):
     """Settings + Models wired to the fakes, a worker for ingest_source, and the course PDF."""
-    from fakes import FakeChat, FakeEmbedder, FakeReranker, fake_media
+    from fakes import FakeChat, FakeEmbedder, FakeMath, FakeReranker, fake_media
 
     from app.assessment.bank import make_fill_bank
     from app.ingest.crosslink import make_crosslink
@@ -123,8 +123,9 @@ def stack(dsn, pool, make_settings, tmp_path):
         parser={"kind": "parser", "name": "pymupdf", "family": "pymupdf", "version": "1"},
         job_lease_seconds=4, job_heartbeat_seconds=1, job_backoff_base_seconds=0)
     st.pool, st.chat, st.embedder, st.reranker = pool, FakeChat(), FakeEmbedder(), FakeReranker()
-    st.media = fake_media()
-    st.models = Models(st.settings, pool, chat=st.chat, embedder=st.embedder, reranker=st.reranker, media=st.media)
+    st.media, st.math = fake_media(), FakeMath()
+    st.models = Models(st.settings, pool, chat=st.chat, embedder=st.embedder, reranker=st.reranker, media=st.media,
+                       math=st.math)
     st.worker = Worker(pool, st.settings, handlers={"ingest_source": make_ingest_source(st.settings, st.models)},
                        name="test-worker")
     # the whole pipeline: ingest -> build_taxonomy -> activate_taxonomy -> fill_bank
@@ -134,7 +135,8 @@ def stack(dsn, pool, make_settings, tmp_path):
         "build_taxonomy": make_build_taxonomy(st.settings, st.models),
         "activate_taxonomy": make_activate_taxonomy(st.settings, st.models),
         "fill_bank": make_fill_bank(st.settings, st.models)})
-    st.factory = lambda s, p: Models(s, p, chat=st.chat, embedder=st.embedder, reranker=st.reranker, media=st.media)
+    st.factory = lambda s, p: Models(s, p, chat=st.chat, embedder=st.embedder, reranker=st.reranker, media=st.media,
+                                     math=st.math)
     st.pdf = CORPUS
     return st
 

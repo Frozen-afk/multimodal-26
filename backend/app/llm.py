@@ -30,6 +30,7 @@ from pydantic import BaseModel, ValidationError
 from app import registry
 from app.config import Settings
 from app.ingest.media import Media
+from app.mathcheck import KatexChecker, MathChecker
 from app.structured import mode_for, response_format, with_schema_hint
 
 log = logging.getLogger("llm")
@@ -331,6 +332,11 @@ _LATEX_ESCAPES = frozenset(_LATEX_ESCAPE_NAMES.split())
 _RAW_MATH = re.compile(r'\$\$(?:\\.|[^$"\\])+?\$\$|\$(?=[^\s$])(?:\\.|[^$"\\])*?(?<=\S)\$(?!\d)')
 
 
+# The value of a typed math field (`"latex": "..."`, `"symbol": "..."`): raw LaTeX with no `$` around it, so the whole
+# string is math.
+_RAW_LATEX_FIELD = re.compile(r'"(?:latex|symbol)"\s*:\s*"(?:\\.|[^"\\])*"')
+
+
 def _latex_escapes(span: re.Match) -> str:
     def keep(m: re.Match) -> str:
         return "\\" + m.group(0) if m.group(1) in _LATEX_ESCAPES else m.group(0)
@@ -339,15 +345,16 @@ def _latex_escapes(span: re.Match) -> str:
 
 def _json_text(text: str) -> str:
     """The JSON text of a reply, with LaTeX backslashes made safe before parsing. Nothing is repaired afterwards.
-    Inside `$...$` only: a single backslash followed by exactly a LaTeX command name that starts with b, f, n, r or t is
-    doubled, so `\\nabla`, `\\neq`, `\\nu`, `\\theta`, `\\frac` keep their backslash; `\\n` before anything else stays a
+    Inside `$...$` and inside the string of a typed math field (`"latex"`, `"symbol"`) only: a single backslash
+    followed by exactly a LaTeX command name that starts with b, f, n, r or t is doubled, so `\\nabla`, `\\neq`, `\\nu`, `\\theta`, `\\frac` keep their backslash; `\\n` before anything else stays a
     line break. Everywhere: a backslash that starts no JSON escape (`\\alpha`, `\\sum`) is doubled. Text outside math
     and JSON that is already correct (`\\\\nabla`) are left unchanged."""
     t = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()   # reasoning models (qwen3) may print their thoughts
     m = re.match(r"^```(?:json)?\s*(.*?)\s*```$", t, re.S)
     # ponytail: a real line break inside math directly followed by a word that spells a command ("$$a\nu = 1$$" meant
     # as newline + "u") is read as the command. Ask for line breaks as `\\\\` in the prompt if this is ever seen.
-    return re.sub(r"\\(.)", _escape, _RAW_MATH.sub(_latex_escapes, m.group(1) if m else t), flags=re.S)
+    t = _RAW_LATEX_FIELD.sub(_latex_escapes, _RAW_MATH.sub(_latex_escapes, m.group(1) if m else t))
+    return re.sub(r"\\(.)", _escape, t, flags=re.S)
 
 
 def structured_call(chat: ChatClient, *, model: str, messages: list[dict], schema: type[T], mode: str,
@@ -387,9 +394,11 @@ def structured_call(chat: ChatClient, *, model: str, messages: list[dict], schem
 
 class Models:
     def __init__(self, settings: Settings, pool: ConnectionPool, *, chat: ChatClient | None = None,
-                 embedder: Embedder | None = None, reranker: Reranker | None = None, media: Media | None = None):
+                 embedder: Embedder | None = None, reranker: Reranker | None = None, media: Media | None = None,
+                 math: MathChecker | None = None):
         self.settings, self.pool = settings, pool
         self._chat, self._embedder, self._reranker, self._media = chat, embedder, reranker, media
+        self.math: MathChecker = math or KatexChecker(settings.katex_dir)
         with pool.connection() as conn:
             self.registry = registry.sync(conn, settings)
 

@@ -2,7 +2,8 @@
 
 A study companion for a course made of PDFs, slide decks and lecture videos. The tutor is grounded in the uploaded material: each course claim is
 checked by a second model against the passages it cites, and each citation opens the exact page, slide or video second. Where the material is brief, the
-tutor adds general knowledge in a separate, clearly labelled, uncited block. It also builds a versioned concept map with prerequisites, quizzes from a
+tutor adds general knowledge in a separate, clearly labelled, uncited block. A tutor answer is a lesson: a short answer for a narrow question, and for a
+broad one an explanation from first principles with typed equations and walkthroughs of course figures. It also builds a versioned concept map with prerequisites, quizzes from a
 verified question bank, models what the student knows, and shows a dashboard with a revision schedule. Quizzes, grading, the learner model and evaluation use course material only.
 
 **Status.** All six slices are implemented. **Nothing has been validated with the real model stack yet**: every step marked
@@ -18,7 +19,7 @@ Every command below runs from the repository root. Steps marked **[checked]** we
 | Need | Version | Notes |
 |---|---|---|
 | Python | 3.11 (tested) or 3.12 | `>=3.11,<3.13`; not 3.13+ (torch, ctranslate2, docling wheels). `backend/.python-version` is 3.11 |
-| Node | 22.22+ or 24 | tested with 24.18.0 (react-router needs 22.22+, vite 20.19+/22.12+) |
+| Node | 22.22+ or 24 | tested with 24.18.0 (react-router needs 22.22+, vite 20.19+/22.12+). The API also runs `node` to validate tutor formulas with KaTeX (section 4, `KATEX_DIR`) |
 | PostgreSQL | 16 with `pgvector` | Docker image or your own |
 | Ollama | current | serves the LLM, vision and embedding models |
 | LibreOffice (`soffice`) | any recent | only for `.pptx` decks |
@@ -83,6 +84,7 @@ cp .env.example .env             # at the repository root; the API, worker, smok
 | `STRUCTURED_OUTPUT` | `auto` (strict JSON schema where supported, else JSON mode + validation) or `json` (always JSON mode) |
 | `VERIFY_MIN_LEVEL` | 1 self, 2 cross-model (default), 3 cross-family; startup fails if GEN/VERIFY cannot meet it |
 | `TUTOR_ENRICHMENT` | `true` (default): chat classifies each question and may add general knowledge, separately and uncited (section 8). `false`: strict course-only chat. Never affects quizzes, grading, the learner model or evaluation |
+| `KATEX_DIR` | directory whose `node_modules/katex` validates tutor formulas on the server (default: `frontend/`, so `npm ci` there is enough). Without `node` or the package the formulas are sent unchecked and validated in the browser only |
 | `ALLOW_OUTSIDE_KNOWLEDGE`, `ALLOW_PROVISIONAL_THRESHOLDS` | both `false` by default; the first applies to strict answers only; the second shows a warning in `/ready`, the logs and evaluation results |
 | `EXTRACT_FIGURES`, `MAX_VIDEO_SECONDS`, `CONVERSION_TIMEOUT_SECONDS`, `BANK_*`, `JOB_*`, `PROMPT_VERSIONS`, `LEARNER_PARAMS_VERSION` | tuning; see the comments in `.env.example` |
 
@@ -140,16 +142,22 @@ There is no authentication; do not expose the API publicly.
 
 1. **Course and upload** (Upload tab): enter a course name, *Create course*, then drop a `.pdf`, `.pptx` or `.mp4`/`.webm`/`.mkv` file. The badge goes
    `ingesting` -> `building_taxonomy` -> `filling_bank` -> `ready`; a dead job shows *Retry*. Real ingestion of PDFs, decks and video has not been run (NEEDED Phase E).
-2. **Chat**: ask a question. The tutor first decides how the question relates to the course, then answers in Markdown with LaTeX equations (rendered by KaTeX):
+2. **Chat**: ask a question. The tutor first decides how the question relates to the course, then answers with a lesson:
 
    | The question is | You get |
    |---|---|
-   | covered by the material (`course_supported`) | **From your course material**: a structured explanation; each block has citation chips that open the page region, slide or video second |
-   | only mentioned in the material (`course_mentioned`) | the course blocks, plus **Additional explanation**: general knowledge, labelled, with no course citations |
-   | about the subject but not in the material (`course_related`) | **Outside course scope**: a general-knowledge answer, labelled as beyond the uploaded material |
+   | covered by the material (`course_supported`) | a lesson built from the course; each paragraph has citation chips that open the page region, slide or video second |
+   | only mentioned in the material (`course_mentioned`) | the course paragraphs, plus boxes labelled **Additional knowledge, not from your course material**, with no course citations |
+   | about the subject but not in the material (`course_related`) | **Outside course scope**: a general-knowledge lesson, labelled as beyond the uploaded material |
    | not about the course (`off_topic`) | **Outside course scope**: a refusal |
 
-   **Course diagrams and citations** lists the course figures that belong to the answer (the stored image with its file and page; the caption is marked as an AI description) and every citation.
+   A lesson uses only the parts the question needs, in this order: short answer, what you need first, the idea, explanation, step by step, example, equations,
+   reading the diagram, compared with, limits, common confusions, for the exam, what to study next. A narrow question gets a short answer; a broad one is taught
+   from first principles. Each part reads as connected prose, but every sentence is still checked on its own: course sentences against the passages they cite,
+   additional knowledge by a second model. If a check removes a sentence, the rest of that part is reworded from the sentences that passed and checked again.
+   **Equations** are typed blocks (the formula, what it says in plain words, the meaning of each symbol), validated with KaTeX on the server and in the browser; a
+   formula that cannot be made valid is replaced by its explanation. **Reading the diagram** explains a figure of your course beside its stored image.
+   **Course diagrams and citations** lists the other course figures that belong to the answer (the stored image with its file and page; the caption is marked as an AI description) and every citation.
    General knowledge is shown only after a second model has checked it as factually correct; a block it cannot confirm is dropped. It never gets a course citation and never changes mastery, quizzes or grading. If the question cannot be classified (model error, timeout, invalid reply), that question is answered in strict course-only mode. With `TUTOR_ENRICHMENT=false` chat is strict: a question the material does not answer is refused with the nearest material.
 3. **Student** (student bar): *Create* with a name, goals, exam date and answer language (`en` or `hi`); rate topics 1-5 and *Save ratings*.
 4. **Quiz**: pick *diagnostic*, *quiz* or *exam*, a scope and a count, *Start*, answer; feedback cites the source and names misconceptions; *See the report*.
@@ -199,8 +207,10 @@ named judge; otherwise it is marked `PENDING real-model evaluation` and must not
 | `LLMError` / timeouts on the first call | Ollama is loading the model; raise `LLM_TIMEOUT_SECONDS` (or `GEN__TIMEOUT_SECONDS`). A retried job reuses the model runs that already completed |
 | `Ollama returned reasoning only, no content` / `empty content` | output budget spent or the model cannot answer: raise `GEN__NUM_PREDICT`; structured calls already send `think=false`. Treated as a provider error, not as invalid JSON |
 | `model '...' cannot chat` / `has no vision capability` | `/api/show` lists the capabilities: pick a chat model for GEN/VERIFY and a vision model for VLM |
-| An equation shows as raw `$...$` text or in red as its source | the model wrote LaTeX that KaTeX cannot parse (shown as source text on purpose), or a command outside `$...$`. Backslashes lost in JSON are handled before parsing for commands inside `$...$` (`\nabla`, `\neq`, `\nu`, `\theta`, `\frac`, ...). See NEEDED D4 |
-| `PROMPT_VERSIONS missing: ['classify_query', 'tutor_answer', 'verify_enrichment']` | an older `.env`: add `"classify_query":1,"tutor_answer":2,"verify_enrichment":1` (see `.env.example`) |
+| An equation block shows only its explanation, no formula | the LaTeX could not be parsed by KaTeX, also after one repair (`answers.lesson` → the block's `status` is `fallback`), or the browser rejected an `unchecked` one. See NEEDED D4 |
+| API log `equations not validated (the browser validates them)` | `node` or `KATEX_DIR/node_modules/katex` is missing: run `npm ci` in `frontend/` or set `KATEX_DIR`. Check with `python -m app.mathcheck '\frac{a}{b}'` (from `backend/`) |
+| A sentence shows raw `$...$` text or red LaTeX source | the model wrote a formula inside a sentence instead of an equation block; KaTeX could not parse it and shows its source on purpose. See NEEDED D4 |
+| `PROMPT_VERSIONS missing: [...]` | an older `.env`: `PROMPT_VERSIONS` must name every prompt. Since the lesson model: `"tutor_answer":3,"repair_lesson":1,"repair_equation":1` (see `.env.example`) |
 | The "Additional explanation" box is missing from an answer | every general-knowledge block is checked by the verifier and dropped unless it is confirmed; the reason is in `answer_claims.enrichment_verdict`. If the verifier call itself failed, the API log says `enrichment check failed` |
 | Chat answers are course-only although `TUTOR_ENRICHMENT=true` | the question classification failed (log: `query classification failed`; `retrievals.evidence.classification = 'failed'`), so that question was answered in strict mode |
 | `output invalid after retry` | the model broke the JSON schema twice; that item fails closed (refused or dropped, never accepted) or its job retries. Try `STRUCTURED_OUTPUT=json` or a larger model |

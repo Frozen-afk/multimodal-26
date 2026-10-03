@@ -22,7 +22,7 @@ export interface Citation {
   filename: string; page: number | null; bbox: number[] | null; t_start: number | null; t_end: number | null;
   excerpt: string; linked: number[];
 }
-// `text` is Markdown with LaTeX ($...$, $$...$$), never HTML. `section` is the heading the claim belongs under ("" = none).
+// `text` is Markdown, never HTML. `section` is the lesson part the claim belongs to ("" = a strict answer).
 // `verification_level`: level of the check that let the claim through (course-claim check for "source", the general-knowledge
 // check for "outside" in an enriched answer); 0 = unchecked. The text reaches the renderer unchanged, backslashes included.
 export interface Claim {
@@ -31,11 +31,29 @@ export interface Claim {
 }
 // null = a strict course-only answer (TUTOR_ENRICHMENT=false): no classification was made.
 export type Category = "course_supported" | "course_mentioned" | "course_related" | "off_topic";
+// A tutor lesson (models.py: Lesson). It holds no prose: `claims` are indexes into Answer.claims, which carry the text,
+// kind, citations and verification level. Parts come in reading order; a part with nothing to show is absent.
+export type SectionType =
+  | "direct_answer" | "prerequisite_bridge" | "intuition" | "core_explanation" | "working_steps" | "examples" | "equations"
+  | "diagram_walkthroughs" | "comparisons" | "limitations" | "common_confusions" | "exam_summary" | "next_topics";
+// `latex` is raw LaTeX without delimiters, backslashes as the model wrote them; null = show the explanation only.
+export interface MathBlock {
+  claim: number; latex: string | null; mode: "inline" | "display"; explanation: string;
+  symbols: { symbol: string; meaning: string }[]; status: "valid" | "repaired" | "fallback" | "unchecked"; repair_run_id: number | null;
+}
+export interface DiagramWalkthrough {
+  claim: number; figure: Citation; components: { label: string; role: string }[]; flow: string[]; takeaway: string;
+}
+export interface LessonBlock { kind: "source" | "outside"; claims: number[] }
+export interface LessonSection {
+  type: SectionType; blocks: LessonBlock[]; equations: MathBlock[]; diagrams: DiagramWalkthrough[]; repaired: boolean;
+}
+export interface Lesson { sections: LessonSection[]; repair_run_id: number | null }
 export interface Answer {
   answer_id: number | null; refused: boolean; refusal_reason: "insufficient_evidence" | "no_supported_claims" | null;
   outside_knowledge_enabled: boolean; category: Category | null; verification_level: number; claims: Claim[];
-  citations: Citation[]; nearest: Citation[]; diagrams: Citation[]; translated_to: "hi" | null; translation_failed: boolean;
-  micro_check: Question | null;
+  citations: Citation[]; nearest: Citation[]; diagrams: Citation[]; lesson: Lesson | null;
+  translated_to: "hi" | null; translation_failed: boolean; micro_check: Question | null;
 }
 
 // Assessment (mirrors models.py: QuestionOut, Graded, Report, AssessmentOut, StudentOut)

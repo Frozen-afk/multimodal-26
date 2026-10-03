@@ -1,40 +1,12 @@
 import { useState } from "react";
-import { checked, layout, sections } from "./answerView";
+import { checked, layout, otherDiagrams, sections } from "./answerView";
 import { api, ApiError, type Answer, type Citation, type Claim } from "./api";
-import { aiLabel, locationLabel } from "./citation";
 import { CitationPanel } from "./CitationPanel";
+import { Chip, Diagram, LessonView } from "./Lesson";
 import { Markdown } from "./Markdown";
 import { QuestionCard } from "./QuestionCard";
 
 type Turn = { q: string; a?: Answer; error?: string };
-
-function Chip({ c, n, onOpen }: { c: Citation; n: number; onOpen: (c: Citation) => void }) {
-  const ai = aiLabel(c);
-  return (
-    <button className={`chip ${c.origin}`} onClick={() => onOpen(c)}
-            aria-label={`Open ${c.filename} ${locationLabel(c)}${ai ? ` (${ai})` : ""}`}>
-      [{n}] {c.filename}{locationLabel(c) ? ` ${locationLabel(c)}` : ""}{ai ? ` · ${ai}` : ""}
-    </button>
-  );
-}
-
-/** A course figure: the stored crop, slide render or video frame of a retrieved unit, with its source location. The
- *  caption is the model's description of that image and says so. */
-function Diagram({ c, onOpen }: { c: Citation; onOpen: (c: Citation) => void }) {
-  const where = `${c.filename}${locationLabel(c) ? ` ${locationLabel(c)}` : ""}`;
-  return (
-    <figure className="diagram">
-      <button className="imgbtn" onClick={() => onOpen(c)} aria-label={`Open ${where}`}>
-        <img src={api.imageUrl(c.unit_id)} alt={`Course figure from ${where}`} loading="lazy" />
-      </button>
-      <figcaption>
-        <strong>{where}</strong>
-        <span className="badge ai">{aiLabel(c) ?? "From your course"}</span>
-        <span className="muted"> {c.excerpt}{c.excerpt.length >= 300 ? "…" : ""}</span>
-      </figcaption>
-    </figure>
-  );
-}
 
 function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void }) {
   const [english, setEnglish] = useState(false);   // show the grounded English text of a translated answer
@@ -90,20 +62,21 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
         </p>
       )}
       {a.translation_failed && <p className="muted" role="note">Hindi translation was not available; showing the English answer.</p>}
-      {view.course.length > 0 && (
+      {a.lesson && <LessonView a={a} english={hindi && english} lang={lang} onOpen={onOpen} />}
+      {!a.lesson && view.course.length > 0 && (
         <section className="block course" aria-label="From your course material">
           <h2>From your course material</h2>
           {blocks(view.course)}
         </section>
       )}
-      {view.extra.length > 0 && (
+      {!a.lesson && view.extra.length > 0 && (
         <section className="block outside" role="note" aria-label="Additional explanation">
           <h2>Additional explanation</h2>
           <p className="muted">General knowledge added by the tutor{checked(view.extra)}. It is not from your uploaded material and has no course citations.</p>
           {blocks(view.extra)}
         </section>
       )}
-      {view.beyond.length > 0 && (
+      {!a.lesson && view.beyond.length > 0 && (
         <section className="block outside" role="note" aria-label="Outside course scope">
           <h2>Outside course scope</h2>
           <p className="muted">Your uploaded material does not cover this. The answer below is general knowledge{checked(view.beyond)}, beyond your course, with no course citations.</p>
@@ -113,7 +86,7 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
       {(a.diagrams.length > 0 || a.citations.length > 0) && (
         <section className="block" aria-label="Course diagrams and citations">
           <h2>Course diagrams and citations</h2>
-          {a.diagrams.length > 0 && <div className="diagrams">{a.diagrams.map((c) => <Diagram key={c.unit_id} c={c} onOpen={onOpen} />)}</div>}
+          {otherDiagrams(a).length > 0 && <div className="diagrams">{otherDiagrams(a).map((c) => <Diagram key={c.unit_id} c={c} onOpen={onOpen} />)}</div>}
           <div>{a.citations.map((c, i) => <Chip key={c.unit_id} c={c} n={i + 1} onOpen={onOpen} />)}</div>
         </section>
       )}

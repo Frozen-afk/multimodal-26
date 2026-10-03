@@ -7,7 +7,7 @@ import { Markdown } from "./Markdown";
 const claim = (kind: Claim["kind"], section = "", text = "t"): Claim => ({ text, kind, section, citation_ids: [], verification_level: 3, original_text: null });
 const answer = (over: Partial<Answer>): Answer => ({
   answer_id: 1, refused: false, refusal_reason: null, outside_knowledge_enabled: true, category: "course_supported",
-  verification_level: 3, claims: [], citations: [], nearest: [], diagrams: [], translated_to: null, translation_failed: false,
+  verification_level: 3, claims: [], citations: [], nearest: [], diagrams: [], lesson: null, translated_to: null, translation_failed: false,
   micro_check: null, ...over,
 });
 const html = (text: string) => renderToStaticMarkup(<Markdown text={text} />);

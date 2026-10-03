@@ -1,7 +1,8 @@
 """Chat turn. SPEC §10.5: retrieve -> grounded answer -> save the exchange -> passive exposure -> micro-check.
 
-With `TUTOR_ENRICHMENT` (default on) the retrieval classifies the question and the answer may carry general knowledge
-in separate, uncited `outside` claims (SPEC §8.1). Nothing below reads those claims: exposure, the micro-check and the
+With `TUTOR_ENRICHMENT` (default on) the retrieval classifies the question and the answer is a typed lesson
+(`Answer.lesson`, SPEC §8.2) that may carry general knowledge in separate, uncited `outside` claims (SPEC §8.1).
+Nothing below reads those claims or the lesson structure: exposure, the micro-check and the
 follow-up history use cited units and `source` claims only.
 
 Passive exposure (`learner_events.kind = 'passive'`) counts only units cited by shown *source* claims, so outside

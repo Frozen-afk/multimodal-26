@@ -187,6 +187,12 @@ BEGIN
     EXCEPTION WHEN check_violation THEN NULL;
     END;
 END $$;
+-- Tutor lessons (0007): a dropped claim has no reworded text; a shown one may
+INSERT INTO answer_claims (answer_id, idx, text, proposed_kind, disposition, enrichment_verdict, shown_text)
+    SELECT max(id), 905, 'as written', 'outside', 'outside', 'supported', 'as reworded' FROM answers;
+SELECT pg_temp.expect_error($$INSERT INTO answer_claims (answer_id, idx, text, proposed_kind, disposition, shown_text)
+    SELECT max(id), 906, 'x', 'outside', 'dropped', 'y' FROM answers$$, 'check constraint');
+UPDATE answers SET lesson = '{"sections": []}', repair_run_id = (SELECT min(id) FROM model_runs) WHERE id = (SELECT max(id) FROM answers);
 INSERT INTO verifications (id, target_kind, verifier_run_id, verifier_model_id, verifier_family, passed)
     SELECT 900, 'enriched_claims', verifier_run_id, verifier_model_id, verifier_family, true FROM verifications ORDER BY id LIMIT 1;
 SELECT pg_temp.expect_error($$INSERT INTO verifications (id, target_kind, verifier_run_id, verifier_model_id, verifier_family, passed)

@@ -6,6 +6,8 @@ Single source of truth for everything still required after Slices 1–6. Written
 **Updated 2026-10-03 (uncommitted) for the enriched tutor** (SPEC §7.1, §8.1; `PROGRESS.md` → "Enriched tutor"): chat now classifies each question and may add general knowledge. New items: D4, I6, K5, L5, P15–P19; D1/D2 tables, B1 and B3 updated. Everything in it is tested with fakes only.
 
 **Updated again 2026-10-03 (uncommitted), "Enriched tutor: verification and hardening"** (`PROGRESS.md`): general-knowledge claims are now verified before they are shown (P18 closed in code, quality pending in I6), a failed classification falls back to strict mode, LaTeX backslashes including `\nabla` / `\neq` / `\nu` survive JSON (P16 closed in code, D4 still pending on real models), exact-term protection also covers exact phrases, headings and source titles (P15 narrowed), and the tutor prompt is `tutor_answer.v2`. New prompt `verify_enrichment.v1`, migration `0006`. Still fakes only: every real-model item below stays pending.
+**Updated again 2026-10-03 (uncommitted), "Tutor lessons"** (`PROGRESS.md`; SPEC §8.2): an enriched answer is now a typed lesson (optional parts, claim-level verification under section-level prose, post-verification repair, typed math blocks validated with KaTeX, diagram walkthroughs on trusted figure units). Prompt `tutor_answer.v3`, new prompts `repair_lesson.v1` and `repair_equation.v1`, migration `0007`, new setting `KATEX_DIR`. New items: P20–P24; D1/D2 tables, D4, I6, K5, L5, B3 updated. Fakes only: whether a real model writes a coherent beginner lesson, valid LaTeX or a useful walkthrough is **unknown** and stays pending (I6, D4, L5).
+
 Follow the phases in order. Each item can be executed without reading chat history.
 
 ## Test stack and the two validation tracks
@@ -177,7 +179,7 @@ Listed in Phase R. None is required for release.
 
 **B1 — Backend suite** · blocker · infra · done-auto (recorded elsewhere; re-run required here)
 - *Procedure:* `cd backend && TEST_DATABASE_URL=... PGHOST=... PGUSER=postgres pytest -q`.
-- *Evidence:* summary line. *Done when:* the count recorded in `PROGRESS.md` → "Enriched tutor" (or more) passed, 0 failed, 0 skipped.
+- *Evidence:* summary line. *Done when:* the count recorded in `PROGRESS.md` → "Tutor lessons" (691, or more) passed, 0 failed. One test (`test_real_katex_decides_what_is_valid`) is skipped when node or `frontend/node_modules/katex` is missing: run `npm ci` in `frontend/` first so that 0 are skipped.
 
 **B2 — Lint, learner self-check, gold verify** · blocker · infra · done-auto
 - *Procedure:* `ruff check . ../eval && python -m app.learner && python ../eval/gold/build.py verify`.
@@ -185,7 +187,7 @@ Listed in Phase R. None is required for release.
 
 **B3 — Frontend checks** · blocker · infra · done-auto
 - *Procedure:* `cd frontend && npm ci && npm run typecheck && npm test && npm run build`.
-- *Done when:* clean, 59+ tests pass, build ok.
+- *Done when:* clean, 68+ tests pass, build ok. `frontend/node_modules/katex` must exist for the server-side formula check (`python -m app.mathcheck '\frac{a}{b}'` from `backend/` prints `ok`).
 
 ## Phase C — Model and tool smoke tests
 
@@ -232,8 +234,10 @@ Listed in Phase R. None is required for release.
 | translate | TranslatedClaims | strict | |
 | judge_relevance | RelevanceVerdicts | strict | |
 | classify_query | QueryClass | strict | enum + boolean |
-| tutor_answer | DraftAnswer | strict | same schema as `answer` plus `section`; LaTeX backslashes: see D4 |
+| tutor_answer | DraftLesson | strict | 13 required arrays, three item types via `$defs`; the largest schema of the app, so the most likely to hit a grammar limit; LaTeX backslashes: see D4 |
 | verify_enrichment | FactVerdicts | strict | idx + enum |
+| repair_lesson | RepairedLesson | strict | idx + text |
+| repair_equation | RepairedMath | strict | one string |
 
 - *Not verified:* that a real Ollama version accepts each strict schema, enforces `minLength`/`maxItems`/`minimum`, or ignores `strict`; that the 1000 bound is right; qwen3 behaviour with native `format` + `think=false` on the real stack (**FIXED in code 2026-10-02**: Ollama chat uses native `/api/chat`, `think=false`, schema in `format`; the earlier `/v1` path was confirmed to ignore `/no_think` and return empty content; the live re-run through the app is still **unvalidated** — see D1b).
 - *Procedure:* for each schema run the smoke test or one `Models.complete`; record accepted? first-try valid? per mode; if Ollama rejects a strict schema, add it to the fallback (tighten `unsupported()`), or set `STRUCTURED_OUTPUT=json`.
@@ -266,7 +270,9 @@ Listed in Phase R. None is required for release.
 | `translate` | gen | `TranslatedClaims` | see Phase K |
 | `judge_relevance` | judge | `RelevanceVerdicts` | agreement with a human on 20 items |
 | `classify_query` | verify | `QueryClass` | see I6: `full` / `brief` / `none` and `related` against a human label |
-| `tutor_answer` (v2) | gen | `DraftAnswer` | see I6: depth follows the question, no padding and no fixed number of sections, `outside` blocks do not repeat `source` blocks, `source` blocks cite real passages, LaTeX valid, every symbol explained |
+| `tutor_answer` (v3) | gen | `DraftLesson` | see I6: a narrow question stays short, a broad one is taught from first principles, unused parts are empty, the points of a part read as one explanation, no formula inside a point, `outside` points do not repeat `source` points, `source` points cite real passages, equations valid with every symbol explained, walkthroughs use listed figure ids and do not paraphrase the description |
+| `repair_lesson` | gen | `RepairedLesson` | one text per idx, nothing added or removed, only links and references changed |
+| `repair_equation` | gen | `RepairedMath` | the same formula, valid in KaTeX, raw LaTeX without delimiters |
 | `verify_enrichment` | verify | `FactVerdicts` | see I6: wrong general-knowledge blocks are rejected, correct ones are not; one verdict per idx |
 
 **D3 — Determinism and reuse** · required · infra · unvalidated
@@ -276,8 +282,9 @@ Listed in Phase R. None is required for release.
 
 **D4 — LaTeX through JSON with real models** · required · infra + human · unvalidated (the JSON handling is tested with fakes only)
 - *Why:* tutor answers carry LaTeX inside JSON strings. A model that writes `\frac` instead of `\\frac` produces an invalid escape or, for commands starting with `b f n r t`, a valid one that parses to a control character. `llm._json_text` handles both before parsing: inside `$...$` a single backslash followed by exactly a known LaTeX command name is doubled (`\nabla`, `\neq`, `\nu`, `\theta`, `\rho`, `\frac`, `\beta`), and any invalid escape is doubled anywhere. Nothing is repaired after parsing. Known limits: a command outside `$...$` that starts with `b f n r t` is not protected; a real line break inside math directly followed by a word that spells a command (`$$a\nu = 1$$` meant as a break + `u`) is read as the command; the command list is finite. Whether strict (grammar-constrained) decoding makes qwen3 double its backslashes is unknown.
-- *Procedure:* 30 real chat answers that need equations (fractions, Greek letters, matrices, `\nabla`, `\neq`); read the raw `model_runs.output` and the rendered answer. Count: invalid-after-retry, repaired, visibly broken formulas.
-- *Done when:* broken-formula rate recorded and accepted, or the handling / prompt (`tutor_answer.v3`) is changed with a test.
+- *Typed math blocks (SPEC §8.2):* formulas are now `latex` / `symbol` fields of the lesson, protected by the same pass over the whole field (no `$` needed), validated with KaTeX on the server (`KATEX_DIR`, node) and again in the browser, repaired once (`repair_equation`), else replaced by the explanation. Unknown on real models: how often qwen3 still writes a formula inside a point's text (then the old `$...$` path applies), how often the repair succeeds, whether the "explanation" is really understandable without the formula, and whether a multi-line formula (`\\` line breaks, `aligned`) survives a model that writes single backslashes (`\\` then parses to one backslash).
+- *Procedure:* 30 real chat answers that need equations (fractions, Greek letters, matrices, `\nabla`, `\neq`, an aligned derivation); read the raw `model_runs.output` and the rendered answer. From `answers.lesson` count the `status` of every math block (`valid`, `repaired`, `fallback`, `unchecked`), formulas left inside point texts, and visibly broken formulas.
+- *Done when:* the fallback rate and the broken-formula rate are recorded and accepted, or the handling / prompt (`tutor_answer.v4`, `repair_equation.v2`) is changed with a test. `unchecked` must be 0 on the demo machine (node and `frontend/node_modules/katex` present).
 
 ## Phase E — Real ingestion
 
@@ -395,7 +402,7 @@ Current calibration files are synthetic (C5). The calibrate tool and splits are 
 **I6 — Enriched tutor validation** · blocker for the tutor claim · human + infra · missing
 - *Why:* `POST /chat` now runs the enriched path (SPEC §7.1, §8.1). No evaluation measures it: `rag_eval` and calibration use the strict path on purpose, so I2–I4 say nothing about categories or enrichment. Fake models prove plumbing only.
 - *Prereqs:* E, F, G4 (the `sufficiency` threshold still gates coverage).
-- *Procedure:* on the real course write ≥ 60 questions with a human category label (≥ 12 per category; `course_mentioned` = the material names the topic in one or two places). Run chat; record the confusion matrix of `retrievals.category` and of the final `answers.category`. A subject reviewer reads ≥ 40 answers: every `source` block backed by its chips; every `outside` block correct and really absent from the material; equations right and symbols explained; no course citation on general knowledge; diagrams belong to the answer. Record how often strong exact-term evidence overrode the verifier (`evidence.coverage = 'none'` with `category = 'course_mentioned'`) and whether that was right. **Enriched-claim check:** for every general-knowledge block the generator wrote, a subject reviewer labels it correct / wrong; record the `verify_enrichment` confusion matrix (wrong blocks shown, correct blocks dropped) from `answer_claims.enrichment_verdict`, and how often the check failed closed (`enrichment_verification_id IS NULL`). **Classification failures:** count `retrievals.evidence->>'classification' = 'failed'` and confirm each was answered strictly. **Exact terms:** for `evidence.exact_terms`, record how often a phrase / heading / title match was right, and how often a common phrase protected irrelevant units. **Answer quality:** the reviewer marks padding, forced sections, missing steps and `outside` blocks that repeat course blocks.
+- *Procedure:* on the real course write ≥ 60 questions with a human category label (≥ 12 per category; `course_mentioned` = the material names the topic in one or two places). Run chat; record the confusion matrix of `retrievals.category` and of the final `answers.category`. A subject reviewer reads ≥ 40 answers: every `source` block backed by its chips; every `outside` block correct and really absent from the material; equations right and symbols explained; no course citation on general knowledge; diagrams belong to the answer. Record how often strong exact-term evidence overrode the verifier (`evidence.coverage = 'none'` with `category = 'course_mentioned'`) and whether that was right. **Enriched-claim check:** for every general-knowledge block the generator wrote, a subject reviewer labels it correct / wrong; record the `verify_enrichment` confusion matrix (wrong blocks shown, correct blocks dropped) from `answer_claims.enrichment_verdict`, and how often the check failed closed (`enrichment_verification_id IS NULL`). **Classification failures:** count `retrievals.evidence->>'classification' = 'failed'` and confirm each was answered strictly. **Exact terms:** for `evidence.exact_terms`, record how often a phrase / heading / title match was right, and how often a common phrase protected irrelevant units. **Lesson quality (SPEC §8.2):** on ≥ 20 broad and ≥ 20 narrow questions the reviewer marks: a narrow question answered with more than it needs; a broad one that skips a prerequisite, uses a term before defining it or misses a step; parts filled for show; points that do not read as one explanation when joined; additional knowledge that repeats course points. **Repair:** for every answer with `answers.repair_run_id`, read `answer_claims.text` against `shown_text`: did the rewording add or lose meaning (the re-check is the verifier's judgement, P20), and does the part read coherently now; count repairs ignored by code and why (API log `lesson repair`). **Walkthroughs:** for ≥ 15 answers with a course figure: the walkthrough matches the image, adds something to the stored description, and the cited surrounding text is really about that figure; count walkthroughs dropped by code (unlisted id, copied description) and by the verifier.
 - *Evidence:* the labelled file (frozen like other gold), the confusion matrices, the reviewer's sheet.
 - *Done when:* off-topic recall and `course_related`-vs-`course_mentioned` accuracy recorded; no general-knowledge block shown as course material in the sample; wrong `outside` blocks counted and the rate accepted or the prompt bumped. The rate of wrong general-knowledge blocks that passed `verify_enrichment` is recorded and accepted, or the prompt is bumped.
 
@@ -433,7 +440,8 @@ Current calibration files are synthetic (C5). The calibrate tool and splits are 
 
 **K5 — Hindi with enriched answers** · required · human · unvalidated
 - *Why:* `translate.v1` was written for one-sentence course claims. It now receives multi-line Markdown blocks with LaTeX, including general-knowledge blocks. The guards (Devanagari present, numbers kept, no labels) still apply and fail closed to English; nothing checks that LaTeX survived.
-- *Done when:* 20 enriched answers translated on the real stack: formulas intact, sections readable; or the translate prompt is bumped (v2) or enriched blocks are left in English.
+- *Lesson model:* translation is still per shown claim, so lesson prose is translated and the lesson structure is unchanged. The typed fields of a math block (explanation, symbol meanings) and of a diagram walkthrough (components, flow, takeaway) are **not** translated: a Hindi lesson shows them in English (P23).
+- *Done when:* 20 enriched answers translated on the real stack: formulas intact, parts readable; or the translate prompt is bumped (v2), the typed fields are translated too, or enriched blocks are left in English.
 
 **K4 — Rendering** · required · infra · unvalidated
 - *Done when:* Devanagari renders in the browser and in the demo recording (fonts from A5).
@@ -448,7 +456,8 @@ Last browser run was Slice 1 only. Screens since then were checked by typecheck,
 - *Done when:* all flows of `docs/demo.md` work by hand.
 
 **L5 — Tutor rendering in a browser** · blocker · infra + human · unvalidated (node tests of the renderer only; no browser was available)
-- *Procedure:* in Chrome and Firefox, ask one question per category. Check: the four blocks and their labels; section headings; inline and display KaTeX; a long display equation, a wide matrix, a table and a code block at 360 px width (each scrolls inside its box, the page does not scroll sideways); KaTeX fonts load (`katex.min.css` is bundled); a diagram shows its image, file and page, and its "AI description" label, and opens the citation panel; dark mode contrast; Hindi + "Show English" on a Markdown answer; an answer containing `<script>` or a Markdown image shows neither.
+- *Lesson rendering (SPEC §11.2):* one narrow and one broad question per category. Check: part headings in reading order; each block is one paragraph; the "Additional knowledge" box inside a part and its level; chips under course paragraphs open the citation panel; numbered working steps; a display and an inline math block, its explanation and symbol list; a block with `status: fallback` shows only the explanation; a diagram walkthrough beside its figure at 1280 px and stacked at 360 px; the figure opens the citation panel and is not repeated in "Course diagrams and citations"; the outside-scope box for a `course_related` lesson.
+- *Procedure:* in Chrome and Firefox, ask one question per category. Check: the four blocks and their labels (strict answers); section headings; inline and display KaTeX; a long display equation, a wide matrix, a table and a code block at 360 px width (each scrolls inside its box, the page does not scroll sideways); KaTeX fonts load (`katex.min.css` is bundled); a diagram shows its image, file and page, and its "AI description" label, and opens the citation panel; dark mode contrast; Hindi + "Show English" on a Markdown answer; an answer containing `<script>` or a Markdown image shows neither.
 - *Done when:* screenshots per case, console free of errors.
 
 **L2 — Automated browser smoke test** · required · code · missing
@@ -547,13 +556,19 @@ Each needs a decision (fix with code + test, or accept and document in README "L
 | P18 | General-knowledge blocks are now shown only when a separate verifier run judges them factually `supported` (SPEC §8.1), fail closed. Open: the check is the verifier model's own knowledge, not a source; its error rate is unmeasured (I6); a verifier outage silently removes all enrichment (logged, course blocks still shown) | required | human (I6) |
 | P19 | Course diagrams need an extracted figure unit with a stored image (`EXTRACT_FIGURES=true`) that reached the final retrieved set; a relevant figure on the cited page that was not retrieved is not shown | optional | code |
 
+| P20 | Lesson repair (SPEC §8.2) runs only when a prose part lost a claim; a part that became incoherent for another reason (a rejected equation it refers to, a dropped walkthrough) is not detected. A rewording is accepted on code rules (same indexes, numbers and LaTeX tokens kept, no passage label) plus the verifier's re-check; nothing else checks that the meaning is unchanged. Its quality is unmeasured (I6) | required | human (I6) |
+| P21 | The server-side KaTeX check needs `node` and `frontend/node_modules/katex` on the API host (`KATEX_DIR`). Without them every formula is `unchecked` and only the browser validates (it falls back to the explanation). One `node` process per answer with formulas; latency unmeasured (M4) | required | infra |
+| P22 | Diagram walkthroughs: only a word-for-word copy of the stored description is refused by code, a paraphrase that adds nothing is the prompt's job; the surrounding text is "same page or slide, first 3 units" (or the keyframe's transcript unit), which on a dense page may not be about the figure; a figure must be in the final retrieved set and have a stored image (as P19) | required | human (I6) |
+| P23 | Hindi lessons: prose is translated, the typed fields of math blocks and walkthroughs stay English (K5) | required | human / code |
+| P24 | A lesson can add generator and verifier calls to a chat turn: one `repair_equation` per invalid formula, one `repair_lesson` plus up to two re-checks when a claim was rejected. Latency unmeasured (M4); with P17 | required | infra |
+
 ## Phase Q — Final release and acceptance criteria
 
 Release only when **all** are true:
 
 1. Every `blocker` item above is done with evidence; every `required` item is done or explicitly accepted in Phase P / release notes.
 2. Phase B passes on the release commit; git tree clean; release tagged (e.g. `v1.0.0`).
-3. SPEC §14 "done when" for slices 1–6 demonstrated with **real** models on the real course (PDF + PPTX + video), and the enriched tutor validated (I6 including the enriched-claim check, D4, L5).
+3. SPEC §14 "done when" for slices 1–6 demonstrated with **real** models on the real course (PDF + PPTX + video), and the enriched tutor validated (I6 including the enriched-claim check and lesson quality, D4, L5).
 4. (Track 2, needs the judge) `eval/results/rag_*.json` and `simulate_*.json` from the release commit: provider real, split heldout, no provisional thresholds, manifest hashes match, judge named; adaptive vs baselines reported with CIs whatever the outcome.
 5. Human claim labels, question review, Hindi review and taxonomy scan exist with reviewer names and dates.
 6. README "Validation status" and `docs/evaluation.md` updated with the real numbers and limitations; no fake-provider number quoted as performance.

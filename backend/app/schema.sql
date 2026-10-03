@@ -138,12 +138,14 @@ CREATE TABLE public.answer_claims (
     section text DEFAULT ''::text NOT NULL,
     enrichment_verdict text,
     enrichment_verification_id integer,
+    shown_text text,
     CONSTRAINT answer_claims_check CHECK (((disposition <> 'source'::text) OR (verdict = 'supported'::text))),
     CONSTRAINT answer_claims_disposition_check CHECK ((disposition = ANY (ARRAY['source'::text, 'outside'::text, 'dropped'::text]))),
     CONSTRAINT answer_claims_enrichment_check CHECK (((enrichment_verdict IS NULL) OR (enrichment_verdict = 'supported'::text) OR (disposition = 'dropped'::text))),
     CONSTRAINT answer_claims_enrichment_run_check CHECK (((enrichment_verification_id IS NULL) OR (enrichment_verdict IS NOT NULL))),
     CONSTRAINT answer_claims_enrichment_verdict_check CHECK ((enrichment_verdict = ANY (ARRAY['supported'::text, 'unsupported'::text, 'contradicted'::text]))),
     CONSTRAINT answer_claims_proposed_kind_check CHECK ((proposed_kind = ANY (ARRAY['source'::text, 'outside'::text]))),
+    CONSTRAINT answer_claims_shown_text_check CHECK (((shown_text IS NULL) OR (disposition <> 'dropped'::text))),
     CONSTRAINT answer_claims_verdict_check CHECK ((verdict = ANY (ARRAY['supported'::text, 'partial'::text, 'unsupported'::text, 'contradicted'::text])))
 );
 
@@ -158,6 +160,8 @@ CREATE TABLE public.answers (
     translation_run_id bigint,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     category text,
+    lesson jsonb,
+    repair_run_id bigint,
     CONSTRAINT answers_category_check CHECK ((category = ANY (ARRAY['course_supported'::text, 'course_mentioned'::text, 'course_related'::text, 'off_topic'::text]))),
     CONSTRAINT answers_check CHECK ((refused = (refusal_reason IS NOT NULL))),
     CONSTRAINT answers_check1 CHECK (((generator_run_id IS NULL) OR (refusal_reason IS DISTINCT FROM 'insufficient_evidence'::text))),
@@ -1216,6 +1220,9 @@ ALTER TABLE ONLY public.answer_claims
 
 ALTER TABLE ONLY public.answers
     ADD CONSTRAINT answers_generator_run_id_fkey FOREIGN KEY (generator_run_id) REFERENCES public.model_runs(id);
+
+ALTER TABLE ONLY public.answers
+    ADD CONSTRAINT answers_repair_run_id_fkey FOREIGN KEY (repair_run_id) REFERENCES public.model_runs(id);
 
 ALTER TABLE ONLY public.answers
     ADD CONSTRAINT answers_retrieval_id_fkey FOREIGN KEY (retrieval_id) REFERENCES public.retrievals(id) ON DELETE CASCADE;

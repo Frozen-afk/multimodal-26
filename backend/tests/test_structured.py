@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from app import registry
-from app.config import PROMPT_NAMES
+from app.config import DEFAULT_PROMPT_VERSIONS, PROMPT_NAMES
 from app.llm import ChatReply, InvalidOutput, LLMError
 from app.models import EdgeVerdicts
 from app.structured import (
@@ -44,8 +44,13 @@ SAMPLES = {
     "translate": {"claims": [{"idx": 0, "text": "x"}]},
     "judge_relevance": {"verdicts": [{"idx": 0, "relevant": True}]},
     "classify_query": {"coverage": "brief", "related": True},
-    "tutor_answer": {"claims": [{"text": "$x^2$", "citation_ids": [1], "kind": "source", "section": "Definition"}]},
+    "tutor_answer": {"direct_answer": [{"text": "t", "citation_ids": [1], "kind": "source"}],
+                     "equations": [{"latex": "x^2", "explanation": "x squared", "symbols": [{"symbol": "x", "meaning": "a number"}],
+                                    "mode": "inline", "kind": "outside", "citation_ids": []}],
+                     "diagram_walkthroughs": [{"figure_unit_id": 1, "components": [{"label": "a", "role": "r"}], "flow": ["f"], "takeaway": "t"}]},
     "verify_enrichment": {"verdicts": [{"idx": 0, "verdict": "supported"}]},
+    "repair_lesson": {"parts": [{"idx": 0, "text": "t"}]},
+    "repair_equation": {"latex": "x^2"},
 }
 # The audit's verdict per prompt: strict unless the schema has a free-form object or an oversized bound.
 JSON_ONLY = {"gen_question", "describe_figure"}
@@ -64,7 +69,7 @@ class Stub:
 
 
 def variables(prompt: str) -> dict[str, str]:
-    template = registry.prompt_path(prompt, 1).read_text()
+    template = registry.prompt_path(prompt, DEFAULT_PROMPT_VERSIONS[prompt]).read_text()
     return dict.fromkeys(re.findall(r"\{\{(\w+)\}\}", template), "x")
 
 
