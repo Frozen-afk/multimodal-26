@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { BrowserRouter, NavLink, Route, Routes } from "react-router";
+import { BrowserRouter, NavLink, Route, Routes, useLocation } from "react-router";
 import { api, type CourseSummary } from "./api";
 import { Chat } from "./Chat";
 import { CourseBar } from "./CourseBar";
@@ -12,6 +12,18 @@ import { Report } from "./Report";
 import { StudentBar } from "./StudentBar";
 import { TaxonomyReview } from "./TaxonomyReview";
 import { Upload } from "./Upload";
+
+const NAV = [
+  ["/", "▤", "Course library"], ["/chat", "✧", "Study with a tutor"], ["/quiz", "◎", "Practice & assess"],
+  ["/dashboard", "↗", "Your progress"], ["/flashcards", "▢", "Flashcards"], ["/map", "⬡", "Course map"],
+  ["/review", "✎", "Taxonomy review"],
+] as const;
+
+function Crumb() {
+  const { pathname } = useLocation();
+  const label = pathname.startsWith("/report") ? "Report" : NAV.find(([to]) => to === pathname)?.[2];
+  return <div className="breadcrumb">YOUR LEARNING SPACE <span>/</span> <span>{label}</span></div>;
+}
 
 function loadStudent(): number | null {
   try {
@@ -52,17 +64,23 @@ export function App() {
   };
   return (
     <BrowserRouter>
-      <nav>
-        <NavLink to="/" end>Upload</NavLink>
-        <NavLink to="/chat">Chat</NavLink>
-        <NavLink to="/quiz">Quiz</NavLink>
-        <NavLink to="/dashboard">Dashboard</NavLink>
-        <NavLink to="/flashcards">Flashcards</NavLink>
-        <NavLink to="/map">Course map</NavLink>
-        <NavLink to="/review">Review</NavLink>
-      </nav>
-      <main>
-        <CourseBar courses={courses} courseId={courseId} onSelect={choose} />
+      <aside className="sidebar">
+        <NavLink className="brand" to="/">◈ <span>Course<br />Companion</span></NavLink>
+        <div className="eyebrow">Your workspace</div>
+        <nav aria-label="Main navigation">
+          {NAV.map(([to, icon, label]) => <NavLink key={to} to={to} end>{icon} &nbsp; {label}</NavLink>)}
+        </nav>
+        <div className="sidebar-bottom">
+          <span className="dot" /> Models on your hardware
+          <p>Every explanation starts<br />with your course material.</p>
+        </div>
+      </aside>
+      <div className="page">
+        <header className="topbar">
+          <Crumb />
+          <CourseBar courses={courses} courseId={courseId} onSelect={choose} />
+        </header>
+        <main>
         <StudentBar courseId={courseId} studentId={studentId} onStudent={chooseStudent} />
         <Routes>
           <Route path="/" element={<Upload courseId={courseId} courses={courses} error={coursesError} notice={notice}
@@ -75,7 +93,9 @@ export function App() {
           <Route path="/review" element={<TaxonomyReview courseId={courseId} />} />
           <Route path="/map" element={<CourseMap courseId={courseId} studentId={studentId ?? undefined} />} />
         </Routes>
-      </main>
+        </main>
+        <footer>Built around your material. Shaped by your understanding.</footer>
+      </div>
     </BrowserRouter>
   );
 }

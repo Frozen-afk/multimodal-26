@@ -57,7 +57,7 @@ export function CourseMap({ courseId, studentId }: { courseId: number | null; st
     finally { setBusy(false); }
   };
 
-  if (courseId === null) return <p className="muted">Create a course on the Upload tab first.</p>;
+  if (courseId === null) return <p className="muted">Create a course in the Course library first.</p>;
   const picked = tax?.concepts.find((c) => c.id === selected);
   const s = tax?.stats;
   return (

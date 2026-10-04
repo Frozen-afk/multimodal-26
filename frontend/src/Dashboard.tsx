@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api, ApiError, type Dashboard as Data } from "./api";
 import { CourseMap } from "./CourseMap";
+import { PageHeading } from "./PageHeading";
 import { dueLabel, groupByDay, planMessage, STATUS_TEXT } from "./dashboardLogic";
 import { percent } from "./quizLogic";
 
@@ -28,7 +29,7 @@ export function Dashboard({ courseId, studentId, onChanged }: {
   }, [courseId, studentId, minutes]);
   useEffect(() => { void load(); }, [load]);
 
-  if (courseId === null) return <p className="muted">Create a course on the Upload tab first.</p>;
+  if (courseId === null) return <p className="muted">Create a course in the Course library first.</p>;
   if (studentId === null) return <p className="muted">Pick or create a student above to see a dashboard.</p>;
 
   async function savePlan(patch: { exam_date?: string | null; language?: "en" | "hi" }) {
@@ -42,11 +43,13 @@ export function Dashboard({ courseId, studentId, onChanged }: {
   const now = new Date();
   return (
     <section>
-      <h1>Dashboard{data ? ` · ${data.student.name}` : ""}</h1>
+      <PageHeading eyebrow="See what’s taking shape" title={<>Small steps.<br /><em>Visible progress.</em></>}>
+        Mastery estimates follow graded evidence, with room for uncertainty.
+      </PageHeading>
       {error && <p role="alert" className="error">{error}</p>}
       {data && (
         <>
-          <p className="muted">{data.course_name}, taxonomy version {data.taxonomy_version}. Viewing this page changes nothing in your learner model.</p>
+          <p className="muted">{data.student.name} · {data.course_name}, taxonomy version {data.taxonomy_version}. Viewing this page changes nothing in your learner model.</p>
 
           <fieldset>
             <legend>Plan and language</legend>

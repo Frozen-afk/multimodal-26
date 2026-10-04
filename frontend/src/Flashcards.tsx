@@ -28,7 +28,7 @@ export function Flashcards({ courseId, studentId }: { courseId: number | null; s
       .catch((e: Error) => { setCards([]); setError(e.message); });
   }, [courseId, studentId, topic]);
 
-  if (courseId === null) return <p className="muted">Create a course on the Upload tab first.</p>;
+  if (courseId === null) return <p className="muted">Create a course in the Course library first.</p>;
   if (studentId === null) return <p className="muted">Pick or create a student above.</p>;
   const card = cards[index];
   const go = (d: number) => { setIndex((i) => Math.min(cards.length - 1, Math.max(0, i + d))); setShown(false); };

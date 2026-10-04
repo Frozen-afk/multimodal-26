@@ -47,7 +47,7 @@ export function TaxonomyReview({ courseId }: { courseId: number | null }) {
   }, [courseId]);
   useEffect(() => { void load(); }, [load]);
 
-  if (courseId === null) return <p className="muted">Create a course on the Upload tab first.</p>;
+  if (courseId === null) return <p className="muted">Create a course in the Course library first.</p>;
   const names = new Map((tax?.concepts ?? []).map((c) => [c.id, c.name]));
   const locked = candidate !== null || (tax?.pending_version ?? null) !== null;
   const topics = (tax?.concepts ?? []).filter((c) => c.kind === "topic");

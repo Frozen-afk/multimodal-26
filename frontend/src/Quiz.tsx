@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { api, type AssessmentOut, type Citation, type Course, type Graded, type QType, type Question, type Taxonomy } from "./api";
 import { CitationPanel } from "./CitationPanel";
+import { PageHeading } from "./PageHeading";
 import { QuestionCard } from "./QuestionCard";
 import { buildScope, type ScopeMode, toggle, typeMix } from "./quizLogic";
 
@@ -89,9 +90,13 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
   const ready = course?.state === "ready" || course?.state === "updating";
   return (
     <section>
-      <h1>Quiz</h1>
+      <PageHeading eyebrow="Turn understanding into confidence" title={<>A little practice.<br /><em>A useful next step.</em></>}>
+        Verified questions, source-backed feedback and practice that adapts.
+      </PageHeading>
       {!ready && course && <p className="warn" role="status">The course is {course.state.replace("_", " ")}; quizzes need a ready course.</p>}
-      <form onSubmit={(e) => { e.preventDefault(); void begin(); }} className="stack">
+      <div className="practice-layout">
+      <form onSubmit={(e) => { e.preventDefault(); void begin(); }} className="stack card">
+        <h2>Set your focus</h2>
         <fieldset>
           <legend>Kind</legend>
           {(Object.keys(KIND_HELP) as Kind[]).map((k) => (
@@ -123,8 +128,16 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
         )}
         <label>Questions <input type="number" min={1} max={kind === "diagnostic" ? 10 : 30} value={n} onChange={(e) => setN(Number(e.target.value))} /></label>
         <div><button disabled={busy || !ready}>{busy ? "Choosing questions…" : "Start"}</button></div>
+        {error && <p role="alert" className="error">{error}</p>}
       </form>
-      {error && <p role="alert" className="error">{error}</p>}
+      <div className="card">
+        <div className="empty">
+          <span>◎</span>
+          <h2>Practice with purpose.</h2>
+          <p className="muted">Set your scope to get started.<br />A first diagnostic helps establish a starting point.</p>
+        </div>
+      </div>
+      </div>
     </section>
   );
 }

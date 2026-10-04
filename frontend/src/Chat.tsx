@@ -4,6 +4,7 @@ import { api, ApiError, type Answer, type Citation, type Claim } from "./api";
 import { CitationPanel } from "./CitationPanel";
 import { Chip, Diagram, LessonView } from "./Lesson";
 import { Markdown } from "./Markdown";
+import { PageHeading } from "./PageHeading";
 import { QuestionCard } from "./QuestionCard";
 
 type Turn = { q: string; a?: Answer; error?: string };
@@ -125,26 +126,43 @@ export function Chat({ courseId, studentId }: { courseId: number | null; student
   }
 
   return (
-    <div className={`chat ${open ? "with-panel" : ""}`}>
+    <>
+    <PageHeading eyebrow="Understand, then build on it" title={<>Let’s make it <em>click.</em></>}>
+      Ask about your course. Follow every explanation to its source.
+    </PageHeading>
+    <div className={`chat ${open ? "with-panel" : "with-hint"}`}>
       <section>
-        <h1>Ask your course</h1>
         <div aria-live="polite" className="log">
+          {turns.length === 0 && (
+            <div className="empty">
+              <span>✧</span>
+              <h2>A question is a good place to start.</h2>
+              <p className="muted">Ask about a concept from your course.<br />If the material doesn’t cover it, I’ll say so.</p>
+            </div>
+          )}
           {turns.map((t, i) => (
             <div key={i} className="turn">
               <p className="q">{t.q}</p>
-              {t.a && <AnswerView a={t.a} onOpen={setOpen} />}
+              {t.a && <div className="message"><AnswerView a={t.a} onOpen={setOpen} /></div>}
               {t.error && <p role="alert" className="error">{t.error}</p>}
               {!t.a && !t.error && <p className="muted">Thinking…</p>}
             </div>
           ))}
         </div>
-        <form onSubmit={(e) => { e.preventDefault(); void ask(); }}>
+        <form className="composer" onSubmit={(e) => { e.preventDefault(); void ask(); }}>
           <label className="sr-only" htmlFor="q">Question</label>
-          <input id="q" value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask about your material…" />
-          <button disabled={busy || !text.trim()}>Ask</button>
+          <input id="q" value={text} onChange={(e) => setText(e.target.value)} placeholder="What would you like to understand?" />
+          <button disabled={busy || !text.trim()}>Ask ↗</button>
         </form>
       </section>
-      {open && <CitationPanel citation={open} courseId={courseId} onClose={() => setOpen(null)} />}
+      {open ? <CitationPanel citation={open} courseId={courseId} onClose={() => setOpen(null)} /> : (
+        <aside className="source-panel">
+          <div className="eyebrow">Follow the evidence</div>
+          <h3>Keep the source in sight.</h3>
+          <p className="muted">Citation chips open the original page, highlighted passage or video moment here.</p>
+        </aside>
+      )}
     </div>
+    </>
   );
 }

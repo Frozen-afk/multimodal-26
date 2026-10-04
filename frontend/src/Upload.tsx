@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type Course, type CourseSummary, type Source } from "./api";
 import { isCourseGone } from "./courseLogic";
 import { progressPercent } from "./bbox";
+import { PageHeading } from "./PageHeading";
 
 const STATE_LABEL: Record<string, string> = {
   created: "Created", ingesting: "Ingesting", building_taxonomy: "Building taxonomy", filling_bank: "Filling question bank",
@@ -13,12 +14,11 @@ function SourceRow({ source, onRetry }: { source: Source; onRetry: (jobId: numbe
   const pct = source.state === "ready" ? 100 : progressPercent(job?.progress ?? 0);
   return (
     <li className="source">
-      <div className="row">
-        <span className="name">{source.filename}</span>
-        <span className={`badge ${source.state}`}>{source.state}</span>
-      </div>
+      <span className="source-icon">{source.kind.toUpperCase()}</span>
+      <div className="source-body">
+      <strong>{source.filename}</strong>
       <progress max={100} value={pct} aria-label={`${source.filename} ingestion progress`} />
-      <span className="muted">{pct}%</span>
+      <p className="muted">{pct}%</p>
       {job?.status === "queued" && job.attempts > 0 && job.last_error && (
         <p className="muted">Retrying (attempt {job.attempts}/{job.max_attempts}): {job.last_error}</p>
       )}
@@ -28,6 +28,8 @@ function SourceRow({ source, onRetry }: { source: Source; onRetry: (jobId: numbe
           <button onClick={() => onRetry(job.id)}>Retry</button>
         </p>
       )}
+      </div>
+      <span className={`badge ${source.state}`}>{source.state}</span>
     </li>
   );
 }
@@ -57,6 +59,12 @@ export function Upload({ courseId, courses, error: listError, notice, onCourse, 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const hero = (action?: React.ReactNode) => (
+    <PageHeading eyebrow="One place to begin" title={<>Your material.<br /><em>A clearer picture.</em></>} action={action}>
+      Bring your lectures, slides and textbooks together. Build understanding you can trace back to the source.
+    </PageHeading>
+  );
 
   const refresh = useCallback(async () => {
     if (courseId == null) return;
@@ -88,7 +96,8 @@ export function Upload({ courseId, courses, error: listError, notice, onCourse, 
   if (courseId == null) {
     return (
       <section>
-        <h1>Start a course</h1>
+        {hero()}
+        <h2>Start a course</h2>
         {notice && <p role="status" className="warn">{notice}</p>}
         {listError && <p role="alert" className="error">Could not load courses: {listError} <button onClick={onRetry}>Retry</button></p>}
         {!listError && courses == null && <p className="muted">Loading courses…</p>}
@@ -100,7 +109,12 @@ export function Upload({ courseId, courses, error: listError, notice, onCourse, 
   }
   return (
     <section>
-      <h1>{course?.name ?? "Course"} {course && <span className={`badge ${course.state}`}>{STATE_LABEL[course.state]}</span>}</h1>
+      {hero(<button className="primary" onClick={() => dialog.current?.showModal()}>+ New course</button>)}
+      <div className="stats">
+        <div><span>{course?.sources.length ?? 0}</span><p>Course sources</p></div>
+        <div><span>{course?.sources.filter((s) => s.state === "ready").length ?? 0}</span><p>Ready to study</p></div>
+        <div><span>{course ? STATE_LABEL[course.state] : "…"}</span><p>Course status</p></div>
+      </div>
       <div
         className="drop" role="button" tabIndex={0} aria-label="Upload course material"
         onClick={() => input.current?.click()}
@@ -108,19 +122,28 @@ export function Upload({ courseId, courses, error: listError, notice, onCourse, 
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => { e.preventDefault(); void send(e.dataTransfer.files); }}
       >
-        {busy ? "Uploading…" : "Drop a PDF, PowerPoint deck or lecture video here, or click to choose one"}
+        <div className="upload-icon">↑</div>
+        <h2>Add a new perspective</h2>
+        <p className="muted">{busy ? "Uploading…" : "Drop a PDF, PowerPoint deck or lecture video here, or click to choose one"}</p>
+        <p className="muted">Processing runs in the background. You can follow each source below.</p>
         <input ref={input} type="file" accept=".pdf,.pptx,.mp4,.webm,.mkv,application/pdf,video/mp4,video/webm,video/x-matroska" hidden
                onChange={(e) => e.target.files && void send(e.target.files)} />
       </div>
       {error && <p role="alert" className="error">{error}</p>}
       {course?.taxonomy_warnings.map((w) => <p key={w} className="warn">{w}</p>)}
+      <div className="section-heading"><h2>In your library</h2><span>{course?.name}</span></div>
       <ul className="sources">
         {course?.sources.map((s) => (
           <SourceRow key={s.id} source={s} onRetry={(id) => void api.retryJob(id).then(refresh).catch((e) => setError(e.message))} />
         ))}
       </ul>
       {course && course.sources.length === 0 && <p className="muted">No sources yet.</p>}
-      <details><summary>New course</summary><NewCourse onCreated={onCourse} /></details>
+      <dialog ref={dialog}>
+        <div className="eyebrow">A new chapter</div>
+        <h2>Create a course</h2>
+        <NewCourse onCreated={(id) => { dialog.current?.close(); onCourse(id); }} />
+        <p><button onClick={() => dialog.current?.close()}>Cancel</button></p>
+      </dialog>
     </section>
   );
 }
