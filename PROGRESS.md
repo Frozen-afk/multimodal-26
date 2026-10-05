@@ -20,6 +20,21 @@ All remaining work (real models/tools, calibration, human labels, browser, deplo
 - **Tutor lessons** (typed lesson model for enriched answers: optional parts, claim-level verification under section-level prose, post-verification repair, typed math blocks with KaTeX validation, diagram walkthroughs; SPEC §8.2): implemented and tested with fakes, uncommitted. Real-model and browser validation **PENDING** (NEEDED I6, D4, K5, L5, P20–P24).
 - **Stack task** (Ollama test stack, structured-output capability handling, smoke command, bge-m3 readiness, pinned Python + lock, provisional-threshold default off): implemented and tested with fakes. **No real model was run**; real-stack validation is PENDING (`NEEDED.md`).
 
+## Taxonomy build failure fix (2026-10-05, uncommitted)
+
+Evidence: `taxonomy-diagnostics-20261005_190017/` (real stack: qwen3:4b gen, gemma3:4b verify, bge-m3 embed, Ollama).
+
+- **Failure:** build job 2 (course 1, taxonomy version 1) failed at prerequisite verification. Attempt 1 completed extract (8 runs), canonicalize, group_topics and propose_prereqs (11 runs). It then ran 8 `verify_prereqs` batches ok. The 9th failed: `LLMError: Ollama /api/chat returned 500: prediction aborted, token repeat limit reached` (model_runs 87, gemma3:4b, ~20 s). Attempts 2–5 reused the gen runs, re-embedded, re-ran the same 8 verifier batches (`fresh=True`) and failed on the same 9th batch (runs 101, 115, 129, 143). The job used `JOB_MAX_ATTEMPTS=5`, then died. The version stayed `building` with no concepts written; course 1 is `failed`.
+- **Root cause:** Ollama aborts a generation when the model emits the same token repeatedly ("token repeat limit"). This is a degenerate model output. `OllamaChat` raised it as a transport `LLMError`. `_verify` fails closed only on `InvalidOutput`, so the error killed the attempt. The call is deterministic (temperature 0, seed 0), so every retry hit it again.
+- **Fix:**
+  - `llm.DegenerateOutput(InvalidOutput)` is raised for that Ollama error. `structured_call` records it as `invalid_output` and does not resend it. The batch is rejected (`verifier_invalid: ...`), a version warning names the batch, and the build continues. Gen steps already fall back on `InvalidOutput`.
+  - `Models.complete(..., fresh=True, resume=True, job_id=...)` reuses an `ok` run of the same job only. `_verify` uses it, so a retried attempt does not repeat finished verifier batches and never replays another job's check.
+  - LLM error messages name the role, model, prompt and prompt version. A failure that escapes a taxonomy step raises `TaxonomyError("taxonomy stage '<step>' failed: ...")` (verification includes `batch i/n`).
+- Unchanged: one fenced write transaction (no partial version), the active version keeps serving when a rebuild dies, real transport failures still fail and retry the job.
+- Tests: `test_taxonomy.py::test_looping_verifier_batch_fails_closed_and_the_build_completes`, `::test_dead_build_retry_keeps_finished_work_and_names_the_failing_stage`, `test_ollama.py::test_token_repeat_abort_is_invalid_output_naming_role_model_and_prompt`. All three fail on the previous code.
+- Checks (pgserver PostgreSQL 16.2 + pgvector 0.6.2, minimal venv without torch/docling/FlagEmbedding/faster-whisper): focused 3 passed; `pytest` (whole backend) = **694 passed** in 451 s (0 failed, 0 skipped); `ruff check .` -> `All checks passed!`.
+- Not validated: the real build after the fix (NEEDED F4).
+
 ## Tutor lessons (2026-10-03, uncommitted)
 
 Problem: enriched answers were shown as small heading-plus-sentence blocks (one box per verified claim), did not teach a beginner coherently, never explained a course figure, and formulas were Markdown `$...$` written by the model, sometimes malformed. SPEC §8.2, §4, §11.2, §13. Everything is tested with the deterministic fakes; no real model was run and no browser was used.

@@ -332,6 +332,13 @@ Prepare one real course: a textbook/lecture-notes PDF (≥ 50 pages, with figure
 **F3 — Review screen round trip on real data** · required · human · unvalidated
 - *Done when:* rename/merge/split/delete/tag edits produce a candidate, activation carries state, failed activation keeps old version serving.
 
+**F4 — Retry the failed first build (2026-10-05 diagnostics)** · blocker · infra · unvalidated
+- *Context:* build job 2 (course 1, version 1) died after 5 attempts. On each attempt, one `verify_prereqs` batch on gemma3:4b failed with `Ollama /api/chat returned 500: prediction aborted, token repeat limit reached`. Fixed in code (`PROGRESS.md` → "Taxonomy build failure fix"): that batch now fails closed.
+- *Procedure:* first confirm the job row, which the bundle does not contain: `SELECT id, kind, course_id, taxonomy_version_id, status, attempts, last_error FROM jobs WHERE id = 2` must show `build_taxonomy`, course 1, version 1, `dead`. Restart the worker and the API on the fixed code. Then run `POST /jobs/2/retry`. No re-upload: the sources and ingested units are kept. Watch `GET /courses/1` until the state is `ready`.
+- *Done when:* job 2 `succeeded`; version 1 `activated`; course 1 `ready`. Record the version warning that names the failed batch, and the count of `verify` runs with status `invalid_output`.
+- *Also record:* how many batches loop. If many batches loop, the verifier model or prompt needs attention: those batches lose all their candidate edges. The repeated token is unknown, because no Ollama log was collected (`journalctl --since=60m` failed: use `--since "-60m"`). The diagnostics script queries non-existent columns (`jobs.stage`, `job_attempts.id`, `sources.status`, `ce.id`), so `jobs.last_error` and the attempt log are not in the bundle: fix the queries.
+- *Open:* embedding runs are not reused by input hash, so each retry re-embeds (6 runs, ~5 s). This is cheap; it is not changed.
+
 ## Phase G — Calibration (real models)
 
 Current calibration files are synthetic (C5). The calibrate tool and splits are correct; the data is not representative.

@@ -323,6 +323,65 @@ def test_model_runs_are_reused_but_the_verifier_is_always_fresh(stack, seed, con
     assert count(stack, "EdgeVerdicts") == 2 * first["EdgeVerdicts"]                                   # never reused
 
 
+def test_looping_verifier_batch_fails_closed_and_the_build_completes(stack, seed, conn):
+    """Regression (diagnostics 2026-10-05): one verify_prereqs batch made Ollama abort with `token repeat limit
+    reached` on every attempt, so the build died after 5 attempts. That batch is now rejected and the build finishes."""
+    from app.llm import DegenerateOutput
+    stack.settings.edge_verify_batch_size = 1
+
+    def hook(cands, verdicts):
+        if (cands[0]["a"], cands[0]["b"]) == ("loss function", "gradient descent"):
+            raise DegenerateOutput("Ollama /api/chat returned 500: prediction aborted, token repeat limit reached")
+        return verdicts
+    cid = build(stack, seed, edge_hook=hook)
+    assert conn.execute("SELECT state FROM courses WHERE id = %s", (cid,)).fetchone()["state"] == "ready"
+    job = conn.execute("SELECT * FROM jobs WHERE course_id = %s AND kind = 'build_taxonomy'", (cid,)).fetchone()
+    assert job["status"] == "succeeded" and job["attempts"] == 1
+    e = edges(conn, cid)
+    looped = e[("loss function", "gradient descent")]
+    assert looped["status"] == "rejected" and "token repeat limit" in looped["reason"]
+    assert ("gradient descent", "learning rate") in edges(conn, cid, "accepted")       # the other batches still count
+    v = conn.execute("SELECT warnings FROM taxonomy_versions WHERE course_id = %s", (cid,)).fetchone()
+    assert any("verify prerequisites, batch" in w and "token repeat limit" in w for w in v["warnings"])
+
+
+def test_dead_build_retry_keeps_finished_work_and_names_the_failing_stage(stack, seed, client, conn):
+    """A verifier failure that is not an invalid output still fails the attempt. Retries (automatic and manual)
+    reuse every finished model run of the job, write no partial version, and the error says where it failed."""
+    stack.settings.edge_verify_batch_size = 1
+    broken = {"on": True}
+
+    def hook(cands, verdicts):
+        if broken["on"] and (cands[0]["a"], cands[0]["b"]) == ("gradient descent", "learning rate"):
+            raise RuntimeError("connection reset")
+        return verdicts
+    cid = build(stack, seed, edge_hook=hook)
+    job = conn.execute("SELECT * FROM jobs WHERE course_id = %s AND kind = 'build_taxonomy'", (cid,)).fetchone()
+    assert job["status"] == "dead"
+    assert ("TaxonomyError: taxonomy stage 'verify prerequisites, batch" in job["last_error"]
+            and "verify (model gemma, prompt verify_prereqs v1) call failed: RuntimeError: connection reset"
+            in job["last_error"])
+    version = conn.execute("SELECT * FROM taxonomy_versions WHERE course_id = %s", (cid,)).fetchone()
+    assert version["status"] == "building" and not rows(conn, "SELECT 1 FROM concepts WHERE taxonomy_version_id = %s",
+                                                        version["id"])
+    build_gen = ("UnitConcepts", "CanonicalConcept", "TopicGroups", "PrereqProposals")
+    verify_calls, gen_calls = count(stack, "EdgeVerdicts"), sum(count(stack, s) for s in build_gen)
+    ok_before = rows(conn, "SELECT id FROM model_runs WHERE job_id = %s AND role = 'verify' AND status = 'ok'", job["id"])
+
+    broken["on"] = False                                         # the endpoint is back; no re-upload
+    assert client.post(f"/jobs/{job['id']}/retry").status_code == 200
+    run_pipeline(stack)
+    assert client.get(f"/courses/{cid}").json()["state"] == "ready" and active(conn, cid)["id"] == version["id"]
+    assert sum(count(stack, s) for s in build_gen) == gen_calls                      # no gen call repeated
+    batches = rows(conn, "SELECT count(*) AS n FROM verifications WHERE target_kind = 'prereq_edges'").pop()["n"]
+    ok_after = rows(conn, "SELECT id FROM model_runs WHERE job_id = %s AND role = 'verify' AND status = 'ok'", job["id"])
+    assert len(ok_after) == batches                                # each verified batch ran ok exactly once
+    assert count(stack, "EdgeVerdicts") - verify_calls == batches - len(ok_before)   # only the unfinished ones
+    names = [r["name"] for r in rows(conn, "SELECT name FROM concepts WHERE taxonomy_version_id = %s", version["id"])]
+    assert len(names) == len(set(names))                           # one write, no duplicate concepts
+    assert ("gradient descent", "learning rate") in edges(conn, cid, "accepted")
+
+
 # --- migration mapping (pure) -------------------------------------------------------------------------
 
 def info(i, name, *units):

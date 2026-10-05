@@ -7,7 +7,7 @@
 Code names a role, never a model. Every call writes `model_runs` rows: one per LLM
 call, one per embed/rerank batch. A completion whose (model, prompt, input hash)
 matches an `ok` run returns the stored output unless `fresh=True`. Verifier calls
-always set `fresh=True` so a check is never a replay.
+always set `fresh=True` so a check is never a replay; `resume=True` reuses only the same job's own run.
 """
 
 import base64
@@ -47,6 +47,11 @@ class LLMError(RuntimeError):
 
 class InvalidOutput(LLMError):
     """The model answered, but not in the requested schema, even after one retry."""
+
+
+class DegenerateOutput(InvalidOutput):
+    """The endpoint aborted the generation because the model looped (Ollama: "token repeat limit reached"). The call is
+    deterministic, so the same request loops again: callers fail closed as for any invalid output, no retry."""
 
 
 @dataclass
@@ -132,7 +137,8 @@ class OllamaChat:
                 detail = r.json().get("error", r.text)
             except ValueError:
                 detail = r.text
-            raise LLMError(f"Ollama {path} returned {r.status_code}: {str(detail)[:300]}")
+            msg = f"Ollama {path} returned {r.status_code}: {str(detail)[:300]}"
+            raise (DegenerateOutput if "token repeat limit" in str(detail) else LLMError)(msg)
         return r.json()
 
     def capabilities(self, model: str) -> set[str] | None:
@@ -371,6 +377,11 @@ def structured_call(chat: ChatClient, *, model: str, messages: list[dict], schem
         t0 = time.monotonic()
         try:
             reply = chat.chat(model=model, messages=convo, response_format=fmt, temperature=temperature, seed=seed)
+        except DegenerateOutput as e:
+            if observe:
+                observe(attempt, "invalid_output", None, f"{type(e).__name__}: {e}", int((time.monotonic() - t0) * 1000),
+                        None)
+            raise InvalidOutput(f"{label}: {e}") from e
         except Exception as e:
             if observe:
                 observe(attempt, "error", None, f"{type(e).__name__}: {e}", int((time.monotonic() - t0) * 1000), None)
@@ -454,16 +465,22 @@ class Models:
         with self.pool.connection() as c:
             return self.record(c, rec, job_id)
 
-    def find_run(self, conn: psycopg.Connection, role: str, input_sha256: str, prompt_id: int | None = None) -> dict | None:
+    def find_run(self, conn: psycopg.Connection, role: str, input_sha256: str, prompt_id: int | None = None,
+                 job_id: int | None = None) -> dict | None:
+        """The latest `ok` run for this input; only one of `job_id` when given."""
         return conn.execute(
             """SELECT * FROM model_runs WHERE model_id = %s AND prompt_id IS NOT DISTINCT FROM %s
-                      AND input_sha256 = %s AND status = 'ok' ORDER BY id DESC LIMIT 1""",
-            (self.model_id(role), prompt_id, input_sha256)).fetchone()
+                      AND input_sha256 = %s AND status = 'ok' AND (%s::bigint IS NULL OR job_id = %s)
+               ORDER BY id DESC LIMIT 1""",
+            (self.model_id(role), prompt_id, input_sha256, job_id, job_id)).fetchone()
 
     # --- LLM ---
     def complete(self, role: str, prompt_name: str, variables: dict[str, str], schema: type[T] | None = None, *,
-                 fresh: bool = False, job_id: int | None = None, conn: psycopg.Connection | None = None,
-                 temperature: float = 0.0, seed: int = 0, images: list[bytes] | None = None) -> Completion:
+                 fresh: bool = False, resume: bool = False, job_id: int | None = None,
+                 conn: psycopg.Connection | None = None, temperature: float = 0.0, seed: int = 0,
+                 images: list[bytes] | None = None) -> Completion:
+        """`resume=True` with `fresh=True`: an `ok` run of this same job is still reused, so a retried attempt keeps
+        the checks it already made and never replays another job's."""
         if role not in LLM_ROLES:
             raise ValueError(f"{role!r} is not an LLM role")
         if self.spec(role) is None:
@@ -479,10 +496,11 @@ class Models:
         if images:   # the run is keyed by the image hashes, so a retried job reuses the stored description
             params["images"] = [hashlib.sha256(i).hexdigest() for i in images]
         input_sha = sha256_json({"messages": messages, "params": params})
+        label = f"{role} (model {self.spec(role).name}, prompt {prompt_name} v{self.settings.prompt_versions[prompt_name]})"
 
-        if not fresh:
+        if not fresh or (resume and job_id is not None):
             def lookup(c: psycopg.Connection) -> dict | None:
-                return self.find_run(c, role, input_sha, prompt_id)
+                return self.find_run(c, role, input_sha, prompt_id, job_id if fresh else None)
             if conn is not None:
                 hit = lookup(conn)
             else:
@@ -506,7 +524,7 @@ class Models:
                 self._record_now(RunRecord(role, {**params, "attempt": 1}, input_sha, status="error",
                                            error=f"{type(e).__name__}: {e}", prompt_id=prompt_id,
                                            latency_ms=int((time.monotonic() - t0) * 1000)), conn, job_id)
-                raise LLMError(f"{role} call failed: {type(e).__name__}: {e}") from e
+                raise LLMError(f"{label} call failed: {type(e).__name__}: {e}") from e
             run_id = self._record_now(RunRecord(
                 role, {**params, "attempt": 1}, input_sha, output={"text": reply.text}, tokens_in=reply.tokens_in,
                 tokens_out=reply.tokens_out, latency_ms=int((time.monotonic() - t0) * 1000), prompt_id=prompt_id),
@@ -524,7 +542,7 @@ class Models:
             run_ids.append(self._record_now(rec, conn, job_id))
 
         parsed, reply = structured_call(self.chat_client, model=self.spec(role).name, messages=messages, schema=schema,
-                                        mode=mode, temperature=temperature, seed=seed, label=role, observe=observe)
+                                        mode=mode, temperature=temperature, seed=seed, label=label, observe=observe)
         return Completion(parsed, run_ids[-1], model_id, text=reply.text)
 
     # --- embeddings and reranking ---

@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from app.llm import LLMError, Models, OllamaChat, OpenAIChat, make_chat, ollama_root
+from app.llm import InvalidOutput, LLMError, Models, OllamaChat, OpenAIChat, make_chat, ollama_root
 from app.models import SufficiencyCheck
 
 VARS = {"question": "q", "passages": "[U1] p"}
@@ -120,6 +120,21 @@ def test_http_error_carries_ollama_message(ollama):
             return httpx.Response(400, json={"error": "does not support thinking"})
     with pytest.raises(LLMError, match="does not support thinking"):
         ollama(Bad()).complete("verify", "sufficiency", VARS, SufficiencyCheck)
+
+
+def test_token_repeat_abort_is_invalid_output_naming_role_model_and_prompt(ollama, conn):
+    """Observed in production: gemma3:4b on verify_prereqs, `500 prediction aborted, token repeat limit reached`.
+    The model looped, so it is an invalid output (callers fail closed), not a transport error that kills the job."""
+    class Looping(Server):
+        def __call__(self, request):
+            if request.url.path == "/api/chat":
+                self.chats.append(json.loads(request.content))
+                return httpx.Response(500, json={"error": "prediction aborted, token repeat limit reached"})
+            return super().__call__(request)
+    srv = Looping()
+    with pytest.raises(InvalidOutput, match=r"verify \(model gemma, prompt sufficiency v1\).*token repeat limit"):
+        ollama(srv).complete("verify", "sufficiency", VARS, SufficiencyCheck)
+    assert len(srv.chats) == 1 and runs(conn) == ["invalid_output"]       # deterministic: not resent
 
 
 def test_per_role_limits(ollama, stack):

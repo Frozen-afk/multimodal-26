@@ -4,8 +4,9 @@ start_build() creates the next `building` version and its `build_taxonomy` job i
 transaction. The handler then runs the whole pipeline in memory (model calls commit their own
 `model_runs` rows) and writes the version in ONE fenced transaction that also marks it `candidate`,
 enqueues `activate_taxonomy` and finishes the job. A failed or abandoned attempt therefore leaves no
-partial rows, a retry starts from scratch (model runs are reused by input hash), and the active
-version keeps serving throughout.
+partial rows, a retry starts from scratch (model runs are reused by input hash; verifier runs only
+within the same job), and the active version keeps serving throughout. A model failure that escapes a
+step fails the attempt with a TaxonomyError naming the step, role, model, prompt and cause.
 
 Steps: extract (gen) -> canonicalize (embed + agglomerative clustering + gen) -> size check
 (advisory) -> topics (gen) -> tags -> prerequisites (structural + semantic + LLM candidates, evidence
@@ -15,6 +16,8 @@ concepts become warnings, and a unit that matches no concept stays untagged or n
 
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -24,7 +27,7 @@ from psycopg.types.json import Jsonb
 
 from app import courses, jobs
 from app.config import Settings
-from app.llm import InvalidOutput, Models, vec_literal
+from app.llm import InvalidOutput, LLMError, Models, vec_literal
 from app.models import (
     CanonicalConcept,
     EdgeVerdicts,
@@ -266,6 +269,14 @@ def cluster(vectors: np.ndarray, distance: float) -> list[int]:
 
 # --- Build -----------------------------------------------------------------------------------------
 
+@contextmanager
+def _stage(name: str) -> Iterator[None]:
+    try:
+        yield
+    except LLMError as e:
+        raise TaxonomyError(f"taxonomy stage {name!r} failed: {e}") from e
+
+
 def make_build_taxonomy(settings: Settings, models: Models) -> Handler:
     def build_taxonomy(ctx: JobContext) -> None:
         _build(ctx, settings, models)
@@ -299,13 +310,15 @@ def _build(ctx: JobContext, settings: Settings, models: Models) -> None:
     warnings: list[str] = []
 
     # 1. Extract --------------------------------------------------------------------------------
-    mentions, tagging = _extract(ctx, models, units)
+    with _stage("extract concepts"):
+        mentions, tagging = _extract(ctx, models, units)
     if not mentions:
         raise TaxonomyError("no concept was extracted from any unit")
 
     # 2. Canonicalize -------------------------------------------------------------------------------
     ctx.progress(0.55)
-    concepts, vec_of = _canonicalize(ctx, models, units, mentions, thresholds["cluster_distance"]["value"], warnings)
+    with _stage("canonicalize"):
+        concepts, vec_of = _canonicalize(ctx, models, units, mentions, thresholds["cluster_distance"]["value"], warnings)
     concept_of = {norm(f): c.key for c in concepts for f in c.forms}
 
     # 3. Size check (advisory) ------------------------------------------------------------------------
@@ -315,7 +328,8 @@ def _build(ctx: JobContext, settings: Settings, models: Models) -> None:
 
     # 4. Topics ---------------------------------------------------------------------------------------
     ctx.progress(0.65)
-    topics, topic_run = _topics(ctx, models, concepts, warnings)
+    with _stage("group topics"):
+        topics, topic_run = _topics(ctx, models, concepts, warnings)
     tlo, thi = settings.topic_count_range
     if not tlo <= len(topics) <= thi:
         warnings.append(f"topic count {len(topics)} is outside the advisory range {tlo}-{thi}")
@@ -328,9 +342,11 @@ def _build(ctx: JobContext, settings: Settings, models: Models) -> None:
     # 6. Prerequisites ----------------------------------------------------------------------------------
     ctx.progress(0.7)
     by_id = {u["id"]: u for u in units}
-    cands, dropped = _candidates(ctx, models, concepts, topics, tags, by_id, warnings)
+    with _stage("propose prerequisites"):
+        cands, dropped = _candidates(ctx, models, concepts, topics, tags, by_id, warnings)
     ctx.progress(0.8)
-    edges, batches = _verify(ctx, models, settings, concepts, cands, by_id, thresholds["edge_confidence"], edge_min)
+    edges, batches = _verify(ctx, models, settings, concepts, cands, by_id, thresholds["edge_confidence"], edge_min,
+                             warnings)
 
     # 7. Write the version atomically ------------------------------------------------------------------
     ctx.check_lease()
@@ -604,8 +620,8 @@ def _candidate_text(i: int, a: Concept, b: Concept, pack: list[int], by_id: dict
 
 
 def _verify(ctx: JobContext, models: Models, settings: Settings, concepts: list[Concept],
-            cands: dict[frozenset, Candidate], by_id: dict[int, dict], threshold: dict, edge_min: float
-            ) -> tuple[list[EdgeRow], list[Batch]]:
+            cands: dict[frozenset, Candidate], by_id: dict[int, dict], threshold: dict, edge_min: float,
+            warnings: list[str]) -> tuple[list[EdgeRow], list[Batch]]:
     rows: list[EdgeRow] = []
     batches: list[Batch] = []
     todo: list[Candidate] = []
@@ -627,13 +643,17 @@ def _verify(ctx: JobContext, models: Models, settings: Settings, concepts: list[
         ctx.check_lease()
         ctx.progress(0.8 + 0.15 * gi / max(1, len(groups)))
         text = "\n\n".join(_candidate_text(i, concepts[c.a], concepts[c.b], c.pack, by_id) for i, c in enumerate(group))
+        where = f"verify prerequisites, batch {gi + 1}/{len(groups)}"
         try:
             done = models.complete("verify", "verify_prereqs", {"candidates": text}, EdgeVerdicts, fresh=True,
-                                   job_id=ctx.id)
+                                   resume=True, job_id=ctx.id)
         except InvalidOutput as e:                           # fail closed: nothing from this batch is accepted
             rows += [EdgeRow(c.a, c.b, "rejected", sorted(c.sources), reason=f"verifier_invalid: {str(e)[:200]}")
                      for c in group]
+            warnings.append(f"{where}: {len(group)} candidate edge(s) rejected, {e}")
             continue
+        except LLMError as e:
+            raise TaxonomyError(f"taxonomy stage {where!r} failed: {e}") from e
         seen: dict[int, list] = {}
         for v in done.output.verdicts:
             seen.setdefault(v.idx, []).append(v)
