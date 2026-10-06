@@ -531,6 +531,16 @@ Last browser run was Slice 1 only. Screens since then were checked by typecheck,
   - the generated PPTX and video ingest correctly
 - *Evidence:* the saved notebook version with outputs, `logs/smoke-*.json`, `logs/e2e-*.json` and the backup archive.
 - *Done when:* cells 1–16, 20 and 21 pass on Kaggle, and cell 8 restores the backup in a second session.
+- *Runtime configuration (2026-10-06, tested in the repository only):* `kaggle.env` sync, the `.env` symlink, the checksum restart and the agreement check (cells 13, 14, 22–26), `tests/test_kaggle_notebook.py`. On Kaggle, check the following:
+  - In a session that still has the old `kaggle.env` with `ALLOW_PROVISIONAL_THRESHOLDS=false`, cells 1, 23, 24 and 25 repair it, and `/chat` answers without calibration.
+  - Cell 22 shows the symlink and the redacted values.
+  - After a change to `kaggle.env`, cell 14 restarts only the API and the worker.
+  - Cell 26 writes `logs/runtime-diagnostics-*.txt`.
+- *Two GPUs (unverified):* Ollama with `CUDA_VISIBLE_DEVICES=0,1`, `OLLAMA_MAX_LOADED_MODELS=3` and `OLLAMA_GPU_OVERHEAD=4 GiB`. Check the following:
+  - Cell 11 shows memory used on both T4s.
+  - `nvidia-smi` shows the generator and the verifier runners on different GPUs.
+  - Whisper `large-v3` and the reranker still fit on GPU 1 while Ollama models are loaded there. If they run out of memory, raise `OLLAMA_RESERVE_GIB`.
+  - The installed Ollama honours `OLLAMA_GPU_OVERHEAD`.
 
 ## Phase O — Demo preparation and recording
 

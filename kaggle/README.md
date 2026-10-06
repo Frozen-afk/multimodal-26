@@ -5,7 +5,8 @@ the locked `pgserver` wheel), Ollama (generator, verifier, vision, `bge-m3`), th
 (in-process), the API, the durable worker and the React frontend, behind one temporary public tunnel.
 
 **Status: not yet run on Kaggle.** The notebook passed a structural check only (valid JSON, headings, cell order,
-repository paths and commands, no embedded secrets). See `NEEDED.md` → N5.
+repository paths and commands, no embedded secrets). Its runtime-settings code (cell 1) is tested by
+`backend/tests/test_kaggle_notebook.py`. See `NEEDED.md` → N5.
 
 ## Import and run
 
@@ -20,8 +21,11 @@ repository paths and commands, no embedded secrets). See `NEEDED.md` → N5.
 
 In the right sidebar, under *Session options*:
 
-- **Accelerator:** *GPU T4 x2* is recommended. Ollama then runs on GPU 0, and the reranker and Whisper run on GPU 1.
-  A single 16 GB GPU (P100 or one T4) also works: the in-process models share it. Cell 2 detects the GPU that Kaggle
+- **Accelerator:** *GPU T4 x2* is recommended. Both GPUs are used: one Ollama service sees GPU 0 and GPU 1 and keeps
+  up to 3 models loaded, each whole on one GPU, so the generator and the verifier sit on different GPUs instead of
+  swapping. Ollama leaves `OLLAMA_RESERVE_GIB` (cell 1, default 4) free on each GPU; the reranker and Whisper run on
+  GPU 1 in that space. A single 16 GB GPU (P100 or one T4) also works: one Ollama model at a time, the in-process models
+  share the GPU. Cell 2 detects the GPU that Kaggle
   assigned. Cell 12 tests whether torch and faster-whisper can use it. If they cannot, they run on the CPU and ASR
   uses the `small` model.
 - **Internet:** *On*. This needs a phone-verified Kaggle account. Cell 2 fails if any download host cannot be reached.
@@ -39,9 +43,47 @@ All secrets are optional. The notebook reads them with `kaggle_secrets`. It neve
 
 The tunnel is a Cloudflare quick tunnel, which needs no token or account.
 
+## Cell order
+
+| When | Cells |
+|---|---|
+| First session | 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16; then 20 (optional E2E) and 21 (backup) |
+| New session from a backup | 1–7, 8 (restore), 9–16 |
+| After a kernel restart | 1, then continue where you stopped (services keep running) |
+| After changing the runtime settings | 1, 23 (apply/repair), 24 (restart API and worker), 25 (check) |
+| A check failed | 22 (show), 26 (diagnostics), then 23, 24, 25 |
+
+Optional at any time: 17 (logs), 18 (start/stop/restart), 19 (dead jobs), 22 (show runtime settings).
+
+## Runtime settings (`kaggle.env`)
+
+The API and worker read `/kaggle/working/repo/.env`. On Kaggle it is a symlink to the persistent file
+`/kaggle/working/study-companion/kaggle.env`. Cell 3 creates that file from `config/kaggle.env.example`. Then cell 1,
+cell 3, cell 13, cell 23 and every cell that starts a service synchronise it:
+
+- `DATABASE_URL`, `DATA_DIR`, `LLM_PROVIDER`, `LLM_BASE_URL` and `PROMPT_VERSIONS` are reset from the template.
+- Keys missing from the file are added from the template.
+- The model keys come from cells 11 and 12.
+- `KAGGLE_DEV_OVERRIDES` in cell 1 is applied last. The default is `ALLOW_PROVISIONAL_THRESHOLDS=true`, so chat works
+  before thresholds are calibrated. `/ready` then lists the provisional warning.
+- Every other line you edited is kept. Keys that the current code does not accept are commented out, not deleted.
+- A changed file is backed up first as `kaggle.env.bak-<time>`.
+
+The result is exported into the kernel's environment. Its checksum is put into the environment of each service the
+notebook starts. Cell 14 restarts an API or worker that was started with an older checksum. Then it checks that the
+file, the kernel, the API and worker process environments, the worker's start-up log and `/ready` agree. If they do
+not, the cell fails and lists each disagreement.
+
+**Changing `.env.example` or `config/kaggle.env.example` alone does not change an existing `kaggle.env`, and it does
+not change running services.** Run cell 23 (or 13), then cell 24. To change a value yourself, edit `kaggle.env` and
+run cells 23 and 24. Local and production defaults are unchanged: `ALLOW_PROVISIONAL_THRESHOLDS=false` in
+`.env.example` and in the code. To require calibrated thresholds on Kaggle, remove the entry from
+`KAGGLE_DEV_OVERRIDES` (cell 1), then run cells 1, 23 and 24. Cell 20 then calibrates before it asks its question.
+
 ## The repository and sample files
 
-- **Git** (default): cell 1 sets `GIT_URL` and `GIT_REF`.
+- **Git** (default): cell 1 sets `GIT_URL` and `GIT_REF`. The checkout is at `/kaggle/working/repo`. Cell 1 moves a
+  checkout made by an earlier version of the notebook (`/kaggle/working/study-companion/repo`) there.
 - **Kaggle Dataset**: upload the repository as a **zip**, so that dotfiles such as `.env.example` are kept. Do not
   include `node_modules`, `.venv` or `.env`. Attach the dataset with *Add Input*. With `REPO_SOURCE = "auto"`, cell 3
   uses the dataset when it finds one.
@@ -61,6 +103,8 @@ The tunnel is a Cloudflare quick tunnel, which needs no token or account.
 
 ## Recovering from an interruption
 
+- **Chat fails with `no calibrated 'sufficiency' threshold`:** the running services have
+  `ALLOW_PROVISIONAL_THRESHOLDS=false`. Run cells 1, 23, 24 and 25.
 - **Kernel restart, same session:** run cell 1, then cell 18 (`ACTION = "status"`). Restart any stopped service with
   cell 18, or run cells 14 and 16 again. A restarted tunnel has a new URL.
 - **A service or job failed:** check cell 17 (logs), cell 18 (restart) and cell 19 (list dead jobs, then retry them
@@ -79,7 +123,7 @@ Run cell 21. It writes `/kaggle/working/study-companion-output.tar.gz`, which co
 - the uploaded files
 - all logs
 - `eval/results`
-- the generated `.env`
+- `kaggle.env` (the runtime settings; it holds no secrets)
 - a manifest
 
 Download the archive from the notebook's *Output* panel, or save a notebook version to keep it as output.
