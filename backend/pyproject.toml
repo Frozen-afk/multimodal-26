@@ -14,7 +14,7 @@ dependencies = [
     "pgvector>=0.3,<1",
     "httpx>=0.27,<1",         # Ollama native API (/api/chat, /api/show)
     "openai>=1.40,<4",        # client for the OpenAI-compatible endpoint (Ollama / vLLM): chat and embeddings
-    "FlagEmbedding>=1.3,<2",      # bge-reranker-v2-m3 (and bge-m3 when EMBED_BACKEND=local); 1.3 added `devices=`
+    "FlagEmbedding>=1.2.10,<2",   # bge-reranker-v2-m3 (and bge-m3 when EMBED_BACKEND=local)
     "docling>=2,<3",          # PDF layout: text, tables, figures, bbox
     "pymupdf>=1.24,<2",       # page renders + figure crops
     "faster-whisper>=1.0,<2",

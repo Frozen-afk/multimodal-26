@@ -3,15 +3,14 @@
     python -m app.smoke --audio path/to/short_speech.wav [--json]
 
 Needs the settings from the environment / .env (no database). Checks run in order and never stop at a failure:
-  ollama     every endpoint answers and lists its installed models (one per role BASE_URL; LLM_BASE_URL by default)
-  models     gen, verify, vlm and embed are installed at their own endpoint (judge is not required); reranker and
-             Whisper packages import
+  ollama     the endpoint answers and lists its installed models
+  models     gen, verify, vlm and embed are installed (judge is not required); reranker and Whisper packages import
   generator  one structured response (prompt `extract_concepts`)
   verifier   one structured response (prompt `sufficiency`) from a model of another family than the generator
   vision     one image description (prompt `describe_figure`) of a generated chart
   embedding  one embedding with EMBED_DIM dimensions
-  reranker   a relevant passage outranks an irrelevant one (on RERANK__DEVICE)
-  asr        one faster-whisper transcription of --audio (on ASR__DEVICE)
+  reranker   a relevant passage outranks an irrelevant one
+  asr        one faster-whisper transcription of --audio
 Only installed models are required, not loaded ones: Ollama loads and unloads models between checks, so the stack
 never needs every model in memory at once. A pass proves plumbing and output shape, not quality or calibration.
 Exit code 0 only if every check passed.
@@ -45,7 +44,7 @@ class Check:
 
 @dataclass
 class Backends:
-    installed: Callable[[str], list[str]]   # base URL -> installed model names
+    installed: Callable[[], list[str]]
     chat: llm.ChatClient
     embedder: llm.Embedder
     reranker: llm.Reranker
@@ -54,9 +53,9 @@ class Backends:
 
 def real_backends(settings: Settings) -> Backends:
     from app.ingest.media import WhisperTranscriber
-    return Backends(lambda url: llm.installed_models(llm.openai_client(settings, url)), llm.make_chat(settings),
-                    llm.make_embedder(settings), llm.make_reranker(settings),
-                    WhisperTranscriber(settings.asr.name, settings.asr.device, settings.allow_cpu_fallback))
+    client = llm.openai_client(settings)
+    return Backends(lambda: llm.installed_models(client), llm.make_chat(settings), llm.make_embedder(settings, client),
+                    llm.BgeReranker(settings.rerank.name), WhisperTranscriber(settings.asr.name))
 
 
 def sample_png() -> bytes:
@@ -88,6 +87,7 @@ def _structured(settings: Settings, b: Backends, role: str, prompt: str, schema,
 
 def run_checks(settings: Settings, b: Backends, audio: Path | None) -> list[Check]:
     results: list[Check] = []
+    state: dict = {}
 
     def check(name: str):
         def deco(fn: Callable[[], str]):
@@ -99,26 +99,20 @@ def run_checks(settings: Settings, b: Backends, audio: Path | None) -> list[Chec
             results.append(Check(name, ok, detail, round(time.monotonic() - t0, 2)))
         return deco
 
-    roles = ["gen", "verify", "vlm"] + (["embed"] if settings.embed_backend == "endpoint" else [])
-    urls = {r: settings.base_url(r) for r in roles}
-    names: dict[str, list[str]] = {}
-
     @check("ollama")
     def _():
-        for url in dict.fromkeys(urls.values()):
-            try:
-                names[url] = b.installed(url)
-            except Exception as e:
-                raise RuntimeError(f"{url}: {type(e).__name__}: {e}") from e
-        return "; ".join(f"{url}: {len(n)} models installed" for url, n in names.items())
+        state["names"] = b.installed()
+        return f"{len(state['names'])} models installed"
 
     @check("models")
     def _():
-        if len(names) < len(set(urls.values())):
+        if "names" not in state:
             raise RuntimeError("endpoint unreachable, installed models unknown")
-        wanted = {r: getattr(settings, r).name for r in roles}
-        missing = [f"{r.upper()}={n} at {urls[r]} (ollama pull {n})" for r, n in wanted.items()
-                   if n not in names[urls[r]] and f"{n}:latest" not in names[urls[r]]]
+        wanted = {r: getattr(settings, r).name for r in ("gen", "verify", "vlm")}
+        if settings.embed_backend == "endpoint":
+            wanted["embed"] = settings.embed.name
+        missing = [f"{r.upper()}={n} (ollama pull {n})" for r, n in wanted.items()
+                   if n not in state["names"] and f"{n}:latest" not in state["names"]]
         missing += [f"{pkg} not installed" for pkg in ("FlagEmbedding", "faster_whisper")
                     if importlib.util.find_spec(pkg) is None]
         if missing:
@@ -160,8 +154,7 @@ def run_checks(settings: Settings, b: Backends, audio: Path | None) -> list[Chec
         hit, miss = b.reranker.score("What is gradient descent?", [PASSAGE, "Paris is the capital of France."])
         if not hit > miss:
             raise RuntimeError(f"relevant passage scored {hit:.3f}, irrelevant {miss:.3f}")
-        return (f"{settings.rerank.name} on {getattr(b.reranker, 'device', None) or settings.rerank.device}: "
-                f"relevant {hit:.3f} > irrelevant {miss:.3f}")
+        return f"{settings.rerank.name}: relevant {hit:.3f} > irrelevant {miss:.3f}"
 
     @check("asr")
     def _():
@@ -170,7 +163,7 @@ def run_checks(settings: Settings, b: Backends, audio: Path | None) -> list[Chec
         t = b.transcriber.transcribe(audio)
         if not t.words:
             raise RuntimeError("transcription returned no words")
-        return f"{settings.asr.name} on {getattr(b.transcriber, 'device', None) or settings.asr.device}: {len(t.words)} words, language {t.language}: " + " ".join(w.text for w in t.words[:12])
+        return f"{settings.asr.name}: {len(t.words)} words, language {t.language}: " + " ".join(w.text for w in t.words[:12])
 
     return results
 

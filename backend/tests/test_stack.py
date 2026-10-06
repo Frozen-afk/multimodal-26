@@ -168,7 +168,7 @@ class Speech:
 
 
 def backends(names=("qwen3:4b", "gemma3:4b", "qwen2.5vl:7b", "bge-m3:latest"), **over):
-    b = smoke.Backends(lambda _url: list(names), FakeChat(), FakeEmbedder(), FakeReranker(), Speech())
+    b = smoke.Backends(lambda: list(names), FakeChat(), FakeEmbedder(), FakeReranker(), Speech())
     for k, v in over.items():
         setattr(b, k, v)
     return b
@@ -218,7 +218,7 @@ def test_smoke_reports_bge_m3_missing_instead_of_failing_later(make_settings, au
     s = stack_settings(make_settings)
     emb = EndpointEmbedder(FakeEndpoint(["qwen3:4b", "gemma3:4b", "qwen2.5vl:7b"]), "bge-m3")
     r = by_name(smoke.run_checks(s, backends(("qwen3:4b", "gemma3:4b", "qwen2.5vl:7b"), embedder=emb), audio))
-    assert not r["models"].ok and "EMBED=bge-m3 at http://localhost:1/v1 (ollama pull bge-m3)" in r["models"].detail
+    assert not r["models"].ok and "EMBED=bge-m3 (ollama pull bge-m3)" in r["models"].detail
     assert not r["embedding"].ok and "ollama pull bge-m3" in r["embedding"].detail
     assert r["generator"].ok and r["asr"].ok       # the other checks still run
 
@@ -236,7 +236,7 @@ def test_smoke_requires_a_verifier_of_another_family(make_settings, audio):
 
 
 def test_smoke_asr_needs_an_audio_sample_and_reports_endpoint_outage(make_settings, tmp_path):
-    def down(_url):
+    def down():
         raise ConnectionError("refused")
     r = by_name(smoke.run_checks(stack_settings(make_settings), backends(installed=down), None))
     assert not r["ollama"].ok and "endpoint unreachable" in r["models"].detail

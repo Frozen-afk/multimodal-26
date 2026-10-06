@@ -7,14 +7,12 @@ Thresholds are not configured here: they are calibrated per model and stored in
 the `thresholds` table. The values below are provisional fallbacks only.
 """
 
-import os
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.devices import DEVICE_PATTERN
 from app.models import VerificationLevel
 
 # Every prompt the code loads. Each must have a pinned version below.
@@ -50,31 +48,17 @@ class ModelSpec(BaseModel):
     timeout_seconds: int | None = None
     num_ctx: int | None = None
     num_predict: int | None = None
-    # Endpoint of this role (LLM/VLM roles, and the embedder with EMBED_BACKEND=endpoint); unset = LLM_BASE_URL.
-    base_url: str | None = None
-    # auto, cpu, cuda or cuda:N (app/devices.py). Ollama roles: where their service runs; `cpu` sends num_gpu=0.
-    device: str = "auto"
 
     @model_validator(mode="after")
     def _asr_name(self) -> "ModelSpec":
         if self.kind == "asr" and self.name not in WHISPER_SIZES and "/" not in self.name:
             raise ValueError(f"ASR name {self.name!r} is not a faster-whisper size (e.g. large-v3), local path or "
                              "repo id (e.g. Systran/faster-whisper-large-v3)")
-        if not DEVICE_PATTERN.fullmatch(self.device):
-            raise ValueError(f"DEVICE {self.device!r} must be auto, cpu, cuda or cuda:N")
         return self
 
 
 class Settings(BaseSettings):
-    # APP_ENV_FILE selects the settings file (scripts/run_kaggle.sh uses its own under /kaggle/working); default ./.env.
-    model_config = SettingsConfigDict(env_file=os.environ.get("APP_ENV_FILE", ".env"), env_nested_delimiter="__",
-                                      extra="forbid")
-
-    # local: one endpoint for every role, zero or one GPU. kaggle: two GPUs, the generator and VLM on a service pinned to
-    # GPU 0 and the verifier on a service pinned to GPU 1 (checked in _check_kaggle; scripts/run_kaggle.sh starts them).
-    deployment_profile: Literal["local", "kaggle"] = "local"
-    # An in-process model whose configured GPU is not visible fails, unless this is true (then CPU, with a warning).
-    allow_cpu_fallback: bool = False
+    model_config = SettingsConfigDict(env_file=".env", env_nested_delimiter="__", extra="forbid")
 
     database_url: str
     data_dir: str = "./data"
@@ -166,10 +150,6 @@ class Settings(BaseSettings):
     job_backoff_max_seconds: int = 900
     job_poll_seconds: float = 1.0
 
-    def base_url(self, role: str) -> str:
-        spec = getattr(self, role)
-        return (spec and spec.base_url) or self.llm_base_url
-
     def warnings(self) -> list[str]:
         """Conditions that make results untrustworthy: shown in /ready, the logs and evaluation provenance."""
         return [PROVISIONAL_WARNING] if self.allow_provisional_thresholds else []
@@ -189,44 +169,4 @@ class Settings(BaseSettings):
         for lo, hi in (self.concept_count_range, self.topic_count_range):
             if not 0 < lo <= hi:
                 raise ValueError("count ranges must satisfy 0 < lo <= hi")
-        if self.deployment_profile == "kaggle":
-            self._check_kaggle()
-        else:
-            for role in ("gen", "verify", "vlm", "judge"):
-                spec = getattr(self, role)
-                if spec and spec.device not in ("auto", "cpu"):
-                    raise ValueError(f"{role.upper()}__DEVICE={spec.device}: an Ollama role is auto or cpu in the local "
-                                     "profile; pinning a model to a GPU needs one service per GPU (DEPLOYMENT_PROFILE=kaggle)")
         return self
-
-    def _check_kaggle(self) -> None:
-        def url(role: str) -> str:
-            return self.base_url(role).rstrip("/")
-        for role in ("gen", "verify", "vlm"):
-            if not getattr(self, role).base_url:
-                raise ValueError(f"DEPLOYMENT_PROFILE=kaggle needs {role.upper()}__BASE_URL (one service per GPU)")
-        if url("vlm") != url("gen"):
-            raise ValueError("DEPLOYMENT_PROFILE=kaggle: VLM__BASE_URL must be the generator's service (GPU 0)")
-        if url("verify") == url("gen"):
-            raise ValueError("DEPLOYMENT_PROFILE=kaggle: VERIFY__BASE_URL must be a separate service from GEN__BASE_URL")
-        want = {"gen": "cuda:0", "vlm": "cuda:0", "verify": "cuda:1"}
-        for role, device in want.items():
-            if getattr(self, role).device != device:
-                raise ValueError(f"DEPLOYMENT_PROFILE=kaggle: {role.upper()}__DEVICE must be {device}")
-        if self.gen.family == self.verify.family:
-            raise ValueError("DEPLOYMENT_PROFILE=kaggle: GEN and VERIFY must be different model families")
-        in_process = ["rerank", "asr"] + (["embed"] if self.embed_backend == "local" else [])
-        for role in in_process:
-            if getattr(self, role).device not in ("cpu", "cuda:0", "cuda:1"):
-                raise ValueError(f"DEPLOYMENT_PROFILE=kaggle: {role.upper()}__DEVICE must be cpu, cuda:0 or cuda:1 "
-                                 "(explicit, never auto)")
-        gpus = {getattr(self, r).device for r in in_process} - {"cpu"}
-        if len(gpus) > 1:
-            raise ValueError(f"DEPLOYMENT_PROFILE=kaggle: the in-process models ({', '.join(in_process)}) share the "
-                             f"API/worker process, which sees one GPU; they name {sorted(gpus)}")
-        if self.embed_backend == "endpoint":
-            service = {url("gen"): "cuda:0", url("verify"): "cuda:1"}.get(url("embed"))
-            if service is None:
-                raise ValueError("DEPLOYMENT_PROFILE=kaggle: EMBED__BASE_URL must be the GEN or the VERIFY service")
-            if self.embed.device != service:
-                raise ValueError(f"DEPLOYMENT_PROFILE=kaggle: EMBED__DEVICE must be {service}, the GPU of its service")

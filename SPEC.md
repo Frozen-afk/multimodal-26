@@ -22,17 +22,14 @@ When the design changes, add a migration and update the contracts first. Then up
 ├── plan.md                 approved architecture review
 ├── SPEC.md                 this file
 ├── docker-compose.yml      Postgres 16 + pgvector
-├── .env.example            endpoint, model roles, prompt versions, flags (local profile)
-├── config/                 local.env.example (= .env.example), kaggle.env.example (§2.4)
-├── scripts/                run_local.sh, run_kaggle.sh, status_kaggle.sh, stop_kaggle.sh, kaggle_stack.py (§2.4)
+├── .env.example            endpoint, model roles, prompt versions, flags
 ├── data/                   uploads + derived files, gitignored: data/{course_id}/{source_id}/...
 ├── backend/
 │   ├── pyproject.toml
 │   ├── app/
 │   │   ├── main.py         FastAPI routes (§11)
 │   │   ├── worker.py       durable job worker process (§5.0)
-│   │   ├── config.py       settings (§2), deployment profiles (§2.4)
-│   │   ├── devices.py      device placement of in-process models (§2.4)
+│   │   ├── config.py       settings (§2)
 │   │   ├── db.py           connection pool, migration runner (§3.1)
 │   │   ├── migrations/     NNNN_name.sql, forward-only (§3.1)
 │   │   ├── schema.sql      reference snapshot, generated (§3.1)
@@ -110,27 +107,6 @@ A threshold value depends on the model that produces the score, so thresholds ar
 `eval/calibrate.py` scores the calibration data with the configured model. It stores the per-class score quantiles (5/25/50/75/95) and n in `distribution`, sweeps the threshold, stores the chosen value and objective in `metrics`, records the calibration file's sha256, and activates the row. A threshold is only used for the model it was calibrated on. Changing a model therefore means recalibrating, and old values are never silently reused.
 
 If a threshold has no calibrated row, the code falls back to a `provisional` row (seeded from `PROVISIONAL_THRESHOLDS`), but only when `ALLOW_PROVISIONAL_THRESHOLDS=true`. Otherwise the feature that needs it fails loudly. Every retrieval, link, tag, edge and dedup decision records the threshold row id it used, so eval results show when provisional values were in play.
-
-### 2.4 Deployment profiles
-
-`DEPLOYMENT_PROFILE` selects how the roles of §2.1 are served; application behaviour (structured output, verification,
-provenance, thresholds, jobs) is identical in both.
-
-| | `local` (default) | `kaggle` |
-|---|---|---|
-| GPUs | zero or one; never required | exactly two visible CUDA GPUs, refused otherwise (launcher) |
-| LLM/VLM serving | one endpoint (`LLM_BASE_URL`); Ollama loads models one after another | one Ollama service per GPU: GPU 0 generator + VLM (`GEN__BASE_URL` = `VLM__BASE_URL`), GPU 1 verifier (`VERIFY__BASE_URL`) |
-| Role devices | `auto` (GPU if visible, else CPU with a warning) or explicit | explicit: `GEN`/`VLM` `cuda:0`, `VERIFY` `cuda:1`; `RERANK`, `ASR` (and a local `EMBED`) `cpu`, `cuda:0` or `cuda:1`, one GPU for all of them; an endpoint `EMBED` must be on the GPU of its service |
-| Families | as §2.1 (`VERIFY_MIN_LEVEL`) | generator and verifier must be different families, whatever the level |
-| Settings file | `./.env` | `$KAGGLE_WORK/kaggle.env` via `APP_ENV_FILE`; `./.env` never read or written |
-| Start | `scripts/run_local.sh` | `scripts/run_kaggle.sh`, `status_kaggle.sh`, `stop_kaggle.sh` |
-
-Every role has optional `BASE_URL`, `DEVICE`, `TIMEOUT_SECONDS`, `NUM_CTX`, `NUM_PREDICT`. A process sees only its
-own GPU (`CUDA_VISIBLE_DEVICES`); the two GPUs never pool memory and no model is split across them (no tensor
-parallelism). `cuda:N` names physical GPU N and is mapped through `CUDA_VISIBLE_DEVICES` inside the process
-(`app/devices.py`). A configured GPU that is not usable fails the model load; `ALLOW_CPU_FALLBACK=true` runs it on the CPU
-with a logged warning instead. `auto` with no GPU uses the CPU with a logged warning. The Kaggle launcher also fails when
-Ollama places a model (fully or partly) on the CPU, unless `ALLOW_CPU_FALLBACK=true`.
 
 ## 3. Data model
 

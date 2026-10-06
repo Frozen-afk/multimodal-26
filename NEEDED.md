@@ -532,14 +532,6 @@ Last browser run was Slice 1 only. Screens since then were checked by typecheck,
 - *Evidence:* the saved notebook version with outputs, `logs/smoke-*.json`, `logs/e2e-*.json` and the backup archive.
 - *Done when:* cells 1–16, 20 and 21 pass on Kaggle, and cell 8 restores the backup in a second session.
 
-**N6 — Dual-profile deployment: real-GPU validation** · required · infra · unvalidated
-- *Done in repository (2026-10-06):* `DEPLOYMENT_PROFILE=local|kaggle`, per-role `BASE_URL`/`DEVICE`, `ALLOW_CPU_FALLBACK`, `config/*.env.example`, `scripts/run_local.sh`, `scripts/{run,status,stop}_kaggle.sh` (SPEC §2.4). Tested with mocked GPUs and HTTP; the launcher's PostgreSQL + pgvector + migration step and its restart were run for real (no GPU). Nothing ran on a GPU.
-- *Procedure (Kaggle, GPU T4 x2, Internet on):* clone the repository under `/kaggle/working`, `scripts/run_kaggle.sh`, then `scripts/status_kaggle.sh`; run `scripts/run_kaggle.sh` again (must keep everything running); `scripts/stop_kaggle.sh` (backup written); `scripts/run_kaggle.sh` once more (data kept). Upload one PDF in the UI.
-- *Check:* `nvidia-smi` shows the gen/VLM Ollama runner only on GPU 0 and the verifier runner (+ bge-m3, reranker, Whisper) only on GPU 1; `/api/ps` `size_vram == size` for every model; smoke record `logs/smoke-*.json` all ok; reranker/ASR detail says `cuda:0` (= physical GPU 1 in that process).
-- *Unverified assumptions:* FlagEmbedding 1.4.2 accepts `devices="cuda:0"`; ctranslate2 finds cuBLAS on Kaggle; `qwen2.5vl:7b` and `qwen3:4b` fit GPU 0 one at a time and `gemma3:4b` + `bge-m3` + reranker + Whisper `large-v3` fit GPU 1 together (`VERIFY_MAX_LOADED_MODELS=2`); `vite preview` proxy under load; the Ollama install script works without systemd; `pgserver` binaries run as `pgsc` under root.
-- *Local:* `scripts/run_local.sh` on a machine with no GPU and on one with one GPU, Ollama running; `/ready` 200, smoke passes, warnings logged for CPU placement with `auto`.
-- *Done when:* both runs pass and their logs are attached here.
-
 ## Phase O — Demo preparation and recording
 
 **O1 — Demo course loaded and verified** · blocker · infra + human · missing

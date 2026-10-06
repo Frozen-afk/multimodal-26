@@ -13,8 +13,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from app import devices
-
 
 class MediaError(RuntimeError):
     """The file is not usable media, or a media tool failed."""
@@ -117,11 +115,10 @@ class FfprobeProber:
 
 
 class WhisperTranscriber:
-    """faster-whisper with word timestamps; the model loads on first use on ASR__DEVICE (app/devices.py)."""
+    """faster-whisper with word timestamps; the model loads on first use."""
 
-    def __init__(self, name: str, device: str = "auto", allow_cpu_fallback: bool = False):
+    def __init__(self, name: str):
         self.name, self._model = name, None
-        self._want, self._fallback, self.device = device, allow_cpu_fallback, None
 
     def transcribe(self, path: Path) -> Transcript:
         if self._model is None:
@@ -129,9 +126,7 @@ class WhisperTranscriber:
                 from faster_whisper import WhisperModel
             except ImportError as e:
                 raise MediaError("faster-whisper is not installed") from e
-            self.device = devices.resolve(self._want, "asr", allow_cpu_fallback=self._fallback)
-            kind, _, index = self.device.partition(":")
-            self._model = WhisperModel(self.name, device=kind, device_index=int(index or 0))
+            self._model = WhisperModel(self.name)
         segments, info = self._model.transcribe(str(path), word_timestamps=True)
         words = [Word(float(w.start), float(w.end), w.word.strip()) for seg in segments for w in (seg.words or [])
                  if w.word.strip()]
@@ -172,5 +167,4 @@ class Media:
     @classmethod
     def real(cls, settings) -> "Media":
         return cls(SofficeConverter(settings.conversion_timeout_seconds), FfprobeProber(),
-                   WhisperTranscriber(settings.asr.name, settings.asr.device, settings.allow_cpu_fallback),
-                   ContentSceneDetector(), FfmpegFrames())
+                   WhisperTranscriber(settings.asr.name), ContentSceneDetector(), FfmpegFrames())
