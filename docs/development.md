@@ -228,6 +228,15 @@ a switch is slow: `LLM_TIMEOUT_SECONDS`). The smoke test and `/ready` check that
 **Smoke test** (`python -m app.smoke`, no database): Ollama reachable; gen, verify, vlm, embed installed (judge not required); reranker and Whisper packages import;
 one structured generator response; one verifier response (and its family differs from the generator's); one vision description of a generated chart; one
 embedding with 1024 dimensions; one rerank (relevant passage first); one Whisper transcription of `--audio`. It proves plumbing and output shape only.
+`--only generator,verifier` runs the named checks. nvidia-smi memory is read before and after every model check and printed.
+
+**Device policy** (`app/devices.py`, optional; the local profile sets none and each library picks its device as before). `<ROLE>__DEVICE` is `cpu` or `cuda:N`,
+N = the physical GPU (nvidia-smi index; use `CUDA_DEVICE_ORDER=PCI_BUS_ID`). A process started with `CUDA_VISIBLE_DEVICES=1` calls physical GPU 1 `cuda:0`:
+`devices.visible_device` translates, and a GPU hidden from the process is an error, never a fallback. In-process models (reranker, Whisper, Docling, the embedder with
+`EMBED_BACKEND=local`) are loaded on exactly that device. For gen, verify and vlm the device states the GPU their endpoint is pinned to; `<ROLE>__BASE_URL` gives a role
+its own Ollama. `ASR__COMPUTE_TYPE` is the CTranslate2 type. The API and the worker log the assignment at start; `python -m app.devices` prints it. With a device set,
+the role's smoke check must prove it: an endpoint role is checked alone on its emptied endpoint (Ollama `/api/ps` fully in VRAM, the physical GPU holds it, no other
+GPU grew), a `cpu` role must leave every GPU's memory unchanged. The Kaggle profile (`config/kaggle.env.example`, `kaggle/README.md`) is the one user of this.
 
 **Structured output** (`app/structured.py`, `app/llm.py`): `PROMPT_SCHEMAS` maps each of the 15 prompts to its Pydantic schema. `STRUCTURED_OUTPUT=auto` sends a strict JSON schema
 (`response_format=json_schema`; every property required, no extra properties) when `unsupported()` finds the schema inside the subset Ollama's grammar converter handles;

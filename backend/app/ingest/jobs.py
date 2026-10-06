@@ -161,7 +161,7 @@ def _run_pdf(ctx: JobContext, settings: Settings, models: Models, source: dict) 
     else:
         pdf = source_file(settings, source)
     parser = settings.parser.name
-    parsed = parse_document(pdf, parser)
+    parsed = parse_document(pdf, parser, settings.parser.device)
     chunks = chunk_blocks(parsed.blocks)
     plans = (figures.plan_figures(parsed.blocks, parsed.pictures, figures.page_sizes(pdf), source["kind"] == "pptx")
              if settings.extract_figures else [])

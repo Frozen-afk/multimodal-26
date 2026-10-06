@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from app import devices
+
 
 class MediaError(RuntimeError):
     """The file is not usable media, or a media tool failed."""
@@ -117,8 +119,8 @@ class FfprobeProber:
 class WhisperTranscriber:
     """faster-whisper with word timestamps; the model loads on first use."""
 
-    def __init__(self, name: str):
-        self.name, self._model = name, None
+    def __init__(self, name: str, device: str | None = None, compute_type: str | None = None):
+        self.name, self.device, self.compute_type, self._model = name, device, compute_type, None
 
     def transcribe(self, path: Path) -> Transcript:
         if self._model is None:
@@ -126,7 +128,11 @@ class WhisperTranscriber:
                 from faster_whisper import WhisperModel
             except ImportError as e:
                 raise MediaError("faster-whisper is not installed") from e
-            self._model = WhisperModel(self.name)
+            kw: dict = {"compute_type": self.compute_type} if self.compute_type else {}
+            if self.device:   # no device: faster-whisper's "auto" (a visible GPU, else the CPU)
+                dev = devices.resolve("asr", self.device)
+                kw |= {"device": "cpu"} if dev == "cpu" else {"device": "cuda", "device_index": int(dev[5:])}
+            self._model = WhisperModel(self.name, **kw)
         segments, info = self._model.transcribe(str(path), word_timestamps=True)
         words = [Word(float(w.start), float(w.end), w.word.strip()) for seg in segments for w in (seg.words or [])
                  if w.word.strip()]
@@ -167,4 +173,4 @@ class Media:
     @classmethod
     def real(cls, settings) -> "Media":
         return cls(SofficeConverter(settings.conversion_timeout_seconds), FfprobeProber(),
-                   WhisperTranscriber(settings.asr.name), ContentSceneDetector(), FfmpegFrames())
+                   WhisperTranscriber(settings.asr.name, settings.asr.device, settings.asr.compute_type), ContentSceneDetector(), FfmpegFrames())

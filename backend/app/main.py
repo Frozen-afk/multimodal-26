@@ -21,6 +21,7 @@ from app import (
     courses,
     dashboard,
     db,
+    devices,
     flashcards,
     grounding,
     jobs,
@@ -94,6 +95,8 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         app.state.settings = s
         for w in s.warnings():
             log.warning(w)
+        for line in devices.describe(s):   # uvicorn configures only its own loggers
+            logging.getLogger("uvicorn.error").info(line)
         try:
             app.state.models = (models_factory or (lambda st, pool: Models(st, pool)))(s, app.state.pool)
             yield

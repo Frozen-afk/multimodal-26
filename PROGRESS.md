@@ -20,6 +20,24 @@ All remaining work (real models/tools, calibration, human labels, browser, deplo
 - **Tutor lessons** (typed lesson model for enriched answers: optional parts, claim-level verification under section-level prose, post-verification repair, typed math blocks with KaTeX validation, diagram walkthroughs; SPEC §8.2): implemented and tested with fakes, uncommitted. Real-model and browser validation **PENDING** (NEEDED I6, D4, K5, L5, P20–P24).
 - **Stack task** (Ollama test stack, structured-output capability handling, smoke command, bge-m3 readiness, pinned Python + lock, provisional-threshold default off): implemented and tested with fakes. **No real model was run**; real-stack validation is PENDING (`NEEDED.md`).
 
+## Kaggle device policy (2026-10-06, uncommitted)
+
+- Failure on Kaggle: the BGE reranker loaded on GPU 1, then faster-whisper `large-v3` loaded on the same GPU and CTranslate2 failed with `CUDA out of memory`. Cause: the API, the worker and the notebook checks all had `CUDA_VISIBLE_DEVICES=1`, the in-process models took whatever GPU they saw, and the same GPU also held an Ollama model.
+- Policy (Kaggle only; the local profile sets no device and behaves as before):
+  - physical GPU 0: generator and vision model, one at a time. Service `ollama`, port 11434, `CUDA_VISIBLE_DEVICES=0`, `OLLAMA_MAX_LOADED_MODELS=1`.
+  - physical GPU 1: verifier only. New service `ollama-verify`, port 11435, `CUDA_VISIBLE_DEVICES=1` (inside it that GPU is `cuda:0`). The app reaches it through `VERIFY__BASE_URL`.
+  - CPU: BGE-M3 embedder (now in-process, `EMBED_BACKEND=local`), BGE reranker, Whisper, Docling. The API, worker, smoke test and eval scripts start with `CUDA_VISIBLE_DEVICES=""`.
+- Application code:
+  - New `app/devices.py`: physical to process-visible device translation, nvidia-smi memory, the per-role assignment text and `violations()`. `python -m app.devices` prints the assignment.
+  - `ModelSpec` has `device` (`cpu` or `cuda:N`, N physical), `base_url` (a role's own Ollama) and `compute_type` (ASR). All default to unset.
+  - `OllamaChat` sends a role with `base_url` to that endpoint. The embedder, the reranker, Whisper and Docling are loaded with the role's device when it is set. A GPU that the process cannot see is an error.
+  - The API and the worker log the assignment at start.
+  - `app.smoke`: `--only`, nvidia-smi memory before and after every check, and the placement proof for each role that has a device (see `docs/development.md`). Results are printed as each check finishes.
+- Notebook: cell 2 requires two GPUs. Cell 10 starts one Ollama per GPU. Cell 11 pulls the models and runs the `generator`, `vision` and `verifier` checks. Cell 12 runs the `embedding`, `reranker` and `asr` checks on the CPU; the GPU probe and the Whisper-on-GPU check are gone. `ASR_MODEL` and `ASR_COMPUTE_TYPE` (cell 1) choose the ASR model: `large-v3` for quality validation, a smaller one for development. Every service start prints the process's devices and nvidia-smi before and after. Cells 14 and 25 call `verify_devices()`. The device keys are reset from the template on every sync, so an older `kaggle.env` is repaired.
+- Tests: `tests/test_devices.py` (41) and 4 more in `tests/test_kaggle_notebook.py`. The smoke placement tests use a rig that stands in for two GPUs, two Ollama endpoints and nvidia-smi.
+- **Not run on Kaggle, and no real model, GPU or Ollama was used.** The library arguments (`devices=` in FlagEmbedding 1.4.2, `device`/`device_index`/`compute_type` in faster-whisper 1.2.1, `PdfFormatOption().pipeline_options.accelerator_options.device` in Docling 2.131.0) were read from the locked wheels, not executed. Real validation: NEEDED N5.
+- The section below describes the earlier shared two-GPU layout. This policy replaces it.
+
 ## Kaggle runtime configuration and two GPUs (2026-10-06, uncommitted)
 
 - Bug: an existing Kaggle runtime env kept `ALLOW_PROVISIONAL_THRESHOLDS=false`. Editing an example file did not change it, so chat failed with no calibrated `sufficiency` threshold. The Kaggle shell scripts are gone; `kaggle/StudyCompanion.ipynb` is the only launcher.

@@ -207,3 +207,59 @@ def test_notebook_structure():
         "# 22. [OPTIONAL] Show the runtime configuration", "# 23. [OPTIONAL] Apply or repair the Kaggle development override",
         "# 24. [OPTIONAL] Restart the API and worker after an env change", "# 25. [OPTIONAL] Check process environments and /ready",
         "# 26. [OPTIONAL] Diagnostics"]
+
+
+# --- device policy -----------------------------------------------------------------------------------------------------
+
+def test_every_process_gets_an_explicit_device(nb):
+    assert nb["app_env"]()["CUDA_VISIBLE_DEVICES"] == ""                       # API, worker, smoke, eval: CPU only
+    gen, verify = nb["ollama_env"]("ollama"), nb["ollama_env"]("ollama-verify")
+    assert (gen["CUDA_VISIBLE_DEVICES"], gen["OLLAMA_HOST"]) == ("0", "127.0.0.1:11434")
+    assert (verify["CUDA_VISIBLE_DEVICES"], verify["OLLAMA_HOST"]) == ("1", "127.0.0.1:11435")
+    for env in (gen, verify, nb["app_env"]()):
+        assert env["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"                        # CUDA numbers = nvidia-smi numbers
+    assert gen["OLLAMA_MAX_LOADED_MODELS"] == "1" and gen["OLLAMA_MODELS"] == verify["OLLAMA_MODELS"]
+    assert nb["SERVICES"][:2] == ("ollama", "ollama-verify")
+    assert "physical GPU 1 is cuda:0 inside the process" in nb["process_devices"]("1")
+    assert "CPU only" in nb["process_devices"]("") and "every GPU visible" in nb["process_devices"](None)
+
+
+def test_runtime_env_carries_the_policy_and_an_older_file_is_repaired(nb):
+    old = text(nb).replace("EMBED_BACKEND=local", "EMBED_BACKEND=endpoint").replace("EMBED__NAME=BAAI/bge-m3", "EMBED__NAME=bge-m3")
+    old = re.sub(r"(?m)^(\w+__DEVICE|VERIFY__BASE_URL|ASR__COMPUTE_TYPE)=.*\n", "", old).replace("ASR__NAME=large-v3", "ASR__NAME=small")
+    old += "RERANK__DEVICE=cuda:1\nASR__DEVICE=cuda:1\nPARSER__DEVICE=cuda:0\n"   # the layout that ran out of memory
+    nb["RUNTIME_ENV"].write_text(old)
+    nb["save_state"](models={"gen": {"name": "qwen3:4b", "family": "qwen", "version": "v"},
+                             "embed": {"name": "bge-m3", "family": "bge", "version": "f16"}})   # an earlier state file
+    nb["sync_runtime_env"]()
+    s = Settings(_env_file=nb["REPO"] / ".env")
+    assert (s.gen.device, s.vlm.device, s.verify.device) == ("cuda:0", "cuda:0", "cuda:1")
+    assert s.verify.base_url == "http://127.0.0.1:11435/v1" and s.gen.version == "v"
+    assert (s.embed_backend, s.embed.name, s.embed.device) == ("local", "BAAI/bge-m3", "cpu")
+    assert (s.rerank.device, s.parser.device, s.asr.device) == ("cpu", "cpu", "cpu")
+    assert (s.asr.name, s.asr.compute_type) == ("large-v3", "int8")
+
+    nb["ASR_MODEL"], nb["ASR_COMPUTE_TYPE"] = "small", "float32"   # cell 1 edited: a faster development model
+    nb["sync_runtime_env"]()
+    s = Settings(_env_file=nb["REPO"] / ".env")
+    assert (s.asr.name, s.asr.version, s.asr.compute_type, s.asr.device) == ("small", "small", "float32", "cpu")
+
+
+def test_running_services_must_hold_their_assigned_devices(nb):
+    for n in ("api", "worker"):
+        nb["start"](n)
+    assert nb["proc_env"](nb["pid_of"]("worker"))["CUDA_VISIBLE_DEVICES"] == ""
+    nb["verify_devices"]()
+    nb["stop"]("worker")
+    nb["app_env"] = lambda: {**os.environ, "CUDA_VISIBLE_DEVICES": "1"}   # a worker that can see the verifier's GPU
+    nb["start"]("worker")
+    with pytest.raises(nb["SetupError"], match="worker has CUDA_VISIBLE_DEVICES='1', the policy says ''"):
+        nb["verify_devices"]()
+
+
+def test_no_cell_gives_an_app_process_a_gpu_or_requires_whisper_on_one():
+    code = "\n".join("".join(c["source"]) for c in NOTEBOOK["cells"] if c["cell_type"] == "code")
+    assert "app_env(cuda" not in code and "device='cuda'" not in code and "OLLAMA_GPU_OVERHEAD\"]" not in code
+    assert cell("c22").rstrip().endswith('smoke("generator", "vision", "verifier")')
+    assert 'smoke("embedding", "reranker", "asr")' in cell("c24") and "smoke()" in cell("c30")
+    assert "verify_devices()" in cell("c28") and "verify_devices()" in cell("c51")

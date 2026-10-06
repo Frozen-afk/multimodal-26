@@ -15,6 +15,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from app import devices
+
 MAX_CHUNK_TOKENS = 350
 TOKENS_PER_WORD = 1.3   # ponytail: word-count heuristic instead of a tokenizer; chunks are ~350 +/- 30%
 BBox = tuple[float, float, float, float]
@@ -64,11 +66,12 @@ MAX_PICTURE_AREA = 0.9         # a page-sized image is a background or a scan, n
 MAX_PICTURES_PER_PAGE = 8
 
 
-def parse_document(path: Path, parser: str) -> Parsed:
+def parse_document(path: Path, parser: str, device: str | None = None) -> Parsed:
+    """`device` (PARSER__DEVICE) is where Docling's layout models run; PyMuPDF runs no model."""
     if parser == "pymupdf":
         return _parse_pymupdf(path)
     if parser == "docling":
-        return _parse_docling(path)
+        return _parse_docling(path, device)
     raise ParseError(f"unknown parser {parser!r}; expected 'docling' or 'pymupdf'")
 
 
@@ -150,13 +153,19 @@ def _parse_pymupdf(path: Path) -> Parsed:
 TEXT_LABELS = {"text", "paragraph", "section_header", "list_item", "caption", "footnote", "title", "formula", "code"}
 
 
-def _parse_docling(path: Path) -> Parsed:
+def _parse_docling(path: Path, device: str | None = None) -> Parsed:
     try:
-        from docling.document_converter import DocumentConverter
+        from docling.datamodel.base_models import InputFormat
+        from docling.document_converter import DocumentConverter, PdfFormatOption
     except ImportError as e:
         raise ParseError("PARSER__NAME=docling but docling is not installed") from e
     try:
-        doc = DocumentConverter().convert(str(path)).document
+        options = {}
+        if device:   # no device: Docling's "auto" (a visible GPU, else the CPU)
+            pdf = PdfFormatOption()   # the default pipeline with its default options
+            pdf.pipeline_options.accelerator_options.device = devices.resolve("parser", device)
+            options = {InputFormat.PDF: pdf}
+        doc = DocumentConverter(format_options=options).convert(str(path)).document
     except Exception as e:
         raise ParseError(f"docling failed: {e}") from e
     blocks: list[Block] = []

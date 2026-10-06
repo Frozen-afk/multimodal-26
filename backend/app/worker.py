@@ -19,7 +19,7 @@ from typing import Any
 import psycopg
 from psycopg_pool import ConnectionPool
 
-from app import db, jobs
+from app import db, devices, jobs
 from app.config import Settings
 
 log = logging.getLogger("worker")
@@ -174,6 +174,8 @@ def main() -> None:
     settings = Settings()
     for w in settings.warnings():
         log.warning(w)
+    for line in devices.describe(settings):
+        log.info(line)
     db.migrate(settings.database_url)
     pool = db.open_pool(settings.database_url, max_size=8)
     stop = threading.Event()

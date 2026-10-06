@@ -27,7 +27,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, ValidationError
 
-from app import registry
+from app import devices, registry
 from app.config import Settings
 from app.ingest.media import Media
 from app.mathcheck import KatexChecker, MathChecker
@@ -122,7 +122,8 @@ class OllamaChat:
     thinking and returns empty content). `stream=false`. A request with a response_format sets `think=false` and sends the
     schema through `format`. `/api/show` reports each model's capabilities once: a model that cannot do what the call needs
     fails here, and `think` is only sent to models that support it. A reply with no content (reasoning only, or nothing) is
-    an error. Per-role timeout, context and output limits come from the role's ModelSpec, found by model name."""
+    an error. Per-role timeout, context and output limits and a role's own endpoint (`VERIFY__BASE_URL`) come from the
+    role's ModelSpec, found by model name."""
 
     def __init__(self, settings: Settings, http: httpx.Client | None = None):
         self._s = settings
@@ -131,7 +132,9 @@ class OllamaChat:
         self._caps: dict[str, set[str] | None] = {}
 
     def _post(self, path: str, body: dict, timeout: float) -> dict:
-        r = self._http.post(path, json=body, timeout=timeout)
+        spec = self._specs.get(body["model"])   # an absolute URL replaces the client's base_url
+        root = ollama_root(spec.base_url) if spec and spec.base_url else ""
+        r = self._http.post(root + path, json=body, timeout=timeout)
         if r.status_code >= 400:
             try:
                 detail = r.json().get("error", r.text)
@@ -209,8 +212,8 @@ class EndpointEmbedder:
 class BgeM3Embedder:
     """BAAI/bge-m3 dense vectors (1024-d, normalised) in-process (EMBED_BACKEND=local), loaded on first use."""
 
-    def __init__(self, name: str):
-        self.name, self._model = name, None
+    def __init__(self, name: str, device: str | None = None):
+        self.name, self.device, self._model = name, device, None
 
     def status(self) -> str | None:
         return None if importlib.util.find_spec("FlagEmbedding") else "FlagEmbedding is not installed"
@@ -218,7 +221,7 @@ class BgeM3Embedder:
     def embed(self, texts: list[str]) -> list[list[float]]:
         if self._model is None:
             from FlagEmbedding import BGEM3FlagModel
-            self._model = BGEM3FlagModel(self.name, use_fp16=_has_cuda())
+            self._model = BGEM3FlagModel(self.name, **_flag_device("embed", self.device))
         out = self._model.encode(texts, batch_size=EMBED_BATCH, max_length=512)["dense_vecs"]
         return [[float(x) for x in v] for v in out]
 
@@ -226,17 +229,25 @@ class BgeM3Embedder:
 class BgeReranker:
     """BAAI/bge-reranker-v2-m3 cross-encoder. Scores are sigmoid-normalised to 0..1."""
 
-    def __init__(self, name: str):
-        self.name, self._model = name, None
+    def __init__(self, name: str, device: str | None = None):
+        self.name, self.device, self._model = name, device, None
 
     def score(self, query: str, texts: list[str]) -> list[float]:
         if not texts:
             return []
         if self._model is None:
             from FlagEmbedding import FlagReranker
-            self._model = FlagReranker(self.name, use_fp16=_has_cuda())
+            self._model = FlagReranker(self.name, **_flag_device("rerank", self.device))
         out = self._model.compute_score([[query, t] for t in texts], normalize=True)
         return [float(x) for x in (out if isinstance(out, list) else [out])]
+
+
+def _flag_device(role: str, device: str | None) -> dict:
+    """FlagEmbedding load arguments. No device: the library takes every GPU it sees. A device: exactly that one."""
+    if device is None:
+        return {"use_fp16": _has_cuda()}
+    dev = devices.resolve(role, device)
+    return {"use_fp16": dev != "cpu", "devices": dev}
 
 
 def _has_cuda() -> bool:
@@ -309,7 +320,7 @@ def attach_images(messages: list[dict], images: list[bytes]) -> list[dict]:
 def make_embedder(settings: Settings, client=None) -> Embedder:
     if settings.embed_backend == "endpoint":
         return EndpointEmbedder(client or openai_client(settings), settings.embed.name)
-    return BgeM3Embedder(settings.embed.name)
+    return BgeM3Embedder(settings.embed.name, settings.embed.device)
 
 
 def _escape(m: re.Match) -> str:
@@ -429,7 +440,7 @@ class Models:
     @property
     def reranker(self) -> Reranker:
         if self._reranker is None:
-            self._reranker = BgeReranker(self.settings.rerank.name)
+            self._reranker = BgeReranker(self.settings.rerank.name, self.settings.rerank.device)
         return self._reranker
 
     @property

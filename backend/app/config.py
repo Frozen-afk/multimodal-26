@@ -13,6 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.devices import DEVICE
 from app.models import VerificationLevel
 
 # Every prompt the code loads. Each must have a pinned version below.
@@ -48,6 +49,18 @@ class ModelSpec(BaseModel):
     timeout_seconds: int | None = None
     num_ctx: int | None = None
     num_predict: int | None = None
+    # Ollama only: this role's own endpoint instead of LLM_BASE_URL (Kaggle: the verifier's Ollama, pinned to GPU 1).
+    base_url: str | None = None
+    # Device policy (app/devices.py): `cpu` or `cuda:N`, N = physical GPU (nvidia-smi index). Unset = library default.
+    device: str | None = None
+    # asr only: CTranslate2 compute type (int8, float32, float16, ...). Unset = the model's default for the device.
+    compute_type: str | None = None
+
+    @model_validator(mode="after")
+    def _device(self) -> "ModelSpec":
+        if self.device is not None and not DEVICE.fullmatch(self.device):
+            raise ValueError(f"device {self.device!r} is not 'cpu' or 'cuda:N' (N = physical GPU index)")
+        return self
 
     @model_validator(mode="after")
     def _asr_name(self) -> "ModelSpec":
@@ -164,6 +177,9 @@ class Settings(BaseSettings):
             raise ValueError("VERIFY is the same model as GEN but VERIFY_MIN_LEVEL requires cross_model")
         if self.verify_min_level >= VerificationLevel.CROSS_FAMILY and self.gen.family == self.verify.family:
             raise ValueError("VERIFY_MIN_LEVEL=3 requires GEN and VERIFY from different families")
+        own = [r.upper() for r in ("gen", "verify", "vlm", "judge") if (sp := getattr(self, r)) and sp.base_url]
+        if own and self.llm_provider != "ollama":
+            raise ValueError(f"{own[0]}__BASE_URL needs LLM_PROVIDER=ollama; other providers use LLM_BASE_URL for every role")
         if not 0 < self.job_heartbeat_seconds * 2 <= self.job_lease_seconds:
             raise ValueError("JOB_HEARTBEAT_SECONDS must be at most half of JOB_LEASE_SECONDS")
         for lo, hi in (self.concept_count_range, self.topic_count_range):
