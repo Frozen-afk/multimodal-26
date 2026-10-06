@@ -519,6 +519,19 @@ Last browser run was Slice 1 only. Screens since then were checked by typecheck,
 **N4 — Offline demo mode** · required · infra · open
 - *Done when:* demo machine runs with network off (A9) or the network dependency is stated.
 
+**N5 — Kaggle runner: real execution** · required · infra · unvalidated
+- *Done in repository (2026-10-06):* `kaggle/StudyCompanion.ipynb` and `kaggle/README.md` run the full stack in one Kaggle GPU session without Docker. The notebook passed structural validation only. It was never executed on Kaggle.
+- *Procedure:* follow `kaggle/README.md`. Use GPU T4 x2, Internet on and optional secrets `GITHUB_TOKEN`/`HF_TOKEN`. Run cells 1–16, then 20 (E2E), then 21 (backup). In a new session, restore the backup with cell 8.
+- *Unverified assumptions:*
+  - the Kaggle driver supports the locked torch CUDA build; if it does not, cell 12 falls back to the CPU
+  - ctranslate2 finds cuBLAS
+  - Ollama uses the assigned GPU (P100 support)
+  - `pgserver` binaries run as the `pgsc` user
+  - the Vite env var `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` admits the tunnel host
+  - the generated PPTX and video ingest correctly
+- *Evidence:* the saved notebook version with outputs, `logs/smoke-*.json`, `logs/e2e-*.json` and the backup archive.
+- *Done when:* cells 1–16, 20 and 21 pass on Kaggle, and cell 8 restores the backup in a second session.
+
 ## Phase O — Demo preparation and recording
 
 **O1 — Demo course loaded and verified** · blocker · infra + human · missing

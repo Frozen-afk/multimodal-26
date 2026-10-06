@@ -20,6 +20,30 @@ All remaining work (real models/tools, calibration, human labels, browser, deplo
 - **Tutor lessons** (typed lesson model for enriched answers: optional parts, claim-level verification under section-level prose, post-verification repair, typed math blocks with KaTeX validation, diagram walkthroughs; SPEC §8.2): implemented and tested with fakes, uncommitted. Real-model and browser validation **PENDING** (NEEDED I6, D4, K5, L5, P20–P24).
 - **Stack task** (Ollama test stack, structured-output capability handling, smoke command, bge-m3 readiness, pinned Python + lock, provisional-threshold default off): implemented and tested with fakes. **No real model was run**; real-stack validation is PENDING (`NEEDED.md`).
 
+## Kaggle runner (2026-10-06, uncommitted)
+
+- Added `kaggle/StudyCompanion.ipynb` and `kaggle/README.md`. The notebook runs the full stack in one Kaggle GPU session without Docker. It has 21 numbered cells, each marked [REQUIRED] or [OPTIONAL]:
+  - GPU, RAM, disk and internet checks
+  - getting the repository by git clone or from a Kaggle Dataset
+  - a Python 3.11 venv installed from `backend/requirements.lock` with `--require-hashes`
+  - Node 24 and `npm ci`
+  - PostgreSQL 16 + pgvector from the locked `pgserver` wheel, run as a non-root OS user, with migrations applied by `app.db.migrate`
+  - an optional restore
+  - Docling, LibreOffice and FFmpeg checks
+  - Ollama with `OLLAMA_MAX_LOADED_MODELS=1`, so models load one at a time
+  - model tiers chosen from the detected VRAM; generator and verifier always come from different families
+  - a GPU probe for the in-process reranker and Whisper
+  - `.env` generated from `.env.example`
+  - the API, worker and frontend run as background processes, with PIDs and logs in `/kaggle/working/logs`
+  - `/health`, `/ready` and `python -m app.smoke`
+  - a Cloudflare quick tunnel; the cell checks the page and `/api/health` through the public URL
+  - log, control and dead-job retry cells
+  - an end-to-end test with one PDF, one PPTX and one video. It calibrates the thresholds on the calibration split, then sends one chat question.
+  - a backup to `/kaggle/working/study-companion-output.tar.gz`
+- No application logic, prompts, migrations or evaluation data changed. Thresholds, verification level and job fencing work as in the repository; the notebook only installs, configures and starts the stack.
+- Checks in this environment: structural validation only. Checked: valid nbformat 4 JSON; every code cell under a numbered `## N. [REQUIRED|OPTIONAL]` heading, in order; ruff `F,E9` clean on the concatenated cells; no name used before an earlier cell defines it; repository paths, modules, routes, calibration files and `.env` keys exist; no embedded secrets; no Docker.
+- **Not run on Kaggle.** No package install, model download or service start happened here. Real Kaggle execution is pending: NEEDED N5.
+
 ## Taxonomy build failure fix (2026-10-05, uncommitted)
 
 Evidence: `taxonomy-diagnostics-20261005_190017/` (real stack: qwen3:4b gen, gemma3:4b verify, bge-m3 embed, Ollama).
