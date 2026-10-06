@@ -89,3 +89,9 @@ Download the archive from the notebook's *Output* panel, or save a notebook vers
 The API has no authentication. The tunnel URL is hard to guess, but anyone who has it can use the app and its data.
 Share the URL only with people who may use it. When you finish, stop the tunnel: cell 18, `ACTION = "stop"`,
 `TARGETS = ["tunnel"]`.
+
+## Without the notebook
+
+`scripts/run_kaggle.sh` starts the same stack from a terminal (or one `!` cell) on *GPU T4 x2*, with the generator and
+vision model on GPU 0 and the verifier on GPU 1, each in its own Ollama service. `scripts/status_kaggle.sh` and
+`scripts/stop_kaggle.sh` check and stop it. See README section 7. It does not open a tunnel.

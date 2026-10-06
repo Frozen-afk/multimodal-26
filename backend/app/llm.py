@@ -27,7 +27,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, ValidationError
 
-from app import registry
+from app import devices, registry
 from app.config import Settings
 from app.ingest.media import Media
 from app.mathcheck import KatexChecker, MathChecker
@@ -74,9 +74,9 @@ class Reranker(Protocol):
     def score(self, query: str, texts: list[str]) -> list[float]: ...
 
 
-def openai_client(settings: Settings):
+def openai_client(settings: Settings, base_url: str | None = None):
     from openai import OpenAI
-    return OpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key, max_retries=2,
+    return OpenAI(base_url=base_url or settings.llm_base_url, api_key=settings.llm_api_key, max_retries=2,
                   timeout=settings.llm_timeout_seconds)
 
 
@@ -97,16 +97,16 @@ def endpoint_model_status(client, name: str) -> str | None:
 
 
 class OpenAIChat:
-    """OpenAI-compatible endpoint (vLLM or Ollama)."""
+    """OpenAI-compatible endpoint (vLLM or Ollama). `by_model`: clients of roles with their own BASE_URL."""
 
-    def __init__(self, client):
-        self._client = client
+    def __init__(self, client, by_model: dict | None = None):
+        self._client, self._by_model = client, by_model or {}
 
     def chat(self, *, model, messages, response_format, temperature, seed) -> ChatReply:
         kwargs: dict[str, Any] = {"model": model, "messages": messages, "temperature": temperature, "seed": seed}
         if response_format:
             kwargs["response_format"] = response_format
-        r = self._client.chat.completions.create(**kwargs)
+        r = self._by_model.get(model, self._client).chat.completions.create(**kwargs)
         usage = r.usage
         return ChatReply(r.choices[0].message.content or "",
                          usage.prompt_tokens if usage else None, usage.completion_tokens if usage else None)
@@ -122,16 +122,26 @@ class OllamaChat:
     thinking and returns empty content). `stream=false`. A request with a response_format sets `think=false` and sends the
     schema through `format`. `/api/show` reports each model's capabilities once: a model that cannot do what the call needs
     fails here, and `think` is only sent to models that support it. A reply with no content (reasoning only, or nothing) is
-    an error. Per-role timeout, context and output limits come from the role's ModelSpec, found by model name."""
+    an error. Per-role endpoint, timeout, context and output limits come from the role's ModelSpec, found by model name;
+    a role with DEVICE=cpu sends num_gpu=0. `http` (tests) serves every role."""
 
     def __init__(self, settings: Settings, http: httpx.Client | None = None):
-        self._s = settings
-        self._http = http or httpx.Client(base_url=ollama_root(settings.llm_base_url))
+        self._s, self._http = settings, http
         self._specs = {sp.name: sp for sp in (getattr(settings, r) for r in LLM_ROLES) if sp}
+        self._clients: dict[str, httpx.Client] = {}
         self._caps: dict[str, set[str] | None] = {}
 
+    def _client(self, model: str) -> httpx.Client:
+        if self._http is not None:
+            return self._http
+        spec = self._specs.get(model)
+        root = ollama_root((spec and spec.base_url) or self._s.llm_base_url)
+        if root not in self._clients:
+            self._clients[root] = httpx.Client(base_url=root)
+        return self._clients[root]
+
     def _post(self, path: str, body: dict, timeout: float) -> dict:
-        r = self._http.post(path, json=body, timeout=timeout)
+        r = self._client(body["model"]).post(path, json=body, timeout=timeout)
         if r.status_code >= 400:
             try:
                 detail = r.json().get("error", r.text)
@@ -162,6 +172,8 @@ class OllamaChat:
             "options": {"temperature": temperature, "seed": seed,
                         "num_ctx": (spec and spec.num_ctx) or st.llm_num_ctx,
                         "num_predict": (spec and spec.num_predict) or st.llm_num_predict}}
+        if spec and spec.device == "cpu":
+            body["options"]["num_gpu"] = 0
         if response_format:
             body["format"] = (response_format["json_schema"]["schema"] if response_format["type"] == "json_schema"
                               else "json")
@@ -186,7 +198,10 @@ def _native_message(m: dict) -> dict:
 
 
 def make_chat(settings: Settings) -> ChatClient:
-    return OllamaChat(settings) if settings.llm_provider == "ollama" else OpenAIChat(openai_client(settings))
+    if settings.llm_provider == "ollama":
+        return OllamaChat(settings)
+    specs = [sp for sp in (getattr(settings, r) for r in LLM_ROLES) if sp and sp.base_url]
+    return OpenAIChat(openai_client(settings), {sp.name: openai_client(settings, sp.base_url) for sp in specs})
 
 
 class EndpointEmbedder:
@@ -207,10 +222,11 @@ class EndpointEmbedder:
 
 
 class BgeM3Embedder:
-    """BAAI/bge-m3 dense vectors (1024-d, normalised) in-process (EMBED_BACKEND=local), loaded on first use."""
+    """BAAI/bge-m3 dense vectors (1024-d, normalised) in-process (EMBED_BACKEND=local), loaded on first use (EMBED__DEVICE)."""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, device: str = "auto", allow_cpu_fallback: bool = False):
         self.name, self._model = name, None
+        self._want, self._fallback, self.device = device, allow_cpu_fallback, None
 
     def status(self) -> str | None:
         return None if importlib.util.find_spec("FlagEmbedding") else "FlagEmbedding is not installed"
@@ -218,33 +234,28 @@ class BgeM3Embedder:
     def embed(self, texts: list[str]) -> list[list[float]]:
         if self._model is None:
             from FlagEmbedding import BGEM3FlagModel
-            self._model = BGEM3FlagModel(self.name, use_fp16=_has_cuda())
+            self.device = devices.resolve(self._want, "embed", allow_cpu_fallback=self._fallback)
+            self._model = BGEM3FlagModel(self.name, use_fp16=self.device != "cpu", devices=self.device)
         out = self._model.encode(texts, batch_size=EMBED_BATCH, max_length=512)["dense_vecs"]
         return [[float(x) for x in v] for v in out]
 
 
 class BgeReranker:
-    """BAAI/bge-reranker-v2-m3 cross-encoder. Scores are sigmoid-normalised to 0..1."""
+    """BAAI/bge-reranker-v2-m3 cross-encoder on RERANK__DEVICE. Scores are sigmoid-normalised to 0..1."""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, device: str = "auto", allow_cpu_fallback: bool = False):
         self.name, self._model = name, None
+        self._want, self._fallback, self.device = device, allow_cpu_fallback, None
 
     def score(self, query: str, texts: list[str]) -> list[float]:
         if not texts:
             return []
         if self._model is None:
             from FlagEmbedding import FlagReranker
-            self._model = FlagReranker(self.name, use_fp16=_has_cuda())
+            self.device = devices.resolve(self._want, "rerank", allow_cpu_fallback=self._fallback)
+            self._model = FlagReranker(self.name, use_fp16=self.device != "cpu", devices=self.device)
         out = self._model.compute_score([[query, t] for t in texts], normalize=True)
         return [float(x) for x in (out if isinstance(out, list) else [out])]
-
-
-def _has_cuda() -> bool:
-    try:
-        import torch
-        return bool(torch.cuda.is_available())
-    except ImportError:
-        return False
 
 
 @dataclass
@@ -308,8 +319,12 @@ def attach_images(messages: list[dict], images: list[bytes]) -> list[dict]:
 
 def make_embedder(settings: Settings, client=None) -> Embedder:
     if settings.embed_backend == "endpoint":
-        return EndpointEmbedder(client or openai_client(settings), settings.embed.name)
-    return BgeM3Embedder(settings.embed.name)
+        return EndpointEmbedder(client or openai_client(settings, settings.embed.base_url), settings.embed.name)
+    return BgeM3Embedder(settings.embed.name, settings.embed.device, settings.allow_cpu_fallback)
+
+
+def make_reranker(settings: Settings) -> "BgeReranker":
+    return BgeReranker(settings.rerank.name, settings.rerank.device, settings.allow_cpu_fallback)
 
 
 def _escape(m: re.Match) -> str:
@@ -429,7 +444,7 @@ class Models:
     @property
     def reranker(self) -> Reranker:
         if self._reranker is None:
-            self._reranker = BgeReranker(self.settings.rerank.name)
+            self._reranker = make_reranker(self.settings)
         return self._reranker
 
     @property

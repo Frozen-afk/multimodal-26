@@ -80,6 +80,10 @@ cp .env.example .env             # at the repository root; the API, worker, smok
 | `JUDGE__*` | commented out; set all four to enable judge-based evaluation |
 | `ASR__NAME` | a size (`large-v3`), a local path or a repo id (`Systran/faster-whisper-large-v3`); `faster-whisper-large-v3` is rejected at startup |
 | `PARSER__NAME` | `docling` (layout model, downloaded on first PDF) or `pymupdf` (text blocks, no download) |
+| `DEPLOYMENT_PROFILE` | `local` (default; zero or one GPU, one endpoint) or `kaggle` (two GPUs, one Ollama service per GPU; section 7) |
+| `GEN__BASE_URL`, `VERIFY__BASE_URL`, `VLM__BASE_URL`, `EMBED__BASE_URL` | per-role endpoint; unset = `LLM_BASE_URL` |
+| `<ROLE>__DEVICE`, `ALLOW_CPU_FALLBACK` | `auto` (default: GPU if visible, else CPU with a logged warning), `cpu`, `cuda` or `cuda:N`. Ollama roles take `auto`/`cpu` in the local profile (`cpu` = `num_gpu=0`); `RERANK`, `ASR` and a local `EMBED` place the in-process models. An explicit GPU that is not visible fails unless `ALLOW_CPU_FALLBACK=true` (then CPU, with a warning) |
+| `APP_ENV_FILE` | environment variable, not a key: the settings file to read instead of `./.env` (the Kaggle launcher uses its own) |
 | `EMBED_BACKEND` | `endpoint` (Ollama `bge-m3`) or `local` (in-process `BAAI/bge-m3`, then set `EMBED__NAME=BAAI/bge-m3`) |
 | `STRUCTURED_OUTPUT` | `auto` (strict JSON schema where supported, else JSON mode + validation) or `json` (always JSON mode) |
 | `VERIFY_MIN_LEVEL` | 1 self, 2 cross-model (default), 3 cross-family; startup fails if GEN/VERIFY cannot meet it |
@@ -120,7 +124,35 @@ Without Ollama it fails every check with a reason **[checked]**; a passing run o
 
 ## 7. Run
 
-Four terminals (or services), in this order:
+Two deployment profiles; their settings files never overlap (`./.env` vs `/kaggle/working/study-companion/kaggle.env`).
+
+**Local** (zero or one GPU, one Ollama endpoint, models load one after another) **[checked: refuses a missing or kaggle settings file; not run against Ollama]**:
+
+```bash
+cp config/local.env.example .env      # same content as .env.example
+docker compose up -d db
+ollama serve &                        # skip if Ollama already runs
+scripts/run_local.sh                  # API :8000, worker, frontend :5173; Ctrl-C stops all three
+```
+
+**Kaggle** (GPU T4 x2, Internet on; no Docker, no notebook) **[pending validation on Kaggle; PostgreSQL step checked]**:
+
+```bash
+git clone <repo> /kaggle/working/repo && cd /kaggle/working/repo
+scripts/run_kaggle.sh                 # install (idempotent), PostgreSQL+pgvector, Ollama GPU 0 (gen+VLM) and GPU 1 (verifier),
+                                      # API, worker, production frontend, /health, /ready, smoke; prints the URLs
+scripts/status_kaggle.sh              # processes, GPUs, health, loaded models (exit 1 if anything is down)
+scripts/stop_kaggle.sh                # stops everything, pg_dump to backups/ first (--no-backup to skip)
+```
+
+The launcher refuses fewer than two GPUs, gives each process only its own GPU (`CUDA_VISIBLE_DEVICES`; no model is split
+across GPUs) and fails if a model lands on the CPU unless `ALLOW_CPU_FALLBACK=true`. Settings: `kaggle.env` (copied once
+from `config/kaggle.env.example`, then yours to edit); PIDs, logs, data, database and backups under
+`/kaggle/working/study-companion`. Knobs: `SKIP_INSTALL=1`, `SKIP_SMOKE=1`, ports and VRAM minimums (see the file's header).
+Running it again keeps running services and only starts what is down. It serves on 127.0.0.1 only: for a public URL use
+the notebook's tunnel cell (`kaggle/README.md`), and remember there is no authentication.
+
+Manual start, four terminals (or services), in this order:
 
 ```bash
 ollama serve                                          # 1. skip if already running
@@ -216,5 +248,7 @@ named judge; otherwise it is marked `PENDING real-model evaluation` and must not
 | `output invalid after retry` | the model broke the JSON schema twice; that item fails closed (refused or dropped, never accepted) or its job retries. Try `STRUCTURED_OUTPUT=json` or a larger model |
 | Job `dead` | read `last_error` in the Upload tab, fix, press *Retry* (or `POST /jobs/{id}/retry`) |
 | `refused: no judge model configured` | expected until `JUDGE__*` is set (section 9) |
+| `the kaggle profile needs two visible CUDA GPUs` | Kaggle accelerator is not *GPU T4 x2*: change it, or use `scripts/run_local.sh` |
+| `DEVICE=cuda:1 but this process sees 0 CUDA GPU(s)` / `put ... on the CPU` | the GPU is not usable (driver, VRAM): fix it, choose `cpu` for that role, or set `ALLOW_CPU_FALLBACK=true` |
 | `extension "vector" is not available` | use the `pgvector/pgvector:pg16` image or install pgvector for PostgreSQL 16 |
 | Hindi text shows boxes | install a Devanagari font (section 1) |
