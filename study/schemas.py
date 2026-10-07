@@ -71,13 +71,14 @@ class Caption(Schema):
 
 
 class Segment(Schema):
-    text: str = Field(min_length=1, max_length=6000)
+    text: str = Field(min_length=1, max_length=500)
     citations: list[str] = Field(default_factory=list, max_length=10)
 
 
 class Draft(Schema):
     answerable: bool
-    segments: list[Segment] = Field(default_factory=list, max_length=12)
+    segments: list[Segment] = Field(default_factory=list, max_length=3)
+    example: Segment | None = None
 
 
 class Verdict(Schema):
@@ -92,6 +93,15 @@ class ChatRequest(Schema):
     mode: Literal["ask", "explain", "guided", "teach_back"] = "ask"
     concept_id: str | None = None
     event_id: str | None = Field(default=None, min_length=8, max_length=100)
+
+
+class ExplainerRequest(Schema):
+    text: str = Field(min_length=20, max_length=4000)
+
+
+class ExplainerScript(Schema):
+    title: str = Field(min_length=1, max_length=100)
+    lines: list[Annotated[str, Field(min_length=1, max_length=240)]] = Field(min_length=2, max_length=6)
 
 
 class Option(Schema):

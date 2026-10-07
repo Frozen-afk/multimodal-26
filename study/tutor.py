@@ -10,7 +10,16 @@ def learner_record(db, session, course_id, learner_id):
 
 
 def evidence_payload(units):
-    return [{"id": u["id"], "text": u["text"], "locator": u["locator"]} for u in units]
+    return [
+        {
+            "id": u["id"],
+            "text": u["text"],
+            "locator": u["locator"],
+            "modality": u.get("modality"),
+            "has_image": bool(u.get("image")),
+        }
+        for u in units
+    ]
 
 
 def citation(unit):
@@ -20,6 +29,68 @@ def citation(unit):
         "locator": unit["locator"],
         "url": f"/viewer/{unit['id']}",
     }
+
+
+def source_visual(checked_units):
+    """Choose a cited source image, preferring a figure or lecture keyframe."""
+    visual = next(
+        (
+            u
+            for u in checked_units
+            if u.get("image") and u.get("modality") in {"figure", "slide", "transcript"}
+        ),
+        None,
+    )
+    visual = visual or next((u for u in checked_units if u["locator"]["type"] == "page"), None)
+    if visual is None:
+        return None
+    ident = visual["id"]
+    return {
+        "unit_id": ident,
+        "image_url": f"/api/units/{ident}/image" if visual.get("image") else f"/api/units/{ident}/asset",
+        "citation": citation(visual),
+        "kind": "source",
+    }
+
+
+def related_topic(concepts, units, checked_units):
+    """Suggest a verified prerequisite, sibling concept, or broader course topic."""
+    by_id = {c["id"]: c for c in concepts}
+    answered = {ident for u in checked_units for ident in u.get("concepts", [])}
+    primary = [by_id[ident] for ident in sorted(answered) if ident in by_id]
+    candidates = []
+    for concept in concepts:
+        if concept["id"] in answered:
+            continue
+        related = any(
+            concept["id"] in p.get("prerequisites", [])
+            or p["id"] in concept.get("prerequisites", [])
+            or (p.get("topic") and p["topic"] == concept.get("topic"))
+            for p in primary
+        )
+        if not related:
+            continue
+        evidence = next((u for u in units if concept["id"] in u.get("concepts", [])), None)
+        if evidence:
+            candidates.append((concept, evidence))
+    if candidates:
+        concept, evidence = sorted(candidates, key=lambda item: item[0]["name"].casefold())[0]
+        return {
+            "name": concept["name"],
+            "question": f"Explain {concept['name']} briefly with a course-based example.",
+            "citation": citation(evidence),
+        }
+    topic = next(
+        (p.get("topic") for p in primary if p.get("topic") and p["topic"].casefold() != p["name"].casefold()),
+        None,
+    )
+    if topic and checked_units:
+        return {
+            "name": topic,
+            "question": f"Explain the course topic {topic} briefly with an example.",
+            "citation": citation(checked_units[0]),
+        }
+    return None
 
 
 def rewrite_query(models, message, history):
@@ -64,6 +135,7 @@ def answer(db, models, request, settings=None, vector_index=None):
     with db.transaction() as session:
         learner = learner_record(db, session, request.course_id, request.learner_id)
         card = learner.payload if learner else {"states": {}}
+        concepts = [{"id": c.id, **c.payload} for c in db.find(session, "concept", request.course_id)]
         history = [
             r.payload
             for r in db.find(session, "chat", request.course_id)
@@ -97,21 +169,25 @@ def answer(db, models, request, settings=None, vector_index=None):
         draft = models.structured(
             "generator",
             Draft,
-            "Answer the question only using evidence. If not answerable, set answerable=false and segments=[]. "
-            "Every factual segment must cite exact evidence IDs. Do not use outside knowledge. "
-            "For explain mode, adjust depth to learner evidence. For guided mode give one hint, not the solution. "
+            "Answer the question only using evidence. The evidence gate found at least partial support. "
+            "Answer the supported part and set answerable=false only if none of the question can be answered. "
+            "Give a brief explanation in one to three short segments, each citing exact evidence IDs. "
+            "If figure or slide evidence is supplied, explain what it shows and how it answers the question. "
+            "Provide one concrete, course-supported example with citations in the example field when possible; "
+            "otherwise set example=null. Do not use outside knowledge. "
+            "For explain mode, adjust depth to learner evidence. For guided mode give one hint, not the solution, "
+            "and set example=null if it would reveal the solution. "
             "History provides conversation context but is not evidence. Address only supported parts.",
             context,
         )
         if not draft.answerable or not draft.segments:
-            result = {
-                "segments": [],
-                "declined": True,
-                "reason": "The uploaded material does not provide enough evidence to answer this question.",
-            }
-            break
-        checked, failures = [], []
-        for segment in draft.segments:
+            context["previous_failures"] = [
+                "The draft did not use the evidence identified by the sufficiency gate. "
+                "Recheck whether a supported part can be answered with exact unit citations."
+            ]
+            continue
+        checked, checked_units, failures = [], [], []
+        for segment in [*draft.segments, *([draft.example] if draft.example else [])]:
             if not segment.citations or any(c not in allowed for c in segment.citations):
                 failures.append("Missing or invalid citation")
                 continue
@@ -124,12 +200,20 @@ def answer(db, models, request, settings=None, vector_index=None):
                 {"question": request.message, "claim": segment.text, "evidence": evidence_payload(cited)},
             )
             if verdict.supported:
-                checked.append({"text": segment.text, "citations": [citation(u) for u in cited]})
+                verified = {"text": segment.text, "citations": [citation(u) for u in cited]}
+                if segment is draft.example:
+                    example = verified
+                else:
+                    checked.append(verified)
+                checked_units.extend(cited)
             else:
                 failures.append(verdict.reason)
         if not failures:
             result = {
                 "segments": checked,
+                "example": example if draft.example else None,
+                "visual": source_visual(checked_units),
+                "related_topic": related_topic(concepts, units, checked_units),
                 "declined": False,
                 "support_rate": 1.0,
                 "verification": "independent local model",
@@ -141,7 +225,7 @@ def answer(db, models, request, settings=None, vector_index=None):
         result = {
             "segments": [],
             "declined": True,
-            "reason": "I could not verify a supported answer after three attempts.",
+            "reason": "I could not produce a supported answer from the uploaded material after three attempts.",
             "support_rate": 0.0,
         }
     result["retrieved_unit_ids"] = [u["id"] for u in retrieved]

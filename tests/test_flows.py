@@ -35,6 +35,15 @@ def test_pdf_citation_refusal_and_mastery_unchanged(app_context):
     assert cite["locator"]["page"] == 1
     assert client.get(cite["url"]).status_code == 200
     assert client.get(f"/api/units/{cite['unit_id']}/asset").headers["content-type"] == "image/png"
+    assert result["example"]["citations"][0]["unit_id"] == cite["unit_id"]
+    assert result["visual"]["kind"] == "source"
+    assert client.get(result["visual"]["image_url"]).headers["content-type"] == "image/png"
+    assert result["related_topic"]["name"] == "Mechanics"
+    assert result["related_topic"]["question"].startswith("Explain the course topic")
+    figure = next(
+        u for u in client.get(f"/api/sources/{source['id']}/units").json() if u["modality"] == "figure"
+    )
+    assert client.get(f"/api/units/{figure['id']}/image").headers["content-type"] == "image/png"
     refusal = client.post("/api/chat", json={"course_id": course, "message": "How to make pizza?"}).json()
     assert refusal["declined"] and not refusal["segments"]
     after = client.get(f"/api/courses/{course}/dashboard").json()
@@ -49,6 +58,52 @@ def test_unverified_and_unknown_citations_never_reach_client(app_context):
         result = client.post("/api/chat", json={"course_id": course, "message": "Explain force"}).json()
         assert result["declined"] and result["segments"] == []
         setattr(models, attr, False)
+
+
+def test_unverified_example_does_not_reach_client(app_context, monkeypatch):
+    from study.schemas import Draft
+
+    client, _, models, course, _ = app_context
+    ingest_pdf(client, course)
+    previous = models.structured
+
+    def bad_example(role, schema, instruction, context, images=()):
+        if schema is Draft:
+            ident = context["evidence"][0]["id"]
+            return Draft(
+                answerable=True,
+                segments=[{"text": "Force equals mass times acceleration.", "citations": [ident]}],
+                example={"text": "An unsupported example.", "citations": ["unknown-unit"]},
+            )
+        return previous(role, schema, instruction, context, images)
+
+    monkeypatch.setattr(models, "structured", bad_example)
+    result = client.post("/api/chat", json={"course_id": course, "message": "Explain force"}).json()
+    assert result["declined"] and result["segments"] == []
+
+
+def test_generator_retries_false_refusal_when_evidence_gate_found_support(app_context, monkeypatch):
+    from study.schemas import Draft
+
+    client, _, models, course, _ = app_context
+    ingest_pdf(client, course)
+    previous = models.structured
+    drafts = 0
+
+    def first_refuses(role, schema, instruction, context, images=()):
+        nonlocal drafts
+        if schema is Draft:
+            drafts += 1
+            if drafts == 1:
+                return Draft(answerable=False)
+            assert context["previous_failures"]
+        return previous(role, schema, instruction, context, images)
+
+    monkeypatch.setattr(models, "structured", first_refuses)
+    result = client.post("/api/chat", json={"course_id": course, "message": "How is force calculated?"}).json()
+    assert drafts == 2
+    assert not result["declined"]
+    assert result["segments"][0]["citations"]
 
 
 def test_assessment_answer_is_private_and_idempotent(app_context):

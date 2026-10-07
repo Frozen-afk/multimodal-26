@@ -10,6 +10,7 @@ The deliverable is the full multimodal study companion described in `problem-sta
 - Scoped MCQ, short-answer and numerical questions; mock exams; verification and repetition control.
 - Cited feedback, weak-topic/misconception reports, diagnostics and mastery tracking after quizzes and graded conversation.
 - Library, tutor, source viewer, assessment runner and dashboard in one web application.
+- A separate pasted-text Pip explainer with checked captions and device voice; it must not be confused with cited course tutoring.
 - RAGAS evaluation on a human-checked test set, multi-session simulated students, setup documentation and demo video.
 
 Cross-modal image matching, audio tutoring, revision-material generation and a study planner remain optional enhancements from the original challenge. Required diagram understanding and assessment reports are never treated as optional.
@@ -52,7 +53,7 @@ study/
   learner.py      BKT, forgetting and shared selection score
   jobs.py         durable question-bank generation jobs
   main.py         HTTP API and web application
-  static/         library, tutor/viewer, practice/report and dashboard
+  static/         library, tutor/viewer, Pip explainer, practice/report and dashboard
 scripts/          synthetic evaluation and local RAGAS runner
 tests/           contract and integration tests using explicit model doubles
 ```
@@ -62,6 +63,7 @@ tests/           contract and integration tests using explicit model doubles
 ## Current engineering decisions
 
 - Run all inference on team-owned hardware. Role-specific endpoints allow distributing generation, verification, vision and embeddings across machines.
+- Keep a small-model laptop profile for developer smoke checks and the distributed role-specific deployment profile for final evaluation. Passing a smoke check is not a claim of production answer quality.
 - Use Postgres and RQ/Redis in deployment. SQLite exists for isolated tests, not as the deployment capacity decision.
 - Keep deterministic learner and selection logic independent of orchestration. A graph framework is not required to implement bounded generate/verify loops.
 - Serve the current web client from FastAPI to integrate all required workflows now. A framework migration is justified only by a concrete UI requirement; it does not replace required functionality work.
@@ -79,5 +81,6 @@ tests/           contract and integration tests using explicit model doubles
 - [ ] Cold start, teach-back, misconceptions and cited reports work end to end.
 - [ ] RAGAS metrics and simulator comparisons reproduce with run provenance.
 - [ ] Browser, keyboard, restart/retry and clean-deployment tests pass.
+- [ ] Student walkthroughs show the explanation → practice → feedback → next-topic path is clear; Pip voice/caption controls work on target devices.
 - [ ] Documentation accurately describes limitations and setup.
 - [ ] Demo video and submission components are ready.

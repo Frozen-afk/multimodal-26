@@ -6,7 +6,7 @@ The target is the complete Track D product in one 15-day release. Team-owned mod
 
 ```mermaid
 flowchart LR
-  UI[Web app: Library · Tutor · Quiz · Dashboard] --> API[FastAPI]
+  UI[Web app: Library · Tutor · Pip · Quiz · Dashboard] --> API[FastAPI]
   API --> DB[(Postgres)]
   API --> Q[(Redis / RQ)]
   Q --> W[Ingestion and question worker]
@@ -24,6 +24,14 @@ flowchart LR
 ```
 
 `study/main.py` serves the API and current browser client. Worker processes can run separately with access to the same database, queue and source volume. Each model role can use a different Ollama machine through its role-specific URL. There is no automatic cloud fallback. Generation and verification must use different model-family tags; human audits remain necessary because family separation does not guarantee correctness.
+
+## Learner experience and trust boundary
+
+The student has two distinct explanation paths. In **course tutoring**, they ask about uploaded material and receive a short answer, a course-supported example when available, a source image or frame, and clickable citations. They can ask for a hint, submit a graded teach-back, follow a related topic, or enter adaptive practice. In **Pip**, they paste text directly and request an animated explanation with spoken and visible captions. Pip's script is checked against that pasted text but has no course citation and does not update mastery. The UI must not present Pip as a sourced course answer.
+
+A useful study loop is: find the relevant source or concept, understand one short explanation, control its pace, try to recall or apply it, receive actionable feedback, then choose a next topic. The product should let students pause/replay Pip, inspect citations where available, and move from an explanation to practice without treating passive viewing as evidence of mastery. Retrieval-practice experiments support testing after study, and learner-controlled animation can aid understanding; these motivate the interaction design rather than proving this app improves outcomes ([Karpicke & Roediger, 2008](https://doi.org/10.1126/science.1152408); [Hasler, Kersten & Sweller, 2007](https://doi.org/10.1002/acp.1345)).
+
+Student-facing acceptance checks are concrete: a new learner can find a source, get a brief answer with a working page/time link, see a useful example, ask a follow-up, complete one practice question, understand why it was right or wrong, and see what to study next. Separately, they can paste a paragraph into Pip, generate a checked script, hear each caption, pause/replay it, and understand when no local voice or model is available. Measure these flows on real student tasks and devices, not only API tests.
 
 ## Data and provenance
 

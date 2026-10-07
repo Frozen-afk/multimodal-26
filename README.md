@@ -19,13 +19,16 @@ Open **http://localhost:8000**. API reference: http://localhost:8000/docs.
 
 For Docker on the same machine as Ollama, use `http://host.docker.internal:11434`. For another machine on your private network, set its reachable endpoint. `GENERATOR_URL`, `VERIFIER_URL`, `VISION_URL` and `EMBEDDING_URL` can point to different machines; blank values use `OLLAMA_URL` for Ollama roles. A vLLM role needs its own URL. Use a different verifier model family and a vision-capable model. The default reranker also needs a reachable `/rerank` endpoint. Ollama structured responses use [JSON-schema output](https://docs.ollama.com/capabilities/structured-outputs).
 
+For development on the editor laptop, [.env.laptop.example](.env.laptop.example) lists the smaller installed Ollama role models (`qwen2.5:3b`, `gemma3:4b`, `qwen2.5vl:3b`, `nomic-embed-text:latest`) and disables the unavailable reranker. Apply those values to your ignored `.env` only when using this laptop profile; keep the multi-machine configuration for final evaluation. The example URL targets Docker Compose. When running the API directly on the host, use `OLLAMA_URL=http://127.0.0.1:11434`. The [dated local-model smoke report](eval/reports/local-model-smoke-2026-10-07.md) records both passes and failures.
+
 The app is currently a trusted local workspace, without login or tenant authorization. Compose binds the web port to localhost and keeps Postgres/Redis internal. Do not publish this configuration as a public service. Authentication and deployment hardening are release tasks in the 15-day plan.
 
 1. Create a course and upload PDFs, PPTX slides or videos.
 2. Wait for each source to reach `ready`; failed sources show an error and a retry button.
-3. Ask, request an explanation, request a hint, or submit a graded teach-back. Citations open a page/bbox or video interval.
-4. Generate a verified question bank for your scope and type mix, then start a diagnostic, adaptive practice or mock exam.
-5. Read cited feedback and the report; inspect mastery and misconceptions on the dashboard. Resume unfinished sessions from Practice.
+3. Ask, request an explanation, request a hint, or submit a graded teach-back. Tutor answers use a brief explanation, a checked course-based example when supported, a cited source page or frame, and a related-topic prompt. Citations open a page/bbox or video interval. Visuals are taken from uploaded sources; generated illustrations are not yet supported.
+4. Open **Pip video explainer** as a separate tool. Paste text, create a short script with the configured local generator and verifier, and play Pip's animated explanation with captions and a local device voice. This runs independently of course uploads and citations. It is an in-browser animated lesson, not a downloadable video file.
+5. Generate a verified question bank for your scope and type mix, then start a diagnostic, adaptive practice or mock exam.
+6. Read cited feedback and the report; inspect mastery and misconceptions on the dashboard. Resume unfinished sessions from Practice.
 
 Workers include LibreOffice for slide rendering and ffmpeg for video frames. Video transcription uses faster-whisper and may download its configured ASR weights on first use. GPU device/compute type are configurable; GPU runtime libraries must be supplied on the worker host. The provided Docker image has no GPU runtime configured.
 
@@ -57,13 +60,13 @@ The production queue is RQ. `QUEUE_MODE=inline` is for deterministic ingestion t
 | Tutor | Hybrid lexical/dense retrieval, reranking, contextual query rewriting, bounded generation/verification, refusals, cited viewer, learner context | Sufficiency calibration, latency tuning and visual QA |
 | Assessments | MCQ/short/numeric schemas, blind solve and grounding checks, deterministic expression checks when provided, approved bank, unseen selection, type mix, adaptive/diagnostic/mock modes, reports | Reviewer audit and calibrated difficulty |
 | Learner | BKT, decay, self-rating priors, graded teach-back, idempotent updates, misconception evidence | Targeted misconception resolution, richer intake/diagnostics, longitudinal validation |
-| UI | Library, tutor/viewer, practice, reports, dashboard, responsive styles | Browser and keyboard/accessibility testing; richer loading/progress states |
+| UI | Library, tutor/viewer, separate Pip voice-and-caption explainer, practice, reports, dashboard, responsive styles | Browser and keyboard/accessibility testing; richer loading/progress states |
 | Evaluation | Shared-policy simulator, draft test-set builder and local RAGAS runner | Human-checked gold corpus and live RAGAS run; confidence intervals/ablations |
 | Deployment | Compose API/worker/Postgres/Redis, environment configuration, CI | Running-container integration test, migrations, authentication, release hardening |
 
-**Current checks:** 40 tests passed; Ruff and Compose configuration validation passed.
+**Current checks:** 47 tests passed; Ruff and JavaScript syntax validation passed. Compose configuration has been validated, but Docker returned an API error during the live-stack check.
 
-Automated tests use deterministic model doubles; they validate application contracts, not model accuracy. The Docker daemon was stopped during development, and browser-control permissions were unavailable, so neither container runtime nor visual verification is claimed.
+Automated tests use deterministic model doubles; they validate application contracts, not model accuracy. The smaller installed models passed role-level smoke checks and a live Pip request, but a real PDF-to-tutor run declined a clearly answerable question even after bounded retries. This remains a quality blocker for that laptop profile, as detailed in the [smoke report](eval/reports/local-model-smoke-2026-10-07.md). Container runtime and visual/voice verification are not claimed.
 
 The initial synthetic run is in [eval/reports/simulation.json](eval/reports/simulation.json). Adaptive selection did **not** outperform both baselines on simulated mastery gain. The result is retained honestly; it is not a real-student learning claim. See [eval/README.md](eval/README.md) for reproduction and RAGAS inputs.
 

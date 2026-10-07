@@ -3,7 +3,18 @@ from fastapi.testclient import TestClient
 
 from study.config import Settings
 from study.main import create_app
-from study.schemas import Caption, Draft, Grade, Question, RewrittenQuery, Solve, Sufficiency, Tags, Verdict
+from study.schemas import (
+    Caption,
+    Draft,
+    ExplainerScript,
+    Grade,
+    Question,
+    RewrittenQuery,
+    Solve,
+    Sufficiency,
+    Tags,
+    Verdict,
+)
 
 
 class FakeModels:
@@ -47,6 +58,11 @@ class FakeModels:
             )
         if schema is RewrittenQuery:
             return RewrittenQuery(query=context["message"])
+        if schema is ExplainerScript:
+            return ExplainerScript(
+                title="Force and motion",
+                lines=["Force changes motion.", "Mass times acceleration gives the force."],
+            )
         if schema is Draft:
             if "pizza" in context["query"]:
                 return Draft(answerable=False)
@@ -58,6 +74,10 @@ class FakeModels:
                         "citations": ["not-retrieved" if self.bad_citation else context["evidence"][0]["id"]],
                     }
                 ],
+                example={
+                    "text": "For a 2 kg mass accelerating at 3 m/s², F = ma gives 6 N.",
+                    "citations": [context["evidence"][0]["id"]],
+                },
             )
         if schema is Verdict:
             return Verdict(supported=not self.reject, reason="Fixture verdict")

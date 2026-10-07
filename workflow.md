@@ -21,6 +21,9 @@ flowchart TD
   L --> M
   M --> N[Report, misconceptions and dashboard]
   N --> G
+  P[Paste text into Pip] --> Q[Local script generation and verification]
+  Q --> R[Animated robot, device voice and captions]
+  R --> P
 ```
 
 ## Material processing
@@ -44,6 +47,13 @@ flowchart TD
 
 The release adds reranking, a calibrated sufficiency gate, conversational quality tests and measured latency. No unverified-token streaming shortcut is permitted.
 
+## Separate Pip explainer
+
+1. The learner pastes text without choosing a course or uploading a file.
+2. The local generator writes two to six short caption lines. The independent local verifier checks the whole script against the pasted text; an unsupported script is withheld.
+3. The learner chooses a local device voice and plays, pauses or restarts the animated robot. The current version plays in the browser and does not export a video file.
+4. Pip does not create course citations or mastery evidence. Its UI and wording must keep it distinct from the source-grounded tutor.
+
 ## Assessments and learner state
 
 1. Choose scope, types, count and session mode. Generate questions asynchronously into a reusable course bank.
@@ -60,3 +70,5 @@ The release adds reranking, a calibrated sufficiency gate, conversational qualit
 Build human-checked dev and held-out test sets across all modalities and off-material cases. Tune on dev only. Run local RAGAS judges, citation/refusal metrics and the shared-policy simulator. Log model versions, dataset identity, code revision, dirty-worktree status and failure cases. Review a question sample manually.
 
 Every day, integrate into the same app and verify the complete available journey. Keep changes reviewable, preserve the working demo path, and record blocked acceptance gates. Freeze features on Day 14 and use Day 15 for release blockers and submission. Required multimodal, assessment and evaluation work takes priority over optional enhancements.
+
+For learner-facing review, walk through five tasks with a real or representative student: find a source, understand a short explanation and example, use a citation or pause Pip, attempt a related question, and interpret feedback plus the next recommended topic. Record where they hesitate, whether the answer helped, and whether the next action is clear. These observations are product evidence; model-health checks alone are not.

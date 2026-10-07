@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pip video explainer · Course Companion</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/explainer.css">
+  <script src="/static/explainer.js" defer></script>
+</head>
+<body>
+  <aside>
+    <a class="brand" href="/">◈ <span>Course<br>Companion</span></a>
+    <div class="eyebrow">YOUR WORKSPACE</div>
+    <nav aria-label="Main navigation">
+      <a class="nav-link" href="/">▤ &nbsp; Course library</a>
+      <a class="nav-link active" href="/explainer" aria-current="page">🤖 &nbsp; Pip video explainer</a>
+    </nav>
+    <div class="sidebar-bottom"><span class="dot"></span> Local model script<p>Voice plays through a voice available on this device.</p></div>
+  </aside>
+  <main>
+    <header><div class="breadcrumb">YOUR LEARNING SPACE <span>/</span> <span>Pip video explainer</span></div><a class="secondary" href="/">← Course library</a></header>
+    <div id="pip-notice" role="alert" hidden></div>
+    <section class="page-heading pip-heading">
+      <div><div class="eyebrow">A DIFFERENT WAY TO UNDERSTAND</div><h1>Meet <em>Pip.</em></h1><p>Paste something that needs a clearer explanation. Pip turns it into a short animated lesson with voice and captions.</p></div>
+    </section>
+    <div class="pip-layout">
+      <form id="pip-form" class="card pip-input">
+        <h2>What should Pip explain?</h2>
+        <label for="pip-text">Text to explain</label>
+        <textarea id="pip-text" name="text" minlength="20" maxlength="4000" rows="12" required placeholder="Paste a paragraph, concept, or explanation here…"></textarea>
+        <button class="primary" type="submit">Create explanation →</button>
+        <small>Script generation uses your configured local model. The explanation stays in this browser session.</small>
+      </form>
+      <section class="pip-player" aria-label="Pip animated explainer">
+        <div class="pip-screen" id="pip-screen">
+          <div class="pip-screen-top"><span class="pip-live-dot"></span><span id="pip-title">Pip is ready</span><span class="pip-scene-number" id="pip-count">00 / 00</span></div>
+          <div class="pip-character" role="img" aria-label="Pip, a cute animated robot with an antenna and friendly face">
+            <span class="pip-antenna"></span><span class="pip-head"><span class="pip-eye"></span><span class="pip-eye"></span><span class="pip-mouth"></span></span><span class="pip-body"><span class="pip-star">✦</span></span><span class="pip-shadow"></span>
+          </div>
+          <div class="pip-subtitle" id="pip-caption" aria-live="polite">Paste text and create an explanation to begin.</div>
+        </div>
+        <div class="pip-controls">
+          <div class="pip-actions"><button id="pip-play" class="primary" type="button" disabled>▶ Play with voice</button><button id="pip-restart" class="secondary" type="button" disabled>↺ Restart</button></div>
+          <label for="pip-voice">Voice <select id="pip-voice" aria-label="Local device voice"><option value="">Checking device voices…</option></select></label>
+          <progress id="pip-progress" max="1" value="0" aria-label="Explanation progress"></progress>
+          <p id="pip-status" role="status">Pip will explain one caption at a time.</p>
+        </div>
+        <div id="pip-script" class="pip-script" hidden><h2>Caption script</h2><ol id="pip-lines"></ol></div>
+      </section>
+    </div>
+    <footer>Created from the text you provide. Review the script if factual precision matters.</footer>
+  </main>
+</body>
+</html>

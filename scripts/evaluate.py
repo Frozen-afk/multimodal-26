@@ -73,7 +73,8 @@ def main():
             )
             response.raise_for_status()
             result = response.json()
-            citation_ids = [c["unit_id"] for s in result["segments"] for c in s["citations"]]
+            answer_parts = [*result["segments"], *([result["example"]] if result.get("example") else [])]
+            citation_ids = [c["unit_id"] for s in answer_parts for c in s["citations"]]
             log = {
                 "question": row["question"],
                 "expected_refusal": row["off_material"],
@@ -93,7 +94,7 @@ def main():
                     {
                         "question": row["question"],
                         "ground_truth": row["reference"],
-                        "answer": "\n".join(s["text"] for s in result["segments"]),
+                        "answer": "\n".join(s["text"] for s in answer_parts),
                         "contexts": contexts,
                     }
                 )

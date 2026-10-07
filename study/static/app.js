@@ -17,8 +17,19 @@ async function busy(button, action) {
   try { await action(); } catch(error) {notice(error.message);} finally {if(button) button.disabled=false;}
 }
 function requireCourse() {if(!state.course) throw new Error('Create or choose a course first.');}
-function citations(items) {return items.map(c=>`<a class="cite" href="${esc(c.url)}" target="_blank" rel="noopener" data-citation="${esc(c.url)}">↗ ${c.locator.type==='page'?'Page '+c.locator.page:Math.floor(c.locator.t0/60)+':'+String(Math.floor(c.locator.t0%60)).padStart(2,'0')}</a>`).join('');}
+function citations(items=[]) {return items.map(c=>`<a class="cite" href="${esc(c.url)}" target="_blank" rel="noopener" data-citation="${esc(c.url)}">↗ ${c.locator.type==='page'?'Page '+c.locator.page:Math.floor(c.locator.t0/60)+':'+String(Math.floor(c.locator.t0%60)).padStart(2,'0')}</a>`).join('');}
+function tutorResult(result) {
+  if(result.declined) return `<p>${esc(result.reason)}</p>`;
+  const explanation=`<section class="answer-section"><h3>${result.graded?'Feedback':'Brief explanation'}</h3>${result.segments.map(s=>`<p>${esc(s.text)}</p>${citations(s.citations)}`).join('')}</section>`;
+  if(result.graded) return explanation+`<small>Graded explanation · Score ${Math.round(result.score*100)}% · Mastery ${Math.round(result.mastery*100)}%</small>`;
+  const example=result.example?`<section class="answer-section"><h3>Example</h3><p>${esc(result.example.text)}</p>${citations(result.example.citations)}</section>`:'';
+  const visual=result.visual?`<figure class="source-visual"><a href="${esc(result.visual.citation.url)}" data-citation="${esc(result.visual.citation.url)}" target="_blank" rel="noopener"><img src="${esc(result.visual.image_url)}" alt="Referenced page or frame from your course material" loading="lazy"></a><figcaption>From your course material · ${citations([result.visual.citation])}</figcaption></figure>`:'';
+  const related=result.related_topic?`<section class="related-topic"><h3>Explore next</h3><p>Would you like to study <strong>${esc(result.related_topic.name)}</strong>?</p><button type="button" class="secondary" data-followup="${esc(result.related_topic.question)}">Yes, explain it →</button>${citations([result.related_topic.citation])}</section>`:'';
+  return explanation+example+visual+related+'<small>Checked against cited course evidence.</small>';
+}
 document.addEventListener('click', event=>{
+  const followup=event.target.closest('[data-followup]');
+  if(followup){$('#tutor-mode').value='ask';$('#teachback-label').hidden=true;$('#message').value=followup.dataset.followup;$('#chat-form').requestSubmit();return;}
   const link=event.target.closest('[data-citation]');
   if(link && !$('#tutor').hidden && !event.ctrlKey && !event.metaKey){event.preventDefault();$('#source-frame').src=link.dataset.citation;$('#source-frame').hidden=false;$('#source-hint').hidden=true;}
 });
@@ -63,7 +74,7 @@ $('#chat-form').onsubmit=event=>{event.preventDefault();busy(event.submitter,asy
   $('#conversation .empty')?.remove();const user=document.createElement('div');user.className='message user';user.textContent=text;$('#conversation').append(user);$('#message').value='';
   const loading=document.createElement('div');loading.className='message';loading.textContent='Retrieving material and checking the answer…';$('#conversation').append(loading);
   try {const result=await post('/chat',{course_id:course,message:text,mode:$('#tutor-mode').value,concept_id:$('#tutor-mode').value==='teach_back'?$('#teachback-concept').value:null,event_id:crypto.randomUUID()});if(state.course!==course){loading.remove();return;}
-    loading.innerHTML=result.declined?`<p>${esc(result.reason)}</p>`:result.segments.map(s=>`<p>${esc(s.text)}</p>${citations(s.citations)}`).join('')+`<small>${result.graded?'Graded explanation · Score '+Math.round(result.score*100)+'% · Mastery '+Math.round(result.mastery*100)+'%':'Checked against cited evidence by an independent local model.'}</small>`;
+    loading.innerHTML=tutorResult(result);
   } catch(error){loading.textContent=error.message;throw error;}
   $('#conversation').scrollTop=$('#conversation').scrollHeight;
 });};
@@ -84,7 +95,7 @@ async function nextQuestion(){
 async function showReport(){const r=await api(`/assessments/${state.assessment}/report`);$('#quiz').innerHTML=`<div class="eyebrow">SESSION ${esc(r.status)}</div><h2>Your next steps, made clearer.</h2><p>${r.answered} of ${r.count} questions answered</p>`+r.concepts.map(c=>`<article class="report-item"><h3>${esc(c.concept)}</h3><p>Accuracy ${Math.round(c.accuracy*100)}% · Mastery ${Math.round(c.mastery*100)}% · Change ${(c.delta*100).toFixed(1)} points</p>${Object.keys(c.misconceptions).map(m=>`<p class="misconception">Revisit: ${esc(m)}</p>`).join('')}${citations(c.revisit)}</article>`).join('');}
 $('#intake-form').onsubmit=event=>{event.preventDefault();busy(event.submitter,async()=>{requireCourse();await post('/learner/intake',{course_id:state.course,goal:$('#goal').value,self_rating:Number($('#rating').value)});await loadDashboard();notice('Starting point saved. Take a diagnostic to add graded evidence.');});};
 async function loadDashboard(){if(!state.course)return;const data=await api(`/courses/${state.course}/dashboard`);$('#mastery').innerHTML=data.concepts.length?data.concepts.map(c=>`<article class="mastery-card"><span class="percent">${Math.round(c.effective_mastery*100)}%</span><div class="eyebrow">${esc(c.topic)}</div><h3>${esc(c.name)}</h3><progress value="${c.effective_mastery}" max="1" aria-label="${esc(c.name)} mastery"></progress><p>${c.attempts} graded responses · ${esc(c.evidence)}</p>${Object.keys(c.misconceptions||{}).map(m=>`<p class="misconception">${esc(m)}</p>`).join('')}</article>`).join(''):'<p>Process course material to build your concept map.</p>';}
-async function health(){const h=await api('/health');$('#model-state').textContent=h.models.reachable?'Ollama connected':'Ollama unavailable';$('#models').innerHTML=Object.entries(h.models.roles).map(([role,m])=>`<p>${esc(role)} · <code>${esc(m.model||'Not configured')}</code> · ${m.ready?'Ready':'Needs setup'}</p>`).join('');}
+async function health(){const h=await api('/health');$('#model-state').textContent=h.models.reachable?'Model servers connected':'Model servers unavailable';$('#models').innerHTML=Object.entries(h.models.roles).map(([role,m])=>`<p>${esc(role)} · <code>${esc(m.model||'Not configured')}</code> · ${m.ready?'Ready':'Needs setup'}</p>`).join('');}
 busy(null,async()=>{await loadCourses();await health();});
 setInterval(()=>{if(!document.hidden)refresh().catch(()=>{});},5000);
 
