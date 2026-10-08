@@ -106,9 +106,14 @@ def main() -> None:
 
     _stop_app_services(data)
     with psycopg.connect(database_url, autocommit=True) as conn:
-        others = conn.execute(
-            "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"
-        ).fetchall()
+        deadline = time.monotonic() + 5
+        while True:
+            others = conn.execute(
+                "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"
+            ).fetchall()
+            if not others or time.monotonic() >= deadline:
+                break
+            time.sleep(0.25)
         if others:
             raise RuntimeError(f"Other database sessions remain ({len(others)}); database was not reset")
         with conn.transaction():
