@@ -1,0 +1,7 @@
+The names below were extracted from course material and were grouped because they look like the same concept.
+Choose the ONE name from the list that a textbook would use as the concept name, and write a one-sentence definition that covers the group.
+The name must be copied exactly from the list.
+Reply with JSON only: {"name": "...", "definition": "..."}
+===USER===
+Names:
+{{members}}

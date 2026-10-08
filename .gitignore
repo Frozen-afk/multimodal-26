@@ -1,9 +1,14 @@
-.venv/
 .env
+data/*
+!data/.gitkeep
+eval/results/*
+!eval/results/.gitkeep
 __pycache__/
-*.pyc
-.pytest_cache/
-.ruff_cache/
-data/
 *.egg-info/
-dist/
+.venv/
+node_modules/
+frontend/dist/
+Track D.pdf
+plan.md
+static/
+taxonomy-diagnostics-20261005_190017/

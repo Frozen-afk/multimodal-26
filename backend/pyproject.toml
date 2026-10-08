@@ -1,0 +1,44 @@
+[project]
+name = "tutor"
+version = "0.1.0"
+# 3.11 is the tested version (full suite). Not 3.13+: torch, ctranslate2, docling and onnxruntime wheels lag new Pythons.
+requires-python = ">=3.11,<3.13"
+# Ranges here; exact versions (with hashes) live in requirements.lock, made by `uv pip compile` (docs/development.md).
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn[standard]>=0.30,<1",
+    "python-multipart>=0.0.9,<1",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.3,<3",
+    "psycopg[binary,pool]>=3.2,<4",
+    "pgvector>=0.3,<1",
+    "httpx>=0.27,<1",         # Ollama native API (/api/chat, /api/show)
+    "openai>=1.40,<4",        # client for the OpenAI-compatible endpoint (Ollama / vLLM): chat and embeddings
+    "FlagEmbedding>=1.2.10,<2",   # bge-reranker-v2-m3 (and bge-m3 when EMBED_BACKEND=local)
+    "docling>=2,<3",          # PDF layout: text, tables, figures, bbox
+    "pymupdf>=1.24,<2",       # page renders + figure crops
+    "faster-whisper>=1.0,<2",
+    "scenedetect>=0.7,<1",         # 0.7 depends on opencv-python itself (no [opencv] extra),
+    "numpy>=1.26,<3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "httpx>=0.27,<1", "ruff>=0.5,<1", "pgserver>=0.1,<1"]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+# Ruff defaults (E4, E7, E9, F) plus import order, pyupgrade, blind except, simplify, comprehensions, ruff-specific.
+select = ["E4", "E7", "E9", "F", "I", "UP", "BLE", "SIM", "C4", "RUF"]

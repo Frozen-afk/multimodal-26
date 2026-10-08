@@ -1,0 +1,8 @@
+You group the concepts of one course into topics (chapters a student would recognise).
+Every concept must be in exactly one topic. Copy concept names exactly as listed.
+Give each topic a short name and a one-sentence definition. A topic name must differ from every concept name.
+Keep topics in the order in which their first concept appears in the course. Aim for roughly 5 to 12 topics when the list is long enough; do not split or merge concepts.
+Reply with JSON only: {"topics": [{"name": "...", "definition": "...", "concepts": ["..."]}]}
+===USER===
+Concepts (position = first appearance in the course):
+{{concepts}}

@@ -1,0 +1,143 @@
+import { useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
+import { api, type AssessmentOut, type Citation, type Course, type Graded, type QType, type Question, type Taxonomy } from "./api";
+import { CitationPanel } from "./CitationPanel";
+import { PageHeading } from "./PageHeading";
+import { QuestionCard } from "./QuestionCard";
+import { buildScope, type ScopeMode, toggle, typeMix } from "./quizLogic";
+
+type Kind = "diagnostic" | "quiz" | "exam";
+const KIND_HELP: Record<Kind, string> = {
+  diagnostic: "A new student's first check: starts at the basics and adapts to your answers (up to 10 questions).",
+  quiz: "Questions picked for what you know least and are due to review, with prerequisite checks.",
+  exam: "Fixed coverage of every topic in proportion, mixed question types.",
+};
+
+export function Quiz({ courseId, studentId }: { courseId: number | null; studentId: number | null }) {
+  const nav = useNavigate();
+  const started = (useLocation().state as { assessment?: AssessmentOut } | null)?.assessment ?? null;
+  const [tax, setTax] = useState<Taxonomy | null>(null);
+  const [course, setCourse] = useState<Course | null>(null);
+  const [kind, setKind] = useState<Kind>("quiz");
+  const [mode, setMode] = useState<ScopeMode>("course");
+  const [ids, setIds] = useState<number[]>([]);
+  const [n, setN] = useState(5);
+  const [types, setTypes] = useState<Record<QType, boolean>>({ mcq: true, short: true, numeric: true });
+  const [run, setRun] = useState<AssessmentOut | null>(started);
+  const [current, setCurrent] = useState<Question | null>(started?.questions[0] ?? null);
+  const [queue, setQueue] = useState<Question[]>(started?.questions.slice(1) ?? []);
+  const [done, setDone] = useState(false);
+  const [graded, setGraded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState<Citation | null>(null);
+  const [count, setCount] = useState(started ? 1 : 0);
+
+  useEffect(() => {
+    if (courseId == null) return;
+    Promise.all([api.taxonomy(courseId), api.getCourse(courseId)]).then(([t, c]) => { setTax(t); setCourse(c); }).catch(() => { setTax(null); });
+  }, [courseId]);
+
+  if (courseId == null) return <p>Create a course and upload a PDF first.</p>;
+  if (studentId == null) return <p>Pick or create a student first (top of the page).</p>;
+
+  async function begin() {
+    if (courseId == null || studentId == null) return;
+    setBusy(true); setError(null);
+    try {
+      const a = await api.createAssessment({ student_id: studentId, course_id: courseId, kind, scope: buildScope(mode, ids), n, types: kind === "diagnostic" ? undefined : typeMix(types) });
+      setRun(a); setCurrent(a.questions[0] ?? null); setQueue(a.questions.slice(1)); setDone(false); setGraded(false); setCount(1);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+
+  function onGraded(g: Graded) {
+    setGraded(true);
+    if (g.assessment_done) setDone(true);
+    if (g.next_question) setQueue([g.next_question]);   // adaptive diagnostic: the server picks the next one
+  }
+
+  function next() {
+    if (queue.length === 0) return;
+    setCurrent(queue[0]); setQueue(queue.slice(1)); setGraded(false); setCount((c) => c + 1);
+  }
+
+  const concepts = tax?.concepts.filter((c) => c.kind === "concept") ?? [];
+  const topics = tax?.concepts.filter((c) => c.kind === "topic") ?? [];
+  const options = mode === "topics" ? topics : mode === "concepts" ? concepts : [];
+
+  if (run) {
+    return (
+      <div className={`chat ${open ? "with-panel" : ""}`}>
+        <section>
+          <h1>{run.kind === "diagnostic" ? "Diagnostic" : run.kind === "exam" ? "Exam" : "Quiz"} <span className="muted">· taxonomy v{run.taxonomy_version}</span></h1>
+          {current && <p className="muted" aria-live="polite">Question {count}{run.kind === "diagnostic" ? "" : ` of ${run.questions.length}`}</p>}
+          {current && !done && <QuestionCard key={current.attempt_id} q={current} onGraded={onGraded} onOpen={setOpen} />}
+          {current && done && <QuestionCard key={current.attempt_id} q={current} onOpen={setOpen} />}
+          <div className="row">
+            {graded && !done && queue.length > 0 && <button onClick={next}>Next question</button>}
+            {graded && !done && queue.length === 0 && run.kind !== "diagnostic" && <p className="muted">Answer to continue.</p>}
+            {(done || (graded && queue.length === 0 && run.kind !== "diagnostic")) && (
+              <button onClick={() => nav(`/report/${run.id}`)}>See the report</button>
+            )}
+            <button onClick={() => { setRun(null); setCurrent(null); }}>New quiz</button>
+          </div>
+        </section>
+        {open && <CitationPanel citation={open} courseId={courseId} onClose={() => setOpen(null)} />}
+      </div>
+    );
+  }
+
+  const ready = course?.state === "ready" || course?.state === "updating";
+  return (
+    <section>
+      <PageHeading eyebrow="Turn understanding into confidence" title={<>A little practice.<br /><em>A useful next step.</em></>}>
+        Verified questions, source-backed feedback and practice that adapts.
+      </PageHeading>
+      {!ready && course && <p className="warn" role="status">The course is {course.state.replace("_", " ")}; quizzes need a ready course.</p>}
+      <div className="practice-layout">
+      <form onSubmit={(e) => { e.preventDefault(); void begin(); }} className="stack card">
+        <h2>Set your focus</h2>
+        <fieldset>
+          <legend>Kind</legend>
+          {(Object.keys(KIND_HELP) as Kind[]).map((k) => (
+            <label key={k} className="option"><input type="radio" name="kind" checked={kind === k} onChange={() => setKind(k)} /> <strong>{k}</strong> <span className="muted">{KIND_HELP[k]}</span></label>
+          ))}
+        </fieldset>
+        {kind !== "diagnostic" && (
+          <>
+            <fieldset>
+              <legend>Scope</legend>
+              {(["course", "topics", "concepts", "sources"] as ScopeMode[]).map((m) => (
+                <label key={m} className="option"><input type="radio" name="scope" checked={mode === m} onChange={() => { setMode(m); setIds([]); }} /> {m === "course" ? "Whole course" : m}</label>
+              ))}
+              {mode !== "course" && (
+                <ul className="pick">
+                  {(mode === "sources" ? (course?.sources ?? []).map((s) => ({ id: s.id, name: s.filename })) : options).map((o) => (
+                    <li key={o.id}><label><input type="checkbox" checked={ids.includes(o.id)} onChange={() => setIds(toggle(ids, o.id))} /> {o.name}</label></li>
+                  ))}
+                </ul>
+              )}
+            </fieldset>
+            <fieldset>
+              <legend>Question types</legend>
+              {(["mcq", "short", "numeric"] as QType[]).map((t) => (
+                <label key={t} className="option"><input type="checkbox" checked={types[t]} onChange={() => setTypes({ ...types, [t]: !types[t] })} /> {t === "mcq" ? "multiple choice" : t === "short" ? "short answer" : "numeric"}</label>
+              ))}
+            </fieldset>
+          </>
+        )}
+        <label>Questions <input type="number" min={1} max={kind === "diagnostic" ? 10 : 30} value={n} onChange={(e) => setN(Number(e.target.value))} /></label>
+        <div><button disabled={busy || !ready}>{busy ? "Choosing questions…" : "Start"}</button></div>
+        {error && <p role="alert" className="error">{error}</p>}
+      </form>
+      <div className="card">
+        <div className="empty">
+          <span>◎</span>
+          <h2>Practice with purpose.</h2>
+          <p className="muted">Set your scope to get started.<br />A first diagnostic helps establish a starting point.</p>
+        </div>
+      </div>
+      </div>
+    </section>
+  );
+}

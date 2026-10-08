@@ -1,0 +1,747 @@
+"""Pydantic contracts shared by pipelines, API and LLM structured output.
+
+LLM-facing models are passed as JSON schema to constrained decoding (llm.py).
+Pydantic validates shape only; it is never treated as verification.
+Enum values mirror the CHECK constraints in migrations/0001_initial.sql.
+"""
+
+from datetime import date, datetime
+from enum import IntEnum
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field
+
+Role = Literal["definition", "example", "derivation", "figure", "mention"]
+QType = Literal["mcq", "short", "numeric"]
+Difficulty = Literal["easy", "medium", "hard"]
+Origin = Literal["source", "derived", "generated"]
+CourseState = Literal[
+    "created", "ingesting", "building_taxonomy", "filling_bank",
+    "ready", "updating", "failed", "archived"]
+JobStatus = Literal["queued", "running", "succeeded", "dead", "cancelled"]
+TagStatus = Literal["tagged", "untagged", "needs_review"]
+ClaimVerdictLabel = Literal["supported", "partial", "unsupported", "contradicted"]
+Disposition = Literal["source", "outside", "dropped"]
+# How a tutor question relates to the course (SPEC §7.1). None everywhere = a strict, course-only run.
+Category = Literal["course_supported", "course_mentioned", "course_related", "off_topic"]
+# Parts of a tutor lesson, in the order the student reads them (SPEC §8.2). Every part is optional.
+SectionType = Literal[
+    "direct_answer", "prerequisite_bridge", "intuition", "core_explanation", "working_steps", "examples", "equations",
+    "diagram_walkthroughs", "comparisons", "limitations", "common_confusions", "exam_summary", "next_topics"]
+
+
+class VerificationLevel(IntEnum):
+    """Computed by the DB (verifications.level). UNVERIFIED = no verification row."""
+    UNVERIFIED = 0
+    SELF = 1           # same model, separate run
+    CROSS_MODEL = 2    # different model, same family
+    CROSS_FAMILY = 3   # different family
+
+
+# --- Courses and jobs --------------------------------------------------------
+
+class JobOut(BaseModel):
+    id: int
+    kind: str
+    status: JobStatus
+    progress: float
+    attempts: int
+    max_attempts: int
+    last_error: str | None = None
+
+
+class SourceOut(BaseModel):
+    id: int
+    kind: Literal["pdf", "pptx", "video"]
+    filename: str
+    state: Literal["queued", "processing", "ready", "failed", "retired"]
+    job: JobOut | None = None        # latest ingest job
+
+
+class CourseSummary(BaseModel):
+    """One row of GET /courses (the course picker); GET /courses/{id} has the detail."""
+    id: int
+    name: str
+    state: CourseState
+
+
+class CourseOut(BaseModel):
+    id: int
+    name: str
+    state: CourseState
+    active_taxonomy_version: int | None = None
+    taxonomy_warnings: list[str] = []  # advisory, e.g. concept count outside range
+    sources: list[SourceOut] = []
+    jobs: list[JobOut] = []            # non-terminal course-level jobs
+
+
+# --- Citations -------------------------------------------------------------
+
+class Citation(BaseModel):
+    """Everything the viewer needs to open the exact location."""
+    unit_id: int
+    origin: Literal["source", "derived"]  # derived = AI description of a located region
+    source_id: int
+    source_kind: Literal["pdf", "pptx", "video"]
+    filename: str
+    modality: Literal["text", "table", "figure", "transcript"] = "text"
+    image_kind: Literal["figure", "slide", "keyframe"] | None = None   # derived units: what image the description is of
+    page: int | None = None          # pdf page or slide number
+    bbox: list[float] | None = None  # x0,y0,x1,y1 PDF points
+    t_start: float | None = None     # video seconds
+    t_end: float | None = None
+    excerpt: str
+    linked: list[int] = []           # cross-modal unit_ids for the same idea
+
+
+# --- Figures (VLM output) --------------------------------------------------
+
+class FigureDescription(BaseModel):
+    """What the VLM says an image shows. Stored as a `derived` unit: an AI description, never source text."""
+    description: str = Field(min_length=1, max_length=4000)
+
+
+# --- Taxonomy (LLM output) -------------------------------------------------
+
+class CandidateConcept(BaseModel):
+    name: str
+    definition: str
+    role: Role
+
+
+class UnitConcepts(BaseModel):
+    # Empty is valid: the unit stays untagged (title slides, admin text).
+    concepts: list[CandidateConcept] = Field(default=[], max_length=5)
+
+
+class CanonicalConcept(BaseModel):
+    """gen output for one synonym cluster: the name must be copied from the member list."""
+    name: str
+    definition: str
+
+
+class TopicGroup(BaseModel):
+    name: str
+    definition: str
+    concepts: list[str]              # canonical concept names
+
+
+class TopicGroups(BaseModel):
+    """gen output: every concept belongs to exactly one topic (code checks this)."""
+    topics: list[TopicGroup]
+
+
+class PrereqProposal(BaseModel):
+    prerequisite: str                # must match a concept name or alias exactly
+    dependent: str
+    reason: str
+
+
+class PrereqProposals(BaseModel):
+    """gen output: LLM-proposed prerequisite candidates for one topic batch."""
+    items: list[PrereqProposal]
+
+
+class EdgeVerdict(BaseModel):
+    """verify output for one candidate pair (A, B), judged from evidence units."""
+    idx: int                         # candidate index in the batch
+    relation: Literal["a_prereq_of_b", "b_prereq_of_a", "none"]
+    confidence: float = Field(ge=0, le=1)
+    evidence_unit_ids: list[int]     # must be a subset of the evidence pack
+    reason: str
+
+
+class EdgeVerdicts(BaseModel):
+    """Batched edge verification. Code requires exactly one verdict per index."""
+    verdicts: list[EdgeVerdict]
+
+
+class ConceptMigrationOut(BaseModel):
+    from_concept_id: int | None
+    to_concept_id: int | None
+    kind: Literal["same", "renamed", "merged", "split", "dropped", "new"]
+    weight: float
+    evidence: dict
+
+
+# --- Taxonomy and graph API -------------------------------------------------
+
+class ConceptOut(BaseModel):
+    id: int
+    kind: Literal["topic", "concept"]
+    name: str
+    definition: str
+    aliases: list[str]
+    parent_id: int | None
+    syllabus_order: int
+    tagged_units: int = 0            # accepted tags
+    review_units: int = 0            # tags waiting for review
+
+
+class TagReviewOut(BaseModel):
+    unit_id: int
+    concept_id: int
+    concept: str
+    match_cosine: float
+    role: Role
+    excerpt: str
+
+
+class MigrationOut(BaseModel):
+    id: int
+    from_concept_id: int | None
+    from_name: str | None
+    to_concept_id: int | None
+    to_name: str | None
+    kind: Literal["same", "renamed", "merged", "split", "dropped", "new"]
+    weight: float
+    evidence: dict
+
+
+class TaxonomyStats(BaseModel):
+    units: int
+    tagged: int
+    needs_review: int
+    untagged: int
+    concepts: int
+    topics: int
+    accepted_edges: int
+    rejected_edges: int
+    rejected_cycle_edges: int
+
+
+class VersionInfo(BaseModel):
+    version: int
+    status: Literal["building", "candidate", "activated", "rejected", "failed"]
+    active: bool
+    reviewer: str | None = None      # set for a version made by a taxonomy review
+
+
+class ConceptUnitOut(BaseModel):
+    """One tagged unit of a concept (the review screen needs these to split a concept)."""
+    unit_id: int
+    role: Role
+    status: Literal["accepted", "needs_review", "rejected"]
+    match_cosine: float
+    excerpt: str
+
+
+class TaxonomyOut(BaseModel):
+    version: int
+    status: Literal["building", "candidate", "activated", "rejected", "failed"]
+    active: bool
+    parent_version: int | None
+    warnings: list[str]
+    config: dict
+    stats: TaxonomyStats
+    concepts: list[ConceptOut]
+    review_tags: list[TagReviewOut]
+    migrations: list[MigrationOut]
+    versions: list[VersionInfo] = []         # every version of the course, oldest first
+    pending_version: int | None = None       # a version being built or waiting for activation, if any
+
+
+class GraphNode(BaseModel):
+    id: int
+    kind: Literal["topic", "concept"]
+    name: str
+    parent_id: int | None
+    mastery: float | None = None     # only with student_id; sigma(theta_eff)
+    confidence: float | None = None
+    tagged_units: int = 0
+    review_units: int = 0
+
+
+class GraphEdge(BaseModel):
+    src: int                         # prerequisite
+    dst: int
+    confidence: float
+    evidence_unit_ids: list[int]
+
+
+class GraphOut(BaseModel):
+    version: int
+    warnings: list[str]
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+
+
+# --- Retrieval ---------------------------------------------------------------
+
+class ScoredUnit(BaseModel):
+    unit_id: int
+    origin: Literal["source", "derived"]
+    via: Literal["direct", "graph"]
+    graph_path: list[int] | None = None  # concept ids, seed -> this unit's concept
+    rrf: float | None = None
+    rerank_score: float | None = None
+
+
+class SufficiencyCheck(BaseModel):
+    """verify output: can the question be answered from the passages alone?"""
+    sufficient: bool
+
+
+class QueryClass(BaseModel):
+    """verify output (enriched tutoring): how much of the question the passages cover, and whether the question
+    belongs to the course's subject at all."""
+    coverage: Literal["full", "brief", "none"]
+    related: bool
+
+
+# --- Grounded answers ----------------------------------------------------------
+
+class DraftPoint(BaseModel):
+    """gen output: one checkable statement. citation_ids must come from the retrieved set."""
+    text: str
+    citation_ids: list[int]
+    kind: Literal["source", "outside"]
+
+
+class DraftClaim(DraftPoint):
+    section: str = ""                # unused by the strict `answer` prompt; a tutor lesson sets its part by code
+
+
+class DraftAnswer(BaseModel):
+    """gen output of the strict `answer` prompt."""
+    claims: list[DraftClaim]
+
+
+class SymbolDef(BaseModel):
+    symbol: str                      # raw LaTeX, no delimiters
+    meaning: str
+
+
+class DraftMath(BaseModel):
+    """gen output: one formula as data, never as Markdown. `latex` is raw LaTeX without `$` delimiters."""
+    latex: str
+    explanation: str                 # what the formula says in plain words; shown alone when the LaTeX cannot be used
+    symbols: list[SymbolDef]
+    mode: Literal["inline", "display"]
+    kind: Literal["source", "outside"]
+    citation_ids: list[int]
+
+
+class DiagramComponent(BaseModel):
+    label: str                       # as it is labelled in the figure
+    role: str                        # what that part does
+
+
+class DraftDiagram(BaseModel):
+    """gen output: how to read one course figure. `figure_unit_id` must be one of the figures code listed."""
+    figure_unit_id: int
+    components: list[DiagramComponent]
+    flow: list[str]                  # how information moves through the figure, in order
+    takeaway: str                    # the one thing the learner should take from it
+
+
+class DraftLesson(BaseModel):
+    """gen output of the `tutor_answer` prompt: an adaptive lesson. Every part is optional; an unused part is empty.
+    The field order is the reading order (`SectionType`). Each point, equation and walkthrough is one claim for
+    verification (grounding.py)."""
+    direct_answer: list[DraftPoint] = []
+    prerequisite_bridge: list[DraftPoint] = []
+    intuition: list[DraftPoint] = []
+    core_explanation: list[DraftPoint] = []
+    working_steps: list[DraftPoint] = []
+    examples: list[DraftPoint] = []
+    equations: list[DraftMath] = []
+    diagram_walkthroughs: list[DraftDiagram] = []
+    comparisons: list[DraftPoint] = []
+    limitations: list[DraftPoint] = []
+    common_confusions: list[DraftPoint] = []
+    exam_summary: list[DraftPoint] = []
+    next_topics: list[DraftPoint] = []
+
+
+class RepairedPart(BaseModel):
+    idx: int                         # index of the accepted claim it rewords
+    text: str
+
+
+class RepairedLesson(BaseModel):
+    """gen output of `repair_lesson`: one rewording per accepted claim of a part that lost claims. Code requires
+    exactly one per index and re-checks every changed text."""
+    parts: list[RepairedPart]
+
+
+class RepairedMath(BaseModel):
+    """gen output of `repair_equation`: the same formula with its syntax fixed."""
+    latex: str
+
+
+class ClaimVerdict(BaseModel):
+    idx: int                         # claim index in the batch
+    verdict: ClaimVerdictLabel
+    supporting_unit_ids: list[int]   # subset of that claim's citation_ids
+
+
+class ClaimVerdicts(BaseModel):
+    """verify output for one batch. Code requires one verdict per claim index;
+    a missing or duplicated index makes that claim unsupported (fail closed)."""
+    verdicts: list[ClaimVerdict]
+
+
+class FactVerdict(BaseModel):
+    idx: int                         # claim index in the batch
+    verdict: Literal["supported", "unsupported", "contradicted"]
+
+
+class FactVerdicts(BaseModel):
+    """verify output for one batch of general-knowledge claims (enriched tutoring). Same rule: exactly one verdict per
+    index, else the claim is unsupported. Only `supported` claims are shown."""
+    verdicts: list[FactVerdict]
+
+
+class RelevanceVerdict(BaseModel):
+    idx: int
+    relevant: bool
+
+
+class RelevanceVerdicts(BaseModel):
+    """judge output for evaluation: one relevance verdict per item."""
+    verdicts: list[RelevanceVerdict]
+
+
+class TranslatedClaim(BaseModel):
+    idx: int                         # index of the shown claim
+    text: str
+
+
+class TranslatedClaims(BaseModel):
+    """gen output for a Hindi answer: one translation per shown claim, by idx. Code checks idx and numbers."""
+    claims: list[TranslatedClaim]
+
+
+class Claim(BaseModel):
+    """A shown claim. Dropped claims are stored but never returned."""
+    text: str                        # the student's language once translated
+    kind: Literal["source", "outside"]
+    citation_ids: list[int] = []     # empty for outside claims; never touched by translation
+    section: str = ""                # lesson part (a SectionType) of a tutor answer; "" = strict answer
+    # Level of the check that let the claim through: the course-claim check for `source`, the enrichment check for an
+    # `outside` claim of an enriched answer. 0 = unchecked (an `outside` claim of a strict answer).
+    verification_level: VerificationLevel = VerificationLevel.UNVERIFIED
+    original_text: str | None = None  # the grounded English text, set only when `text` is a translation
+
+
+class MathBlock(BaseModel):
+    """A shown formula. `claim` indexes Answer.claims: that claim carries its kind, citations and verification level."""
+    claim: int
+    latex: str | None                # raw LaTeX, no delimiters; None = it could not be made valid: show `explanation`
+    mode: Literal["inline", "display"]
+    explanation: str
+    symbols: list[SymbolDef]
+    # valid / repaired: KaTeX parsed it (after one repair run); fallback: it did not; unchecked: no KaTeX on the server.
+    status: Literal["valid", "repaired", "fallback", "unchecked"]
+    repair_run_id: int | None = None
+
+
+class DiagramWalkthrough(BaseModel):
+    """How to read one course figure. `figure` is built by code from the stored unit; the walkthrough is a verified
+    `source` claim (`claim` indexes Answer.claims) that cites the figure and the course text around it."""
+    claim: int
+    figure: Citation
+    components: list[DiagramComponent]
+    flow: list[str]
+    takeaway: str
+
+
+class LessonBlock(BaseModel):
+    """Consecutive shown claims of one provenance: rendered as one piece of connected prose."""
+    kind: Literal["source", "outside"]
+    claims: list[int]                # indexes into Answer.claims, in order
+
+
+class LessonSection(BaseModel):
+    type: SectionType
+    blocks: list[LessonBlock] = []
+    equations: list[MathBlock] = []
+    diagrams: list[DiagramWalkthrough] = []
+    repaired: bool = False           # claims were rejected here and the remaining prose was reworded (and re-checked)
+
+
+class Lesson(BaseModel):
+    """The shown structure of an enriched tutor answer. It holds no prose of its own: every block points at shown
+    claims, so provenance, citations and translation stay per claim."""
+    sections: list[LessonSection]
+    repair_run_id: int | None = None  # the `repair_lesson` run, when rejected claims left a part incomplete
+
+
+class Answer(BaseModel):
+    answer_id: int | None = None
+    refused: bool = False
+    refusal_reason: Literal["insufficient_evidence", "no_supported_claims"] | None = None
+    outside_knowledge_enabled: bool = False
+    category: Category | None = None   # None = strict course-only answer (no classification)
+    verification_level: VerificationLevel = VerificationLevel.UNVERIFIED
+    claims: list[Claim] = []
+    citations: list[Citation] = []   # filled by code, not the LLM
+    nearest: list[Citation] = []     # shown on refusal
+    diagrams: list[Citation] = []    # course figures worth showing, built by code from stored units (never model output)
+    lesson: Lesson | None = None     # enriched tutor answers: how the shown claims form a lesson (SPEC §8.2)
+    translated_to: Literal["hi"] | None = None   # claim texts are a translation of the grounded English claims
+    translation_failed: bool = False             # Hindi was wanted but could not be produced: English is shown
+    micro_check: "QuestionOut | None" = None
+
+
+# --- Assessment ------------------------------------------------------------
+
+class MCQOption(BaseModel):
+    text: str
+    correct: bool
+    misconception: str | None = None  # required when correct is False
+
+
+class RubricPoint(BaseModel):
+    point: str
+    unit_id: int
+
+
+class NumericSpec(BaseModel):
+    params: dict[str, tuple[float, float, float]]  # name -> (lo, hi, step)
+    solver: str                                      # "def solve(**p) -> float"
+    tolerance: float = 0.01                          # relative
+
+
+class GeneratedQuestion(BaseModel):
+    """Generator output, before verification."""
+    type: QType
+    stem: str
+    options: list[MCQOption] | None = None
+    rubric: list[RubricPoint] | None = None
+    numeric: NumericSpec | None = None
+    explanation: str
+    difficulty: Difficulty
+    source_unit_ids: list[int] = Field(min_length=1)
+
+
+class BlindAnswer(BaseModel):
+    """Verifier output: answers from evidence only, never sees the key."""
+    answer: str
+    answerable: bool
+
+
+class KeyPointMarks(BaseModel):
+    hits: list[bool]                 # one per rubric point, same order
+
+
+class MisconceptionPick(BaseModel):
+    """verify output for a wrong short answer: a listed id or none."""
+    misconception_id: int | None
+
+
+class QuestionOut(BaseModel):
+    """What the student sees. No answer key."""
+    attempt_id: int
+    question_id: int
+    type: QType
+    stem: str
+    options: list[str] | None = None
+    concept_names: list[str]
+    difficulty: Difficulty
+    verification_level: VerificationLevel
+    prerequisite_check: bool = False     # asked about a prerequisite of the concept that was due (SPEC §10.4)
+    for_concept: str | None = None       # the weak concept the prerequisite check stands in for
+
+
+class ConceptState(BaseModel):
+    concept_id: int
+    mastery: float                   # sigma(theta_eff)
+    confidence: float                # 1 - theta_var / var0
+
+
+class Graded(BaseModel):
+    attempt_id: int
+    score: float                     # 0..1
+    correct_answer: str
+    feedback: str
+    citations: list[Citation]
+    misconception: str | None = None
+    mastery_after: list[ConceptState]
+    assessment_done: bool = False
+    next_question: QuestionOut | None = None   # diagnostic only: the adaptive diagnostic picks the next one here
+
+
+class StudentIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    goals: str = Field(default="", max_length=2000)
+    exam_date: date | None = None
+    language: Literal["en", "hi"] = "en"
+
+
+class StudentOut(BaseModel):
+    id: int
+    name: str
+    goals: str
+    exam_date: date | None
+    language: Literal["en", "hi"]
+
+
+class StudentUpdate(BaseModel):
+    """PATCH /students/{id}: only the fields sent change; `exam_date: null` clears the date."""
+    goals: str | None = Field(default=None, max_length=2000)
+    exam_date: date | None = None
+    language: Literal["en", "hi"] | None = None
+
+
+class IntakeIn(BaseModel):
+    course_id: int
+    self_ratings: dict[int, int]     # topic concept id -> 1..5
+
+
+class AssessmentIn(BaseModel):
+    student_id: int
+    course_id: int
+    kind: Literal["quiz", "exam", "diagnostic"]
+    scope: dict = {}                 # {concept_ids?, topic_ids?, source_ids?}
+    n: int = Field(default=5, ge=1, le=30)
+    types: list[QType] | None = None  # type mix; default all types the bank has
+
+
+class AssessmentOut(BaseModel):
+    id: int
+    kind: Literal["quiz", "exam", "diagnostic", "microcheck"]
+    taxonomy_version: int
+    questions: list[QuestionOut]
+
+
+class AttemptIn(BaseModel):
+    """The student's response. Exactly the field for the question type: mcq `choice`, numeric `value`, short `text`."""
+    choice: int | None = Field(default=None, ge=0, le=9)
+    value: float | None = Field(default=None, allow_inf_nan=False)
+    text: str | None = Field(default=None, max_length=4000)
+
+
+class Report(BaseModel):
+    assessment_id: int
+    kind: str = "quiz"
+    taxonomy_version: int = 0
+    score: float
+    answered: int = 0
+    total: int = 0
+    weak_topics: list[dict]          # {concept_id, name, mastery, confidence}
+    misconceptions: list[dict]       # {misconception_id, concept, description, evidence_attempt_ids, repeated}
+    next_concepts: list[dict]        # {concept_id, name, reason}
+    items: list[dict] = []           # {attempt_id, concepts, score, verification_level, prerequisite_check}
+
+
+# --- Dashboard, schedule, flashcards (slice 6) ------------------------------------------------------------
+
+class DashConcept(BaseModel):
+    concept_id: int
+    name: str
+    topic_id: int | None
+    mastery: float                   # sigma(theta_eff), not stored
+    confidence: float
+    practiced: bool                  # has graded observations; otherwise mastery is a cold-start prior
+    due: datetime | None = None      # when retention drops to 0.7; None = never practiced
+
+
+class DashTopic(BaseModel):
+    topic_id: int
+    name: str
+    mastery: float                   # mean over its concepts
+    confidence: float
+    concepts: list[DashConcept]
+
+
+class ScheduleItem(BaseModel):
+    concept_id: int
+    name: str
+    day: date
+    status: Literal["new", "review", "overdue"]
+    mastery: float
+
+
+class ExamPlan(BaseModel):
+    exam_date: date
+    days_left: int
+    daily_minutes: int
+    per_day_cap: int                 # concepts per day (daily_minutes / 4)
+    scheduled: int
+    over_capacity: bool              # more concepts than days x cap: the last day carries the overflow
+
+
+class RecentReport(BaseModel):
+    assessment_id: int
+    kind: Literal["quiz", "exam", "diagnostic"]
+    taxonomy_version: int
+    finished_at: datetime | None
+    answered: int
+    total: int
+    score: float
+
+
+class Dashboard(BaseModel):
+    student: StudentOut
+    course_id: int
+    course_name: str
+    taxonomy_version: int
+    topics: list[DashTopic]
+    schedule: list[ScheduleItem]
+    exam_plan: ExamPlan | None = None
+    recent_reports: list[RecentReport]
+
+
+class Flashcard(BaseModel):
+    """A card made from one verified, source-backed bank question. Nothing here is model-written at request time."""
+    question_id: int
+    concept_id: int
+    concept: str
+    type: QType
+    difficulty: Difficulty
+    front: str
+    back: str
+    explanation: str
+    verification_level: VerificationLevel
+    citations: list[Citation]
+
+
+# --- Taxonomy review (slice 6) ---------------------------------------------------------------------------
+
+class RenameEdit(BaseModel):
+    op: Literal["rename"]
+    concept_id: int                  # a topic or a concept of the active version
+    name: str = Field(min_length=1, max_length=200)
+
+
+class MergeEdit(BaseModel):
+    op: Literal["merge"]
+    concept_ids: list[int] = Field(min_length=2)
+    name: str | None = Field(default=None, min_length=1, max_length=200)   # default: the first concept's name
+
+
+class SplitPart(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    definition: str = ""
+    unit_ids: list[int] = Field(min_length=1)    # accepted units of the concept that go to this part
+
+
+class SplitEdit(BaseModel):
+    op: Literal["split"]
+    concept_id: int
+    parts: list[SplitPart] = Field(min_length=2)   # must partition the concept's accepted units
+
+
+class DeleteEdit(BaseModel):
+    op: Literal["delete"]
+    concept_id: int                  # a concept, or a topic with no concepts left
+
+
+class TagEdit(BaseModel):
+    op: Literal["tag"]
+    unit_id: int
+    concept_id: int
+    decision: Literal["accept", "reject"]
+
+
+ReviewEdit = Annotated[RenameEdit | MergeEdit | SplitEdit | DeleteEdit | TagEdit, Field(discriminator="op")]
+
+
+class ReviewIn(BaseModel):
+    reviewer: str = Field(min_length=1, max_length=200)
+    edits: list[ReviewEdit] = Field(min_length=1, max_length=200)
+
+
+Answer.model_rebuild()
