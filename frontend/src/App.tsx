@@ -58,6 +58,16 @@ export function App() {
     } catch (e) { setCoursesError((e as Error).message); }
   }, []);
   useEffect(() => { void refreshCourses(); }, [refreshCourses]);
+  // A database reset can leave a student id in this browser after its row is gone.
+  useEffect(() => {
+    void api.students().then((list) => {
+      setStudentId((cur) => {
+        if (cur == null || list.some((student) => student.id === cur)) return cur;
+        try { localStorage.removeItem("studentId"); } catch { /* storage unavailable */ }
+        return null;
+      });
+    }).catch(() => { /* keep the selection during a temporary API outage */ });
+  }, []);
   const chooseStudent = (id: number) => {
     setStudentId(id);
     try { localStorage.setItem("studentId", String(id)); } catch { /* storage unavailable: keep it in memory */ }
