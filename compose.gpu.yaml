@@ -4,7 +4,7 @@ services:
   ollama:
     image: ollama/ollama:latest
     environment:
-      OLLAMA_MAX_LOADED_MODELS: "2"
+      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-2}
       OLLAMA_KEEP_ALIVE: 30s
     volumes:
       - ollama:/root/.ollama
