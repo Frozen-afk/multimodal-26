@@ -483,6 +483,7 @@ class Answer(BaseModel):
     translated_to: Literal["hi"] | None = None   # claim texts are a translation of the grounded English claims
     translation_failed: bool = False             # Hindi was wanted but could not be produced: English is shown
     micro_check: "QuestionOut | None" = None
+    visual_available: bool = False    # local image service configured; generated visuals remain separate from citations
 
 
 # --- Assessment ------------------------------------------------------------

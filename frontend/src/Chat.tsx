@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { checked, layout, otherDiagrams, sections } from "./answerView";
-import { api, ApiError, type Answer, type Citation, type Claim } from "./api";
+import { api, ApiError, type Answer, type Citation, type Claim, type GeneratedVisual } from "./api";
 import { CitationPanel } from "./CitationPanel";
 import { Chip, Diagram, LessonView } from "./Lesson";
 import { Markdown } from "./Markdown";
@@ -8,6 +8,48 @@ import { PageHeading } from "./PageHeading";
 import { QuestionCard } from "./QuestionCard";
 
 type Turn = { q: string; a?: Answer; error?: string };
+
+export function VisualGenerator({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void }) {
+  const [visual, setVisual] = useState<GeneratedVisual | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!a.visual_available || !a.answer_id || !a.claims.some((c) => c.kind === "source")) return null;
+  const byId = new Map(a.citations.map((c, i) => [c.unit_id, { c, n: i + 1 }]));
+
+  async function generate() {
+    if (!a.answer_id || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      setVisual(await api.generateVisual(a.answer_id));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="block generated-visual" aria-label="Generated learning visual">
+      <div className="eyebrow">See the idea</div>
+      <h2>Generated learning visual</h2>
+      {!visual && <p className="muted">Create an illustration from the verified explanation. It may take a few minutes.</p>}
+      {!visual && <button onClick={() => void generate()} disabled={busy}>{busy ? "Generating visual…" : "Generate visual ↗"}</button>}
+      {error && <p className="error" role="alert">{error}</p>}
+      {visual && (
+        <figure>
+          <img src={visual.image_url} alt="AI-generated illustration of the verified explanation" loading="lazy" />
+          <figcaption>
+            <strong>AI-generated illustration</strong> · {visual.caption}
+            <span className="muted"> Model: {visual.model}.</span>
+            <div>{visual.source_unit_ids.map((id) => byId.get(id)).filter((x) => x != null)
+              .map(({ c, n }) => <Chip key={c.unit_id} c={c} n={n} onOpen={onOpen} />)}</div>
+          </figcaption>
+        </figure>
+      )}
+    </section>
+  );
+}
 
 function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void }) {
   const [english, setEnglish] = useState(false);   // show the grounded English text of a translated answer
@@ -84,6 +126,7 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
           {blocks(view.beyond)}
         </section>
       )}
+      <VisualGenerator a={a} onOpen={onOpen} />
       {(a.diagrams.length > 0 || a.citations.length > 0) && (
         <section className="block" aria-label="Course diagrams and citations">
           <h2>Course diagrams and citations</h2>

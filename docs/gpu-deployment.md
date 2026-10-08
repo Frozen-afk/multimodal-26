@@ -112,13 +112,54 @@ ssh -L 5173:127.0.0.1:5173 -L 8000:127.0.0.1:8000 USER@GPU_HOST
 The API, database and Ollama remain loopback-bound. Do not expose this
 unauthenticated development stack directly to the internet.
 
-## Image generation decision
+## Generated learning visuals
 
-The uploaded course figures and citation viewer already provide diagram
-support. The official downloadable 7B image-generation model I found is
-[Qwen-Image-2.1](https://huggingface.co/Qwen/Qwen-Image-2.1), which is a
-separate Diffusers pipeline under the Qwen Research License. I did not find
-an official downloadable `Qwen-Image-2.0` checkpoint. Add image generation
-only after this cited learning flow works and GPU memory is measured; it
-should run as an on-demand separate process, since the existing Python job
-and Qwen/Gemma inference already share this GPU.
+The tutor can generate an illustration from **shown, verified course claims** when the learner presses “Generate visual.”
+The illustration is cached per answer, labelled AI-generated, and linked to the original cited passages. It is never
+used as retrieval evidence or treated as a verified source. Figures cropped from uploaded PDFs remain available too.
+
+The three Ollama models in this deployment do not generate images. The optional local image server uses the official
+[Qwen-Image-2.1](https://huggingface.co/Qwen/Qwen-Image-2.1) Diffusers pipeline. Its image generator has 7B parameters
+and a separate text encoder, so install it in its own home-directory environment and use CPU offload on this shared GPU.
+Review the model's [Qwen Research License](https://github.com/QwenLM/Qwen-Image-2.1/blob/main/LICENSE) before use.
+
+On the GPU machine, from the repository root (replace the `micromamba` path if yours differs):
+
+```sh
+"$HOME/.local/bin/micromamba" create -y -p "$HOME/.local/share/multimodal-image" -c conda-forge python=3.11 pip
+image_python="$HOME/.local/share/multimodal-image/bin/python"
+"$image_python" -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+"$image_python" -m pip install -U 'transformers>=5.17' accelerate fastapi uvicorn pillow huggingface_hub
+"$image_python" -m pip install 'git+https://github.com/huggingface/diffusers.git'
+mkdir -p data/huggingface
+nohup env HF_HOME="$PWD/data/huggingface" CUDA_VISIBLE_DEVICES=0 \
+  "$image_python" -m uvicorn scripts.image_server:app --host 127.0.0.1 --port 8091 \
+  > data/image-server.log 2>&1 &
+echo $! > data/image-server.pid
+```
+
+The first start downloads and loads model weights; watch `tail -f data/image-server.log`. The server is ready when
+`curl -fsS http://127.0.0.1:8091/health` returns `{"status":"ready",...}`. Verify one actual generation:
+
+```sh
+curl -fsS http://127.0.0.1:8091/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen/Qwen-Image-2.1","prompt":"Two groups of colored dots separated by a clear gap, clean educational schematic, no text","size":"1024x1024","num_inference_steps":40,"seed":42}' \
+  | "$image_python" -c 'import base64,json,sys; open("data/image-smoke.png","wb").write(base64.b64decode(json.load(sys.stdin)["data"][0]["b64_json"]))'
+file data/image-smoke.png
+```
+
+Keep the server bound to loopback. Then add to
+the app's `.env`:
+
+```dotenv
+IMAGE_BASE_URL=http://127.0.0.1:8091/v1
+IMAGE_MODEL=Qwen/Qwen-Image-2.1
+IMAGE_TIMEOUT_SECONDS=900
+IMAGE_SIZE=1024x1024
+```
+
+Restart the **API** so it reads these settings. The button then appears on new tutor answers with supported course
+claims. Image generation may take minutes and shares the GPU with Ollama; watch `nvidia-smi` and the image-server log.
+If the model cannot fit even with CPU offload, keep `IMAGE_BASE_URL` and `IMAGE_MODEL` unset until there is enough free
+memory. The rest of the tutor continues to work.

@@ -54,6 +54,10 @@ export interface Answer {
   outside_knowledge_enabled: boolean; category: Category | null; verification_level: number; claims: Claim[];
   citations: Citation[]; nearest: Citation[]; diagrams: Citation[]; lesson: Lesson | null;
   translated_to: "hi" | null; translation_failed: boolean; micro_check: Question | null;
+  visual_available?: boolean;
+}
+export interface GeneratedVisual {
+  answer_id: number; image_url: string; model: string; source_unit_ids: number[]; caption: string;
 }
 
 // Assessment (mirrors models.py: QuestionOut, Graded, Report, AssessmentOut, StudentOut)
@@ -189,6 +193,8 @@ export const api = {
   retryJob: (id: number) => call<Job>(`/jobs/${id}/retry`, { method: "POST" }),
   chat: (courseId: number, message: string, studentId?: number) =>
     call<Answer>("/chat", json({ course_id: courseId, message, student_id: studentId })),
+  generateVisual: (answerId: number) =>
+    call<GeneratedVisual>(`/answers/${answerId}/visual`, { method: "POST" }),
   students: () => call<Student[]>("/students"),
   createStudent: (body: { name: string; goals: string; exam_date?: string; language: "en" | "hi" }) =>
     call<Student>("/students", json(body)),

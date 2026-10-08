@@ -24,6 +24,7 @@ from app import (
     devices,
     flashcards,
     grounding,
+    imagegen,
     jobs,
     retrieval,
     sources,
@@ -372,8 +373,43 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
             if body.student_id is not None and not conn.execute(
                     "SELECT 1 FROM students WHERE id = %s", (body.student_id,)).fetchone():
                 raise HTTPException(404, "student not found")
-            return tutor.chat_turn(conn, request.app.state.models, request.app.state.settings, body.course_id,
-                                   body.message, body.scope, body.student_id)
+            answer = tutor.chat_turn(conn, request.app.state.models, request.app.state.settings, body.course_id,
+                                     body.message, body.scope, body.student_id)
+            settings = request.app.state.settings
+            answer.visual_available = bool(settings.image_base_url and settings.image_model)
+            return answer
+
+    @app.post("/answers/{answer_id}/visual")
+    def generate_visual(answer_id: int, request: Request) -> imagegen.GeneratedVisual:
+        """Generate and cache an optional visual from shown, supported claims only."""
+        st = request.app.state
+        with st.pool.connection() as conn:
+            try:
+                ctx = imagegen.context(conn, answer_id)
+            except imagegen.VisualNotFound as e:
+                raise HTTPException(404, "answer not found") from e
+            except imagegen.VisualNotSupported as e:
+                raise HTTPException(422, str(e)) from e
+        try:
+            return imagegen.create(st.settings, ctx)
+        except imagegen.VisualUnavailable as e:
+            raise HTTPException(503, str(e)) from e
+
+    @app.get("/answers/{answer_id}/visual/image")
+    def generated_visual_image(answer_id: int, request: Request):
+        st = request.app.state
+        with st.pool.connection() as conn:
+            try:
+                ctx = imagegen.context(conn, answer_id)
+            except (imagegen.VisualNotFound, imagegen.VisualNotSupported) as e:
+                raise HTTPException(404, "visual not found") from e
+        try:
+            path = imagegen.image_path(st.settings, ctx)
+        except imagegen.VisualNotFound as e:
+            raise HTTPException(404, "visual not found") from e
+        root = Path(st.settings.data_dir).resolve()
+        return FileResponse(_served(root, str(path.relative_to(root))), media_type="image/png",
+                            headers={"X-Content-Type-Options": "nosniff"})
 
     # --- students, assessments, reports ---------------------------------------------------
     @app.post("/students", status_code=201)

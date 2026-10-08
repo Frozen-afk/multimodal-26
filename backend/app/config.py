@@ -9,6 +9,7 @@ the `thresholds` table. The values below are provisional fallbacks only.
 
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -86,6 +87,14 @@ class Settings(BaseSettings):
     # Ollama context window and output cap in tokens; a role overrides them with GEN__NUM_CTX, GEN__NUM_PREDICT, ...
     llm_num_ctx: int = 8192
     llm_num_predict: int = 4096
+
+    # Optional local image server; scripts/image_server.py exposes an OpenAI-compatible image endpoint.
+    # Generated visuals are separate illustrations; they never become citations or retrieval evidence.
+    image_base_url: str | None = None
+    image_model: str | None = None
+    image_timeout_seconds: int = 600
+    image_steps: int = 40
+    image_size: str = "1024x1024"
 
     # `auto`: strict JSON schema when the schema is in the supported subset (app/structured.py), else JSON mode +
     # Pydantic validation. `json`: always JSON mode (a provider without schema-constrained decoding).
@@ -169,6 +178,18 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check(self) -> "Settings":
+        if bool(self.image_base_url) != bool(self.image_model):
+            raise ValueError("IMAGE_BASE_URL and IMAGE_MODEL must be set together")
+        if self.image_base_url:
+            parsed = urlparse(self.image_base_url)
+            if parsed.scheme not in ("http", "https") or parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+                raise ValueError("IMAGE_BASE_URL must point to a local loopback image service")
+            if not self.image_base_url.rstrip("/").endswith("/v1"):
+                raise ValueError("IMAGE_BASE_URL must end in /v1")
+        if not 1 <= self.image_steps <= 100:
+            raise ValueError("IMAGE_STEPS must be between 1 and 100")
+        if self.image_size not in ("1024x1024", "1024x768", "768x1024"):
+            raise ValueError("IMAGE_SIZE must be 1024x1024, 1024x768 or 768x1024")
         missing = set(PROMPT_NAMES) - set(self.prompt_versions)
         if missing:
             raise ValueError(f"PROMPT_VERSIONS missing: {sorted(missing)}")
