@@ -6,6 +6,10 @@ tutor adds general knowledge in a separate, clearly labelled, uncited block. A t
 broad one an explanation from first principles with typed equations and walkthroughs of course figures. It also builds a versioned concept map with prerequisites, quizzes from a
 verified question bank, models what the student knows, and shows a dashboard with a revision schedule. Quizzes, grading, the learner model and evaluation use course material only.
 
+For the shared RTX PRO 5000 Blackwell machine and the Qwen3.6/Gemma 4 model
+profile, follow [the GPU deployment guide](docs/gpu-deployment.md). This is the
+active `backend/` and `frontend/` application after merging `frozen`.
+
 **Status.** All six slices are implemented. **Nothing has been validated with the real model stack yet**: every step marked
 **[pending validation]** below has not been run for real. Design: [SPEC.md](SPEC.md). Progress and verification record: [PROGRESS.md](PROGRESS.md).
 Everything still required for a validated release: [NEEDED.md](NEEDED.md). Internals, evaluation methods, demo script: [docs/](docs/)
