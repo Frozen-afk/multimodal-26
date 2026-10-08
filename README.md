@@ -6,7 +6,7 @@ The implementation has started. This is working application code, but it is **no
 
 ## Run
 
-Prerequisites: Docker Compose and reachable local model servers. The reference setup uses a vLLM generator and Ollama verifier, vision and embedding models; the app supports either provider per role.
+Prerequisites: Docker Compose and reachable local model servers. The reference setup uses a vLLM generator and Ollama verifier, vision and embedding models; the app supports either provider per role. For a single NVIDIA GPU host running the entire stack, use the [GPU deployment guide](docs/gpu-deployment.md) and `compose.gpu.yaml`.
 
 ```sh
 cp .env.example .env
@@ -30,7 +30,7 @@ The app is currently a trusted local workspace, without login or tenant authoriz
 5. Generate a verified question bank for your scope and type mix, then start a diagnostic, adaptive practice or mock exam.
 6. Read cited feedback and the report; inspect mastery and misconceptions on the dashboard. Resume unfinished sessions from Practice.
 
-Workers include LibreOffice for slide rendering and ffmpeg for video frames. Video transcription uses faster-whisper and may download its configured ASR weights on first use. GPU device/compute type are configurable; GPU runtime libraries must be supplied on the worker host. The provided Docker image has no GPU runtime configured.
+Workers include LibreOffice for slide rendering and ffmpeg for video frames. Video transcription uses faster-whisper and may download its configured ASR weights on first use. GPU device/compute type are configurable. The base Docker image is CPU-oriented; `Dockerfile.gpu-worker` and `compose.gpu.yaml` add NVIDIA GPU support for the ingestion worker and local model services.
 
 ## Development
 

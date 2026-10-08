@@ -1,0 +1,17 @@
+FROM python:3.12-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg libreoffice-impress fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+COPY study ./study
+COPY scripts/gpu-worker-entrypoint.sh /usr/local/bin/gpu-worker-entrypoint
+RUN pip install --no-cache-dir uv nvidia-cublas-cu12 'nvidia-cudnn-cu12==9.*' \
+    && uv sync --frozen --extra video --no-dev \
+    && chmod +x /usr/local/bin/gpu-worker-entrypoint
+ENV PATH="/app/.venv/bin:$PATH"
+RUN useradd --create-home study && mkdir -p /app/data && chown -R study:study /app
+USER study
+ENTRYPOINT ["gpu-worker-entrypoint"]
+CMD ["rq", "worker", "--url", "redis://redis:6379/0", "study"]
