@@ -112,17 +112,17 @@ embedding model after indexing a course without re-embedding/reindexing it.
 
 ## Gemma 4 option
 
-The separate `.env.gpu-gemma4.example` profile uses
-`gemma4:26b-a4b-it-qat` for generation and vision and keeps
-`qwen2.5:14b` as an independent verifier. The Gemma 4 tag is about 16 GB to
-download; actual VRAM also includes context and runtime memory. Because the
+The separate `.env.gpu-gemma4.example` profile uses `qwen3.6:27b` for
+generation and `gemma4:26b-a4b-it-qat` for independent verification and
+vision. The Qwen and Gemma tags download about 18–19 GB and 16 GB,
+respectively; actual VRAM also includes context and runtime memory. Because the
 other Python job stays active, this profile allows one Ollama model resident
 at a time. To try it on a fresh GPU-host checkout, use
 `cp .env.gpu-gemma4.example .env` in step 2 above, then pull these tags:
 
 ```sh
 docker compose -f compose.yaml -f compose.gpu.yaml exec ollama ollama pull gemma4:26b-a4b-it-qat
-docker compose -f compose.yaml -f compose.gpu.yaml exec ollama ollama pull qwen2.5:14b
+docker compose -f compose.yaml -f compose.gpu.yaml exec ollama ollama pull qwen3.6:27b
 docker compose -f compose.yaml -f compose.gpu.yaml exec ollama ollama pull bge-m3
 ```
 
