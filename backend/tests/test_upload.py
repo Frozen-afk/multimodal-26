@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pymupdf
 import pytest
-from conftest import CORPUS
+from conftest import CORPUS, serve
 from fastapi.testclient import TestClient
 
 from app import courses, sources
@@ -121,6 +121,92 @@ def test_source_file_404s(client):
     sid = up(client, small_pdf()).json()["source"]["id"]
     Path(client.stack.settings.data_dir, str(client.cid), str(sid), "original.pdf").unlink()
     assert client.get(f"/sources/{sid}/file").status_code == 404
+
+
+def test_remove_last_pdf_preserves_file_and_can_restore(client):
+    pdf = small_pdf("a meaningful lesson")
+    sid = up(client, pdf, "lesson.pdf").json()["source"]["id"]
+    assert client.stack.worker.run_once()
+    serve(client.stack.pool, client.cid)
+    removed = client.delete(f"/courses/{client.cid}/sources/{sid}")
+    assert removed.status_code == 200 and removed.json()["state"] == "created"
+    assert removed.json()["sources"][0]["state"] == "retired"
+    assert client.get(f"/sources/{sid}/file").status_code == 200
+    assert up(client, pdf, "lesson.pdf").status_code == 409
+    restored = client.post(f"/courses/{client.cid}/sources/{sid}/restore")
+    assert restored.status_code == 200 and restored.json()["state"] == "building_taxonomy"
+    assert restored.json()["sources"][0]["state"] == "ready"
+
+
+def test_remove_queued_pdf_cancels_its_job_and_can_restore(client):
+    sid = up(client, small_pdf("queued lesson"), "queued.pdf").json()["source"]["id"]
+    removed = client.delete(f"/courses/{client.cid}/sources/{sid}")
+    assert removed.status_code == 200 and removed.json()["state"] == "created"
+    assert removed.json()["sources"][0]["state"] == "retired"
+    with client.stack.pool.connection() as c:
+        assert c.execute("SELECT status FROM jobs WHERE source_id = %s", (sid,)).fetchone()["status"] == "cancelled"
+    assert client.stack.worker.run_once() is False
+    restored = client.post(f"/courses/{client.cid}/sources/{sid}/restore")
+    assert restored.status_code == 200 and restored.json()["state"] == "ingesting"
+    assert restored.json()["sources"][0]["job"]["status"] == "queued"
+
+
+def test_remove_one_queued_pdf_keeps_the_other_in_ingestion(client):
+    first = up(client, small_pdf("first pending"), "one.pdf").json()["source"]["id"]
+    second = up(client, small_pdf("second pending"), "two.pdf").json()["source"]["id"]
+    removed = client.delete(f"/courses/{client.cid}/sources/{first}")
+    assert removed.status_code == 200 and removed.json()["state"] == "ingesting"
+    assert client.stack.worker.run_once()
+    course = client.get(f"/courses/{client.cid}").json()
+    assert {s["id"]: s["state"] for s in course["sources"]} == {first: "retired", second: "ready"}
+    assert course["state"] == "building_taxonomy"
+
+
+def test_second_pdf_starts_taxonomy_refresh_after_ingest(client):
+    up(client, small_pdf("first lesson"), "one.pdf")
+    assert client.stack.worker.run_once()
+    serve(client.stack.pool, client.cid)
+    assert up(client, small_pdf("second lesson"), "two.pdf").status_code == 201
+    assert client.stack.worker.run_once()
+    course = client.get(f"/courses/{client.cid}").json()
+    assert course["state"] == "updating" and course["progress"] < 1
+    assert any(j["kind"] == "build_taxonomy" and j["status"] == "queued" for j in course["jobs"])
+
+
+def test_remove_one_of_multiple_pdfs_rebuilds_from_remaining_source(client):
+    first = up(client, small_pdf("first source"), "one.pdf").json()["source"]["id"]
+    second = up(client, small_pdf("second source"), "two.pdf").json()["source"]["id"]
+    assert client.stack.worker.run_once()
+    assert client.stack.worker.run_once()
+    serve(client.stack.pool, client.cid)
+    result = client.delete(f"/courses/{client.cid}/sources/{first}")
+    assert result.status_code == 200 and result.json()["state"] == "updating"
+    by_id = {s["id"]: s for s in result.json()["sources"]}
+    assert by_id[first]["state"] == "retired" and by_id[second]["state"] == "ready"
+    assert client.get(f"/sources/{first}/file").status_code == 200
+    assert any(j["kind"] == "build_taxonomy" for j in result.json()["jobs"])
+
+
+def test_failed_pdf_restore_requeues_ingestion_instead_of_marking_it_ready(client):
+    sid = up(client, small_pdf("retry me"), "retry.pdf").json()["source"]["id"]
+    with client.stack.pool.connection() as c:
+        c.execute("UPDATE jobs SET status = 'dead', finished_at = now() WHERE source_id = %s", (sid,))
+        c.execute("UPDATE sources SET state = 'failed', error = 'test failure' WHERE id = %s", (sid,))
+        courses.transition(c, client.cid, "failed", "test")
+    assert client.delete(f"/courses/{client.cid}/sources/{sid}").json()["state"] == "created"
+    restored = client.post(f"/courses/{client.cid}/sources/{sid}/restore")
+    assert restored.status_code == 200 and restored.json()["state"] == "ingesting"
+    assert restored.json()["sources"][0]["state"] == "queued"
+    assert restored.json()["sources"][0]["job"]["status"] == "queued"
+
+
+def test_delete_course_removes_database_and_files(client):
+    sid = up(client, small_pdf("to delete"), "delete.pdf").json()["source"]["id"]
+    path = Path(client.stack.settings.data_dir, str(client.cid), str(sid), "original.pdf")
+    assert path.is_file()
+    assert client.delete(f"/courses/{client.cid}").status_code == 204
+    assert client.get(f"/courses/{client.cid}").status_code == 404
+    assert not path.exists()
 
 
 def test_source_path_escape_is_refused(client):

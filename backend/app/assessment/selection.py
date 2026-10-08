@@ -105,7 +105,9 @@ def scope_concepts(conn: psycopg.Connection, graph: Graph, scope: dict) -> list[
     if scope.get("source_ids"):
         rows = conn.execute(
             """SELECT DISTINCT uc.concept_id FROM unit_concepts uc JOIN content_units u ON u.id = uc.unit_id
-               WHERE uc.status = 'accepted' AND u.source_id = ANY(%s) AND uc.concept_id = ANY(%s)""",
+               JOIN sources s ON s.id = u.source_id
+               WHERE uc.status = 'accepted' AND u.source_id = ANY(%s) AND uc.concept_id = ANY(%s)
+                     AND u.retired_at IS NULL AND s.state = 'ready' AND s.retired_at IS NULL""",
             (scope["source_ids"], everything)).fetchall()
         out |= {r["concept_id"] for r in rows}
     if not out:

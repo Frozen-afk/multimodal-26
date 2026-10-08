@@ -79,6 +79,24 @@ def test_claim_order_priority_then_run_after(pool, conn, course):
     assert jobs.claim(pool, "w", KINDS, LEASE)["id"] == low["id"]
 
 
+def test_yielded_bank_work_gives_new_ingest_priority_without_spending_retries(pool, conn, course):
+    background = enq(conn, course, "bank-cell", kind="fill_bank", priority=-10)
+    kinds = [*KINDS, "fill_bank"]
+    first = jobs.claim(pool, "w", kinds, LEASE)
+    assert first["id"] == background["id"]
+    with pool.connection() as c:
+        jobs.yield_running(c, first["id"], first["lease_token"], progress=0.25,
+                           checkpoint={"next_cell": 1})
+    foreground = enq(conn, course, "new-source", kind="crosslink")
+    assert jobs.claim(pool, "w", kinds, LEASE)["id"] == foreground["id"]
+    resumed = jobs.claim(pool, "w", kinds, LEASE)
+    assert resumed["id"] == background["id"] and resumed["attempts"] == 1
+    row = jobs.get_job(conn, background["id"])
+    assert row["checkpoint"] == {"next_cell": 1} and row["progress"] == pytest.approx(0.25)
+    assert conn.execute("SELECT outcome FROM job_attempts WHERE job_id = %s ORDER BY attempt LIMIT 1",
+                        (background["id"],)).fetchone()["outcome"] == "yielded"
+
+
 def test_claim_respects_run_after_and_kinds(pool, conn, course):
     enq(conn, course, "later", run_after="2999-01-01")
     enq(conn, course, "other", kind="crosslink")

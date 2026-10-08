@@ -30,7 +30,7 @@ export function Dashboard({ courseId, studentId, onChanged }: {
   useEffect(() => { void load(); }, [load]);
 
   if (courseId === null) return <p className="muted">Create a course in the Course library first.</p>;
-  if (studentId === null) return <p className="muted">Pick or create a student above to see a dashboard.</p>;
+  if (studentId === null) return <p className="muted">Preparing your progress…</p>;
 
   async function savePlan(patch: { exam_date?: string | null; language?: "en" | "hi" }) {
     try {

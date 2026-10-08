@@ -228,14 +228,40 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
 
     @app.post("/courses", status_code=201)
     def create_course(body: CreateCourse, request: Request) -> CourseOut:
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(422, "Course name cannot be empty")
         with request.app.state.pool.connection() as conn:
-            row = courses.create_course(conn, body.name.strip() or "Untitled")
+            row = courses.create_course(conn, name)
             return courses.course_out(conn, row["id"])
 
     @app.get("/courses/{course_id}")
     def get_course(course_id: int, request: Request) -> CourseOut:
         with request.app.state.pool.connection() as conn:
             return courses.course_out(conn, course_id)
+
+    @app.patch("/courses/{course_id}")
+    def rename_course(course_id: int, body: CreateCourse, request: Request) -> CourseOut:
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(422, "Course name cannot be empty")
+        with request.app.state.pool.connection() as conn:
+            courses.get_course(conn, course_id, lock=True)
+            conn.execute("UPDATE courses SET name = %s WHERE id = %s", (name, course_id))
+            return courses.course_out(conn, course_id)
+
+    @app.delete("/courses/{course_id}", status_code=204)
+    def delete_course(course_id: int, request: Request) -> None:
+        st = request.app.state
+        with st.pool.connection() as conn:
+            try:
+                courses.delete_course(conn, course_id)
+            except courses.CourseBusy as e:
+                raise HTTPException(409, str(e)) from e
+        try:
+            courses.remove_course_files(st.settings.data_dir, course_id)
+        except OSError:
+            log.exception("course %s deleted from DB but files could not be removed", course_id)
 
     @app.post("/courses/{course_id}/archive")
     def archive_course(course_id: int, request: Request) -> CourseOut:
@@ -317,6 +343,26 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         return JSONResponse(UploadOut(source=src, job=_job_out(up.job) if up.job else None,
                                       duplicate=not up.created).model_dump(mode="json"),
                             status_code=201 if up.created else 200)
+
+    @app.delete("/courses/{course_id}/sources/{source_id}")
+    def remove_pdf(course_id: int, source_id: int, request: Request) -> CourseOut:
+        st = request.app.state
+        with st.pool.connection() as conn:
+            try:
+                sources.retire(conn, st.settings, st.models, course_id, source_id)
+            except taxonomy.TaxonomyBusy as e:
+                raise HTTPException(409, str(e)) from e
+            return courses.course_out(conn, course_id)
+
+    @app.post("/courses/{course_id}/sources/{source_id}/restore")
+    def restore_pdf(course_id: int, source_id: int, request: Request) -> CourseOut:
+        st = request.app.state
+        with st.pool.connection() as conn:
+            try:
+                sources.restore(conn, st.settings, st.models, course_id, source_id)
+            except taxonomy.TaxonomyBusy as e:
+                raise HTTPException(409, str(e)) from e
+            return courses.course_out(conn, course_id)
 
     def _served(root: Path, rel: str) -> Path:
         path = (root / rel).resolve()
@@ -421,6 +467,12 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     def list_students(request: Request) -> list[StudentOut]:
         with request.app.state.pool.connection() as conn:
             return students.list_students(conn)
+
+    @app.post("/students/default")
+    def default_student(request: Request) -> StudentOut:
+        """Keep a single learner profile for the simple UI without discarding quiz/mastery history."""
+        with request.app.state.pool.connection() as conn:
+            return students.get_student(conn, tutor.default_student(conn))
 
     @app.patch("/students/{student_id}")
     def update_student(student_id: int, body: StudentUpdate, request: Request) -> StudentOut:

@@ -14,12 +14,24 @@ def test_fresh_empty_database_lists_nothing(empty_dsn, make_settings):
         assert r.status_code == 200 and r.json() == []
 
 
+def test_default_practice_profile_is_stable(empty_dsn, make_settings):
+    with client(make_settings(database_url=empty_dsn)) as c:
+        first = c.post("/students/default")
+        second = c.post("/students/default")
+        assert first.status_code == second.status_code == 200
+        assert first.json()["id"] == second.json()["id"]
+
+
 def test_create_first_course_then_list_and_select(empty_dsn, make_settings):
     with client(make_settings(database_url=empty_dsn)) as c:
         made = c.post("/courses", json={"name": "  Intro ML  "})
         assert made.status_code == 201 and made.json()["name"] == "Intro ML"
         assert c.get("/courses").json() == [{"id": made.json()["id"], "name": "Intro ML", "state": "created"}]
         assert c.get(f"/courses/{made.json()['id']}").json()["name"] == "Intro ML"
+        assert c.post("/courses", json={"name": "   "}).status_code == 422
+        renamed = c.patch(f"/courses/{made.json()['id']}", json={"name": "  Applied ML  "})
+        assert renamed.status_code == 200 and renamed.json()["name"] == "Applied ML"
+        assert c.get("/courses").json()[0]["name"] == "Applied ML"
 
 
 def test_select_existing_among_several_newest_first(dsn, make_settings):

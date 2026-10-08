@@ -1,7 +1,7 @@
 import type { CourseSummary } from "./api";
 import { courseLabel } from "./courseLogic";
 
-/** Switch the active course. Creating one is on the Upload screen (also the empty state). Separate from the student picker. */
+/** Switch the active course. Creating one is on the Upload screen (also the empty state). */
 export function CourseBar({ courses, courseId, onSelect }: {
   courses: CourseSummary[] | null; courseId: number | null; onSelect: (id: number) => void;
 }) {

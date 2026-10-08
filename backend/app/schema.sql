@@ -442,7 +442,7 @@ CREATE TABLE public.job_attempts (
     ended_at timestamp with time zone,
     outcome text,
     error text,
-    CONSTRAINT job_attempts_outcome_check CHECK ((outcome = ANY (ARRAY['succeeded'::text, 'failed'::text, 'lease_expired'::text, 'cancelled'::text])))
+    CONSTRAINT job_attempts_outcome_check CHECK ((outcome = ANY (ARRAY['succeeded'::text, 'failed'::text, 'lease_expired'::text, 'cancelled'::text, 'yielded'::text])))
 );
 
 CREATE TABLE public.jobs (
@@ -767,9 +767,11 @@ CREATE TABLE public.sources (
     error text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     retired_at timestamp with time zone,
+    retired_from_state text,
     CONSTRAINT sources_bytes_check CHECK ((bytes > 0)),
     CONSTRAINT sources_check CHECK (((state = 'retired'::text) = (retired_at IS NOT NULL))),
     CONSTRAINT sources_kind_check CHECK ((kind = ANY (ARRAY['pdf'::text, 'pptx'::text, 'video'::text]))),
+    CONSTRAINT sources_retired_from_state_check CHECK ((retired_from_state = ANY (ARRAY['ready'::text, 'failed'::text, 'queued'::text]))),
     CONSTRAINT sources_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'processing'::text, 'ready'::text, 'failed'::text, 'retired'::text])))
 );
 
@@ -1528,3 +1530,6 @@ INSERT INTO public.course_state_transitions VALUES ('failed', 'filling_bank');
 INSERT INTO public.course_state_transitions VALUES ('created', 'archived');
 INSERT INTO public.course_state_transitions VALUES ('ready', 'archived');
 INSERT INTO public.course_state_transitions VALUES ('failed', 'archived');
+INSERT INTO public.course_state_transitions VALUES ('ready', 'created');
+INSERT INTO public.course_state_transitions VALUES ('failed', 'created');
+INSERT INTO public.course_state_transitions VALUES ('ingesting', 'created');

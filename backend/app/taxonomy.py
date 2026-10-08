@@ -139,17 +139,23 @@ def after_source_ready(conn: psycopg.Connection, settings: Settings, models: Mod
 
 def advance_after_ingest(conn: psycopg.Connection, settings: Settings, models: Models, course_id: int,
                          job_id: int | None) -> None:
-    """Once no source of an `ingesting` course is left to process, move it to `building_taxonomy` and queue the
-    first build. Runs under the course row lock, so two finishing jobs cannot both start it or both miss it. A course
-    in any other state is left alone: a late source is picked up by the next version."""
+    """After all pending sources finish, build or refresh the taxonomy.
+
+    Runs under the course lock so simultaneous uploads cannot each start a build. Sources that finish during an
+    existing build are picked up by taxonomy_migration.catch_up after activation.
+    """
     course = courses.get_course(conn, course_id, lock=True)
-    if course["state"] != "ingesting":
+    if course["state"] not in ("ingesting", "ready"):
         return
     if conn.execute("SELECT 1 FROM sources WHERE course_id = %s AND state IN ('queued', 'processing') LIMIT 1",
                     (course_id,)).fetchone():
         return
-    courses.transition(conn, course_id, "building_taxonomy", "sources_ready", from_state="ingesting", job_id=job_id)
-    start_build(conn, settings, models, course_id, "first_build")
+    if course["state"] == "ingesting":
+        courses.transition(conn, course_id, "building_taxonomy", "sources_ready", from_state="ingesting", job_id=job_id)
+        start_build(conn, settings, models, course_id, "first_build")
+    else:
+        start_build(conn, settings, models, course_id, "new_sources")
+        courses.transition(conn, course_id, "updating", "new_sources_ready", from_state="ready", job_id=job_id)
 
 
 # --- In-memory build state -------------------------------------------------------------------------

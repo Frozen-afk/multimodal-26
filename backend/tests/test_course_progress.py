@@ -1,0 +1,27 @@
+"""Course progress stays below 100% until taxonomy and bank work finish."""
+
+import pytest
+
+from app.courses import pipeline_progress
+from app.models import JobOut, SourceOut
+
+
+def job(kind: str, progress: float, status: str = "running") -> JobOut:
+    return JobOut(id=1, kind=kind, status=status, progress=progress, attempts=1, max_attempts=5)
+
+
+def source(state: str, progress: float = 0) -> SourceOut:
+    return SourceOut(id=1, kind="pdf", filename="notes.pdf", state=state,
+                     job=job("ingest_source", progress) if state != "ready" else None)
+
+
+def test_pipeline_progress_includes_taxonomy_and_question_bank():
+    assert pipeline_progress("ingesting", [source("processing", 0.5)], []) == pytest.approx(0.3)
+    assert pipeline_progress("building_taxonomy", [source("ready")], [job("build_taxonomy", 0.5)]) == pytest.approx(0.72)
+    assert pipeline_progress("filling_bank", [source("ready")], [job("fill_bank", 0.5)]) == pytest.approx(0.92)
+    assert pipeline_progress("ready", [source("ready")], []) == 1.0
+
+
+def test_new_source_or_background_bank_lowers_ready_course_progress():
+    assert pipeline_progress("ready", [source("ready"), source("queued")], []) < 1
+    assert pipeline_progress("ready", [source("ready")], [job("fill_bank", 0.3)]) < 1

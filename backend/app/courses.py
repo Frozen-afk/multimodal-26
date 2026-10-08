@@ -5,6 +5,9 @@ the course and rejects stale from_state and illegal pairs. This module wraps
 that insert and maps the DB errors to Python exceptions.
 """
 
+import shutil
+from pathlib import Path
+
 import psycopg
 from psycopg import errors
 
@@ -31,6 +34,10 @@ class IllegalTransition(CourseError):
     """The pair is not in course_state_transitions, or the target state's CHECK failed."""
 
 
+class CourseBusy(CourseError):
+    """A running job could still write course data."""
+
+
 def create_course(conn: psycopg.Connection, name: str) -> dict:
     return conn.execute("INSERT INTO courses (name) VALUES (%s) RETURNING *", (name,)).fetchone()
 
@@ -46,6 +53,33 @@ def get_course(conn: psycopg.Connection, course_id: int, *, lock: bool = False) 
     if row is None:
         raise CourseNotFound(course_id)
     return row
+
+
+def active_jobs(conn: psycopg.Connection, course_id: int) -> list[dict]:
+    """Lock claimable/running jobs without waiting behind a worker's fenced transaction."""
+    try:
+        with conn.transaction():
+            return conn.execute("SELECT id, kind, status, source_id FROM jobs WHERE course_id = %s"
+                                " AND status IN ('queued', 'running') ORDER BY id FOR UPDATE NOWAIT",
+                                (course_id,)).fetchall()
+    except errors.LockNotAvailable as e:
+        raise CourseBusy("A course job is finishing; try again shortly") from e
+
+
+def delete_course(conn: psycopg.Connection, course_id: int) -> None:
+    get_course(conn, course_id, lock=True)
+    if any(j["status"] == "running" for j in active_jobs(conn, course_id)):
+        raise CourseBusy("Wait for the current job to finish before deleting this course")
+    conn.execute("DELETE FROM courses WHERE id = %s", (course_id,))
+
+
+def remove_course_files(data_dir: str, course_id: int) -> None:
+    root = Path(data_dir).resolve()
+    directory = root / str(course_id)
+    if directory.is_symlink():
+        directory.unlink()
+    elif directory.is_dir():
+        shutil.rmtree(directory)
 
 
 def transition(conn: psycopg.Connection, course_id: int, to_state: str, reason: str, *,
@@ -72,6 +106,33 @@ def transition(conn: psycopg.Connection, course_id: int, to_state: str, reason: 
     return get_course(conn, course_id)
 
 
+def pipeline_progress(state: str, sources: list[SourceOut], course_jobs: list[JobOut]) -> float:
+    """Progress across ingestion (60%), taxonomy (25%) and question-bank fill (15%).
+
+    A source reaching 100% ingestion cannot make the course 100% while the remaining stages still run.
+    New uploads and background bank top-ups also lower a previously ready course below 100% until caught up.
+    """
+    live = [s for s in sources if s.state != "retired"]
+    ingest = sum(1.0 if s.state == "ready" else s.job.progress if s.job else 0.0 for s in live) / len(live) if live else 0.0
+    active = [j for j in course_jobs if j.status in ("queued", "running")]
+    visible = active or ([j for j in course_jobs if j.status == "dead"] if state == "failed" else [])
+    def stage(*kinds: str) -> JobOut | None:
+        return next((j for j in reversed(visible) if j.kind in kinds), None)
+    bank = stage("fill_bank")
+    taxonomy = stage("build_taxonomy", "activate_taxonomy")
+    if state == "created":
+        return 0.0
+    if state == "ingesting" or (state in ("ready", "updating") and ingest < 1.0):
+        return min(0.59, 0.60 * ingest) if state == "ingesting" else 0.60 + 0.24 * ingest
+    if state == "building_taxonomy" or taxonomy:
+        return 0.85 if taxonomy and taxonomy.kind == "activate_taxonomy" else 0.60 + 0.24 * (taxonomy.progress if taxonomy else 0)
+    if state == "filling_bank" or bank:
+        return min(0.99, 0.85 + 0.14 * (bank.progress if bank else 0))
+    if state == "ready":
+        return 1.0
+    return min(0.99, 0.60 * ingest)
+
+
 def course_out(conn: psycopg.Connection, course_id: int) -> CourseOut:
     """CourseOut for GET /courses/{id}: state, sources with their latest ingest job, active-version warnings."""
     course = get_course(conn, course_id)
@@ -96,5 +157,7 @@ def course_out(conn: psycopg.Connection, course_id: int) -> CourseOut:
         "SELECT id, kind, status, progress, attempts, max_attempts, last_error FROM jobs"
         " WHERE course_id = %s AND source_id IS NULL AND status IN ('queued', 'running', 'dead') ORDER BY id",
         (course_id,)).fetchall()
-    return CourseOut(id=course["id"], name=course["name"], state=course["state"], active_taxonomy_version=version,
+    return CourseOut(id=course["id"], name=course["name"], state=course["state"],
+                     progress=pipeline_progress(course["state"], sources, [JobOut(**j) for j in course_jobs]),
+                     active_taxonomy_version=version,
                      taxonomy_warnings=warnings, sources=sources, jobs=[JobOut(**j) for j in course_jobs])

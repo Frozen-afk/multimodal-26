@@ -65,6 +65,108 @@ class Uploaded:
     created: bool
 
 
+def retire(conn, settings: Settings, models, course_id: int, source_id: int) -> None:
+    """Exclude a PDF from future retrieval and taxonomy while preserving prior citations and its file."""
+    from app import taxonomy
+
+    course = courses.get_course(conn, course_id, lock=True)
+    try:
+        active = courses.active_jobs(conn, course_id)
+    except courses.CourseBusy as e:
+        raise UploadError(409, str(e)) from e
+    source = conn.execute("SELECT * FROM sources WHERE id = %s AND course_id = %s FOR UPDATE",
+                          (source_id, course_id)).fetchone()
+    if source is None:
+        raise UploadError(404, "PDF not found in this course")
+    if source["kind"] != "pdf":
+        raise UploadError(409, "Only PDFs can be removed here")
+    if source["state"] == "queued":
+        queued = next((j for j in active if j["kind"] == "ingest_source" and j["status"] == "queued"
+                       and j["source_id"] == source_id), None)
+        if queued is None:
+            raise UploadError(409, "This PDF has started processing; wait for it to finish")
+        conn.execute("UPDATE jobs SET status = 'cancelled', finished_at = now() WHERE id = %s", (queued["id"],))
+        conn.execute("UPDATE sources SET state = 'retired', retired_at = now(), retired_from_state = 'queued'"
+                     " WHERE id = %s", (source_id,))
+        if course["state"] == "ingesting" and not conn.execute(
+                "SELECT 1 FROM sources WHERE course_id = %s AND state IN ('queued', 'processing') LIMIT 1",
+                (course_id,)).fetchone():
+            if conn.execute("SELECT 1 FROM sources WHERE course_id = %s AND state = 'ready' LIMIT 1",
+                            (course_id,)).fetchone():
+                taxonomy.advance_after_ingest(conn, settings, models, course_id, None)
+            else:
+                courses.transition(conn, course_id, "created", f"queued_source_removed:{source_id}",
+                                   from_state="ingesting")
+        return
+    if course["state"] not in ("ready", "failed"):
+        raise UploadError(409, "PDFs can be removed after the course finishes processing")
+    if active:
+        raise UploadError(409, "Wait for course jobs to finish before removing a PDF")
+    if source["state"] not in ("ready", "failed"):
+        raise UploadError(409, "Only a ready or failed PDF can be removed")
+    conn.execute("UPDATE sources SET state = 'retired', retired_at = now(), retired_from_state = %s WHERE id = %s",
+                 (source["state"], source_id))
+    # Existing answer citations remain valid; bank questions backed only by removed material do not.
+    conn.execute(
+        """UPDATE questions q SET status = 'retired'
+           WHERE q.course_id = %s AND q.status = 'verified'
+             AND EXISTS (SELECT 1 FROM question_sources qs JOIN content_units u ON u.id = qs.unit_id
+                         WHERE qs.question_id = q.id AND u.source_id = %s)
+             AND NOT EXISTS (SELECT 1 FROM question_sources qs JOIN content_units u ON u.id = qs.unit_id
+                             JOIN sources s ON s.id = u.source_id
+                             WHERE qs.question_id = q.id AND s.state = 'ready' AND s.retired_at IS NULL
+                                   AND u.retired_at IS NULL)""", (course_id, source_id))
+    remaining = conn.execute("SELECT 1 FROM sources WHERE course_id = %s AND state = 'ready' LIMIT 1",
+                             (course_id,)).fetchone()
+    if course["state"] == "failed" and remaining:
+        courses.transition(conn, course_id, "ingesting", f"failed_source_removed:{source_id}", from_state="failed")
+        taxonomy.advance_after_ingest(conn, settings, models, course_id, None)
+    elif remaining and source["state"] == "ready":
+        taxonomy.start_build(conn, settings, models, course_id, "source_removed")
+        courses.transition(conn, course_id, "updating", f"source_removed:{source_id}", from_state="ready")
+    elif remaining:
+        # A failed upload contributed no servable units to the active taxonomy.
+        pass
+    else:
+        courses.transition(conn, course_id, "created", f"last_source_removed:{source_id}", from_state=course["state"])
+        conn.execute("UPDATE courses SET active_taxonomy_version_id = NULL WHERE id = %s", (course_id,))
+
+
+def restore(conn, settings: Settings, models, course_id: int, source_id: int) -> None:
+    """Restore a removed PDF using its retained file and units, then rebuild the taxonomy."""
+    from app import taxonomy
+
+    course = courses.get_course(conn, course_id, lock=True)
+    try:
+        active = courses.active_jobs(conn, course_id)
+    except courses.CourseBusy as e:
+        raise UploadError(409, str(e)) from e
+    if course["state"] not in ("created", "ready") or active:
+        raise UploadError(409, "Wait for course processing to finish before restoring a PDF")
+    source = conn.execute("SELECT * FROM sources WHERE id = %s AND course_id = %s FOR UPDATE",
+                          (source_id, course_id)).fetchone()
+    if source is None:
+        raise UploadError(404, "PDF not found in this course")
+    if source["kind"] != "pdf" or source["state"] != "retired":
+        raise UploadError(409, "Only a removed PDF can be restored")
+    if source["retired_from_state"] in ("failed", "queued"):
+        conn.execute("UPDATE sources SET state = 'queued', retired_at = NULL, retired_from_state = NULL, error = NULL"
+                     " WHERE id = %s", (source_id,))
+        if course["state"] == "created":
+            courses.transition(conn, course_id, "ingesting", f"failed_source_restored:{source_id}", from_state="created")
+        jobs.enqueue(conn, "ingest_source", course_id, f"ingest_source:source:{source_id}", source_id=source_id,
+                     max_attempts=settings.job_max_attempts)
+        return
+    conn.execute("UPDATE sources SET state = 'ready', retired_at = NULL, retired_from_state = NULL WHERE id = %s",
+                 (source_id,))
+    if course["state"] == "created":
+        courses.transition(conn, course_id, "ingesting", f"source_restored:{source_id}", from_state="created")
+        taxonomy.advance_after_ingest(conn, settings, models, course_id, None)
+    else:
+        taxonomy.start_build(conn, settings, models, course_id, "source_restored")
+        courses.transition(conn, course_id, "updating", f"source_restored:{source_id}", from_state="ready")
+
+
 def display_name(filename: str | None) -> str:
     name = re.sub(r"[\x00-\x1f\x7f]", "", (filename or "").replace("\\", "/").split("/")[-1]).strip()
     return name[:200] or "upload"
@@ -172,6 +274,8 @@ def save_upload(pool, settings: Settings, course_id: int, filename: str | None, 
             dup = conn.execute("SELECT * FROM sources WHERE course_id = %s AND sha256 = %s",
                                (course_id, digest)).fetchone()
             if dup:
+                if dup["state"] == "retired":
+                    raise UploadError(409, "This file was removed from the course. Restore it from the library instead.")
                 return Uploaded(dup, None, False)
             sid = conn.execute("SELECT nextval(pg_get_serial_sequence('sources', 'id')) AS id").fetchone()["id"]
             rel = f"{course_id}/{sid}/original{ext}"

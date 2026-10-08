@@ -35,11 +35,18 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
 
   useEffect(() => {
     if (courseId == null) return;
-    Promise.all([api.taxonomy(courseId), api.getCourse(courseId)]).then(([t, c]) => { setTax(t); setCourse(c); }).catch(() => { setTax(null); });
+    let live = true;
+    const refresh = () => {
+      void api.getCourse(courseId).then((c) => { if (live) setCourse(c); }).catch(() => { if (live) setCourse(null); });
+      void api.taxonomy(courseId).then((t) => { if (live) setTax(t); }).catch(() => { if (live) setTax(null); });
+    };
+    refresh();
+    const timer = setInterval(refresh, 2000);
+    return () => { live = false; clearInterval(timer); };
   }, [courseId]);
 
   if (courseId == null) return <p>Create a course and upload a PDF first.</p>;
-  if (studentId == null) return <p>Pick or create a student first (top of the page).</p>;
+  if (studentId == null) return <p>Preparing your practice profile…</p>;
 
   async function begin() {
     if (courseId == null || studentId == null) return;
@@ -93,7 +100,8 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
       <PageHeading eyebrow="Turn understanding into confidence" title={<>A little practice.<br /><em>A useful next step.</em></>}>
         Verified questions, source-backed feedback and practice that adapts.
       </PageHeading>
-      {!ready && course && <p className="warn" role="status">The course is {course.state.replace("_", " ")}; quizzes need a ready course.</p>}
+      {!ready && course && <p className="warn" role="status">The course is {course.state.replace("_", " ")}
+        {course.state === "filling_bank" ? ` (${Math.round(course.progress * 100)}%).` : "."} Quizzes open when preparation finishes.</p>}
       <div className="practice-layout">
       <form onSubmit={(e) => { e.preventDefault(); void begin(); }} className="stack card">
         <h2>Set your focus</h2>
@@ -112,7 +120,8 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
               ))}
               {mode !== "course" && (
                 <ul className="pick">
-                  {(mode === "sources" ? (course?.sources ?? []).map((s) => ({ id: s.id, name: s.filename })) : options).map((o) => (
+                  {(mode === "sources" ? (course?.sources ?? []).filter((s) => s.state === "ready")
+                    .map((s) => ({ id: s.id, name: s.filename })) : options).map((o) => (
                     <li key={o.id}><label><input type="checkbox" checked={ids.includes(o.id)} onChange={() => setIds(toggle(ids, o.id))} /> {o.name}</label></li>
                   ))}
                 </ul>

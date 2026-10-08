@@ -428,40 +428,55 @@ def make_fill_bank(settings: Settings, models: Models) -> Handler:
 
 def _fill(jc: JobContext, settings: Settings, models: Models) -> None:
     """For every concept of the version, every type and difficulty, generate until `bank_questions_per_cell` servable
-    questions exist (carried ones count). Idempotent: full cells are skipped, so a retry resumes where it stopped.
-    A cell that still fails after `bank_max_tries` is logged and skipped (SPEC §10.1). Then the course leaves
-    `filling_bank`."""
+    questions exist (carried ones count). Each claim makes at most one question or skips one cell, then yields so
+    an uploaded source can run before the next model call. A retry rechecks the current cell."""
     job = jc.job
     with models.pool.connection() as conn:
         concepts = conn.execute("SELECT id FROM concepts WHERE taxonomy_version_id = %s AND kind = 'concept'"
                                 " ORDER BY syllabus_order, id", (job["taxonomy_version_id"],)).fetchall()
         types = {c["id"]: concept_types(conn, c["id"]) for c in concepts}
-    skipped: list[str] = []
-    made = 0
-    for i, c in enumerate(concepts):
+    cells = [(c["id"], qtype, difficulty) for c in concepts for qtype in types[c["id"]]
+             for difficulty in DIFFICULTIES]
+    saved = job["checkpoint"] or {}
+    index = min(max(int(saved.get("next_cell", 0)), 0), len(cells))
+    skipped = list(saved.get("skipped_cells", []))
+    made = int(saved.get("made", 0))
+    with models.pool.connection() as conn:
+        active = courses.get_course(conn, job["course_id"])["active_taxonomy_version_id"]
+    if active != job["taxonomy_version_id"]:
+        log.info("fill_bank: version %s is no longer active; stopping", job["taxonomy_version_id"])
+        with jc.transaction() as conn:
+            jc.finish(conn)
+        return
+    if index < len(cells):
+        concept_id, qtype, difficulty = cells[index]
         jc.check_lease()
         with models.pool.connection() as conn:
-            active = courses.get_course(conn, job["course_id"])["active_taxonomy_version_id"]
-        if active != job["taxonomy_version_id"]:
-            log.info("fill_bank: version %s is no longer active; stopping", job["taxonomy_version_id"])
-            break
-        for qtype in types[c["id"]]:
-            for difficulty in DIFFICULTIES:
-                while True:
-                    with models.pool.connection() as conn:
-                        need = settings.bank_questions_per_cell - servable_count(conn, settings, c["id"], qtype, difficulty)
-                        ctx = load_context(conn, c["id"], qtype) if need > 0 else None
-                    if need <= 0 or ctx is None:
-                        break
-
-                    def store(cand: Candidate):
-                        with jc.transaction() as conn:
-                            return store_candidate(conn, settings, cand)
-                    if _try_loop(models, settings, ctx, difficulty, jc.id, store) is None:
-                        skipped.append(f"{ctx.concept}/{qtype}/{difficulty}")
-                        break
-                    made += 1
-        jc.progress((i + 1) / len(concepts))
+            need = settings.bank_questions_per_cell - servable_count(conn, settings, concept_id, qtype, difficulty)
+            ctx = load_context(conn, concept_id, qtype) if need > 0 else None
+        if need > 0 and ctx is not None:
+            def store(cand: Candidate):
+                with jc.transaction() as conn:
+                    return store_candidate(conn, settings, cand)
+            if _try_loop(models, settings, ctx, difficulty, jc.id, store) is None:
+                skipped.append(f"{ctx.concept}/{qtype}/{difficulty}")
+                index += 1
+            else:
+                made += 1
+                # Recheck this cell on the next claim; questions carried from an older version count too.
+                progress = (index + min(1.0, (settings.bank_questions_per_cell - need + 1)
+                                         / settings.bank_questions_per_cell)) / len(cells)
+                with jc.transaction() as conn:
+                    jc.yield_to_queue(conn, progress=progress,
+                                      checkpoint={"next_cell": index, "made": made, "skipped_cells": skipped[:200]})
+                return
+        else:
+            index += 1
+        if index < len(cells):
+            with jc.transaction() as conn:
+                jc.yield_to_queue(conn, progress=index / len(cells),
+                                  checkpoint={"next_cell": index, "made": made, "skipped_cells": skipped[:200]})
+            return
     with jc.transaction() as conn:
         course = courses.get_course(conn, job["course_id"], lock=True)
         if course["state"] == "filling_bank":
@@ -470,7 +485,7 @@ def _fill(jc: JobContext, settings: Settings, models: Models) -> None:
             version = conn.execute("SELECT * FROM taxonomy_versions WHERE id = %s", (job["taxonomy_version_id"],)).fetchone()
             taxonomy_migration.catch_up(conn, settings, models, course["id"], version)
         conn.execute("UPDATE jobs SET checkpoint = %s WHERE id = %s",
-                     (Jsonb({"made": made, "skipped_cells": skipped[:200]}), jc.id))
+                     (Jsonb({"next_cell": len(cells), "made": made, "skipped_cells": skipped[:200]}), jc.id))
         jc.finish(conn)
     if skipped:
         log.warning("fill_bank: %d cells left below target: %s", len(skipped), skipped[:10])

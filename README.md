@@ -164,9 +164,9 @@ There is no authentication; do not expose the API publicly.
    **Course diagrams and citations** lists the other course figures that belong to the answer (the stored image with its file and page; the caption is marked as an AI description) and every citation.
    With the optional local image server configured, **Generate visual** creates one cached AI illustration from the shown, verified course claims. It is labelled as an illustration and links back to its supporting course passages; setup is in [docs/gpu-deployment.md](docs/gpu-deployment.md#generated-learning-visuals).
    General knowledge is shown only after a second model has checked it as factually correct; a block it cannot confirm is dropped. It never gets a course citation and never changes mastery, quizzes or grading. If the question cannot be classified (model error, timeout, invalid reply), that question is answered in strict course-only mode. With `TUTOR_ENRICHMENT=false` chat is strict: a question the material does not answer is refused with the nearest material.
-3. **Student** (student bar): *Create* with a name, goals, exam date and answer language (`en` or `hi`); rate topics 1-5 and *Save ratings*.
-4. **Quiz**: pick *diagnostic*, *quiz* or *exam*, a scope and a count, *Start*, answer; feedback cites the source and names misconceptions; *See the report*.
-5. **Dashboard**: mastery and confidence per topic, revision schedule (spread to the exam date), recent reports; also Flashcards, Course map and Review (rename, merge or split concepts, then activate).
+3. **Course library**: follow overall preparation across ingestion, taxonomy and question-bank fill; rename or delete a course, or remove and restore PDFs. A queued PDF can be removed before ingestion starts. Removed PDFs stop contributing to new answers while older citations keep working. A new PDF triggers a taxonomy refresh after ingestion.
+4. **Quiz**: pick *diagnostic*, *quiz* or *exam*, a scope and a count, *Start*, answer; feedback cites the source and names misconceptions; *See the report*. The app keeps one quiet learner profile for practice history.
+5. **Dashboard**: mastery and confidence per topic, revision schedule, recent reports; also Flashcards, Course map and Review (rename, merge or split concepts, then activate).
 
 The full demo flow is in [docs/demo.md](docs/demo.md).
 

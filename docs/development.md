@@ -67,6 +67,7 @@ PG_DUMP="docker compose exec -T db pg_dump -U tutor" pytest
 
 - `jobs.enqueue(conn, ...)` runs in the caller's transaction (transactional enqueue). `dedupe_key` allows one queued/running job per key; a second enqueue returns the existing job.
 - `jobs.claim` uses `FOR UPDATE SKIP LOCKED`, sets a lease (`JOB_LEASE_SECONDS`) and logs a `job_attempts` row.
+- The question-bank filler yields its lease after each generated question or skipped cell. Ingestion and taxonomy jobs have higher priority, so new uploads can move through the pipeline without waiting for the full bank. A yield keeps its checkpoint and retry budget.
 - The worker heartbeats every `JOB_HEARTBEAT_SECONDS`. Every handler write goes through `ctx.transaction()` (`jobs.fenced`), which row-locks the job and checks `lease_token`. A worker that lost its lease gets `LeaseLost` and commits nothing.
 - Reaper (every 30 s in each worker) requeues expired leases; jobs out of attempts become `dead`.
 - Failure: back to `queued` with `min(cap, base*2^(n-1)) * U(0.5, 1)` delay; at `max_attempts` the job is `dead`. A dead job fails the course (first-build stage of the same state) or returns an `updating` course to `ready` and marks the building taxonomy version `failed`.
@@ -196,8 +197,8 @@ Screens: **Upload** (create course, drop a PDF, per-source progress polled every
 (claims with citation chips; click a chip to open the PDF page with the cited region highlighted; refusal state with nearest material;
 "Outside your course material" box when enabled; derived units labelled "AI description") and **Course map** (cytoscape: topics as
 groups, concepts coloured by mastery when a student is given, orange/dashed outlines for review and untagged status, taxonomy warnings,
-counts, migration table, tags needing review, rebuild button). Slice 3 adds a **student bar** (pick or create a student, topic
-self-ratings), **Quiz** (diagnostic / quiz / exam, scope and type pickers, question runner with per-answer feedback, citation chips,
+counts, migration table, tags needing review, rebuild button). The app now creates one quiet default learner profile instead of
+showing a student picker. Slice 3 adds **Quiz** (diagnostic / quiz / exam, scope and type pickers, question runner with per-answer feedback, citation chips,
 misconception note and the verification level per question) and **Report** (score, weak concepts, misconceptions, next concepts,
 "Practice these"); a chat answer carries an inline micro-check.
 

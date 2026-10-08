@@ -182,6 +182,22 @@ def succeed(conn: psycopg.Connection, job_id: int, token: Any) -> None:
     _end_attempt(conn, job, "succeeded", None)
 
 
+def yield_running(conn: psycopg.Connection, job_id: int, token: Any, *, progress: float,
+                  checkpoint: dict) -> None:
+    """Keep a long job queued after a small unit of work so other jobs can run.
+
+    A yield consumes no retry budget; the attempt log still records each lease.
+    Called in the same fenced transaction as the handler's completed work.
+    """
+    job = _fence(conn, job_id, token)
+    conn.execute(
+        """UPDATE jobs SET status = 'queued', progress = %s, checkpoint = %s,
+                  attempts = attempts - 1, run_after = now(),
+                  lease_token = NULL, lease_owner = NULL, lease_expires_at = NULL
+           WHERE id = %s""", (min(0.99, max(0.0, progress)), Jsonb(checkpoint), job_id))
+    _end_attempt(conn, job, "yielded", None)
+
+
 def backoff_seconds(attempts: int, base: float, cap: float, rng: Callable[[], float] = random.random) -> float:
     """min(cap, base * 2^(attempts-1)) with jitter in [0.5, 1.0] of that value."""
     raw = min(cap, base * 2 ** min(max(attempts - 1, 0), 30))

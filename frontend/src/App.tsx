@@ -9,7 +9,6 @@ import { Dashboard } from "./Dashboard";
 import { Flashcards } from "./Flashcards";
 import { Quiz } from "./Quiz";
 import { Report } from "./Report";
-import { StudentBar } from "./StudentBar";
 import { TaxonomyReview } from "./TaxonomyReview";
 import { Upload } from "./Upload";
 
@@ -25,16 +24,9 @@ function Crumb() {
   return <div className="breadcrumb">YOUR LEARNING SPACE <span>/</span> <span>{label}</span></div>;
 }
 
-function loadStudent(): number | null {
-  try {
-    const v = localStorage.getItem("studentId");
-    return v ? Number(v) : null;
-  } catch { return null; }
-}
-
 export function App() {
   const [courseId, setCourseId] = useState<number | null>(loadCourse);
-  const [studentId, setStudentId] = useState<number | null>(loadStudent);
+  const [studentId, setStudentId] = useState<number | null>(null);
   const [courses, setCourses] = useState<CourseSummary[] | null>(null);
   const [coursesError, setCoursesError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -51,6 +43,7 @@ export function App() {
         const keep = reconcile(cur, list);
         if (cur != null && keep == null) {
           saveCourse(null);
+          setStudentId(null);
           setNotice("The saved course no longer exists (the database may have been reset). Choose or create a course.");
         }
         return keep;
@@ -58,20 +51,15 @@ export function App() {
     } catch (e) { setCoursesError((e as Error).message); }
   }, []);
   useEffect(() => { void refreshCourses(); }, [refreshCourses]);
-  // A database reset can leave a student id in this browser after its row is gone.
   useEffect(() => {
-    void api.students().then((list) => {
-      setStudentId((cur) => {
-        if (cur == null || list.some((student) => student.id === cur)) return cur;
-        try { localStorage.removeItem("studentId"); } catch { /* storage unavailable */ }
-        return null;
-      });
-    }).catch(() => { /* keep the selection during a temporary API outage */ });
-  }, []);
-  const chooseStudent = (id: number) => {
-    setStudentId(id);
-    try { localStorage.setItem("studentId", String(id)); } catch { /* storage unavailable: keep it in memory */ }
-  };
+    if (studentId != null) return;
+    let live = true;
+    const load = () => void api.defaultStudent().then((student) => { if (live) setStudentId(student.id); })
+      .catch(() => { /* retry after a temporary outage */ });
+    load();
+    const timer = setInterval(load, 10000);
+    return () => { live = false; clearInterval(timer); };
+  }, [studentId]);
   return (
     <BrowserRouter>
       <aside className="sidebar">
@@ -91,10 +79,11 @@ export function App() {
           <CourseBar courses={courses} courseId={courseId} onSelect={choose} />
         </header>
         <main>
-        <StudentBar courseId={courseId} studentId={studentId} onStudent={chooseStudent} />
         <Routes>
           <Route path="/" element={<Upload courseId={courseId} courses={courses} error={coursesError} notice={notice}
-                                      onCourse={(id) => { choose(id); void refreshCourses(); }} onGone={refreshCourses} onRetry={refreshCourses} />} />
+                                      onCourse={(id) => { choose(id); void refreshCourses(); }}
+                                      onDeleted={() => { choose(null); void refreshCourses(); }}
+                                      onGone={refreshCourses} onRetry={refreshCourses} />} />
           <Route path="/chat" element={<Chat courseId={courseId} studentId={studentId} />} />
           <Route path="/quiz" element={<Quiz courseId={courseId} studentId={studentId} />} />
           <Route path="/report/:id" element={<Report courseId={courseId} studentId={studentId} />} />

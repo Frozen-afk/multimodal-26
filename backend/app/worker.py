@@ -53,6 +53,7 @@ class JobContext:
         self.job = job
         self.lost = threading.Event()
         self.finished = False
+        self.yielded = False
 
     @property
     def id(self) -> int:
@@ -90,6 +91,11 @@ class JobContext:
         handler's other writes. If a handler never calls this, the worker finishes it."""
         jobs.succeed(conn, self.id, self.token)
         self.finished = True
+
+    def yield_to_queue(self, conn: psycopg.Connection, *, progress: float, checkpoint: dict) -> None:
+        jobs.yield_running(conn, self.id, self.token, progress=progress, checkpoint=checkpoint)
+        self.finished = True
+        self.yielded = True
 
 
 class Worker:
@@ -142,7 +148,7 @@ class Worker:
             if not ctx.finished:
                 with ctx.transaction() as conn:
                     ctx.finish(conn)
-            log.info("job %s (%s) succeeded", job["id"], job["kind"])
+            log.info("job %s (%s) %s", job["id"], job["kind"], "yielded to queue" if ctx.yielded else "succeeded")
         except jobs.LeaseLost:
             log.warning("job %s lost its lease; abandoning without writes", job["id"])
         except Exception as e:

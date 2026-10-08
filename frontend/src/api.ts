@@ -12,7 +12,7 @@ export interface Source {
   state: "queued" | "processing" | "ready" | "failed" | "retired"; job: Job | null;
 }
 export interface Course {
-  id: number; name: string; state: CourseState; taxonomy_warnings: string[]; sources: Source[]; jobs: Job[];
+  id: number; name: string; state: CourseState; progress: number; taxonomy_warnings: string[]; sources: Source[]; jobs: Job[];
 }
 export interface CourseSummary { id: number; name: string; state: CourseState }
 export interface Citation {
@@ -161,6 +161,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     } catch { /* non-JSON error body */ }
     throw new ApiError(res.status, detail);
   }
+  if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }
 
@@ -172,6 +173,15 @@ export const api = {
   courses: () => call<CourseSummary[]>("/courses"),
   createCourse: (name: string) => call<Course>("/courses", json({ name })),
   getCourse: (id: number) => call<Course>(`/courses/${id}`),
+  renameCourse: (id: number, name: string) => call<Course>(`/courses/${id}`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+  }),
+  deleteCourse: (id: number) => call<void>(`/courses/${id}`, { method: "DELETE" }),
+  removeSource: (courseId: number, sourceId: number) =>
+    call<Course>(`/courses/${courseId}/sources/${sourceId}`, { method: "DELETE" }),
+  restoreSource: (courseId: number, sourceId: number) =>
+    call<Course>(`/courses/${courseId}/sources/${sourceId}/restore`, { method: "POST" }),
+  defaultStudent: () => call<Student>("/students/default", { method: "POST" }),
   upload: (courseId: number, file: File) => {
     const form = new FormData();
     form.append("file", file);

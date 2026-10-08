@@ -181,7 +181,7 @@ def _activate(conn: psycopg.Connection, ctx: JobContext, settings: Settings, mod
     # The bank fill is the next pipeline step (SPEC §5.0). After the first build it moves filling_bank -> ready; after an
     # update the course already serves, and the fill tops up the cells that carried questions did not cover.
     jobs.enqueue(conn, "fill_bank", course["id"], f"fill_bank:version:{version['id']}", taxonomy_version_id=version["id"],
-                 max_attempts=settings.job_max_attempts)
+                 priority=-10, max_attempts=settings.job_max_attempts)
     catch_up(conn, settings, models, course["id"], version)
     ctx.finish(conn)
     log.info("taxonomy version %s activated for course %s (%d migration rows)", version["version"], course["id"],
