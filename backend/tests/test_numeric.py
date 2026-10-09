@@ -126,6 +126,14 @@ def test_validate_spec_needs_params_slots_and_a_working_solver():
         n.validate_spec("def solve(**p):\n    return 1 / p['a']", {"a": (0, 0, 1)}, "{a}", rng)
 
 
+@pytest.mark.parametrize("malformed", [
+    "Legs {a:>10} and {b}.", "Legs {{a}} and {b}.", "Legs {a and {b}.",
+])
+def test_validate_spec_rejects_unrenderable_stem_before_solver(malformed):
+    with pytest.raises(n.SolverRejected, match="brace"):
+        n.validate_spec(GOOD, {"a": (1, 5, 1), "b": (1, 5, 1)}, malformed, random.Random(0))
+
+
 def test_tolerance():
     assert n.within_tolerance(100.5, 100, 0.01) and not n.within_tolerance(102, 100, 0.01)
     assert n.within_tolerance(0, 0, 0.01) and n.within_tolerance(-99.5, -100, 0.01)

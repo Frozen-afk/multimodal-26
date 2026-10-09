@@ -1,10 +1,23 @@
 """Slice 3: question bank. Model calls are the deterministic fakes; what is checked is the pipeline's rules."""
 
+import random
+
 import pytest
 from conftest import concept_id
 from fakes import FakeChat
 
 from app.assessment import bank
+from app.models import GeneratedQuestion
+
+
+def test_malformed_numeric_stem_is_dropped_before_bank_verification():
+    question = GeneratedQuestion.model_validate({
+        "type": "numeric", "stem": "Calculate {a:>10} plus {b}.",
+        "numeric": {"params": {"a": [1, 2, 1], "b": [1, 2, 1]},
+                    "solver": "def solve(**p):\n    return p['a'] + p['b']"},
+        "explanation": "Add the two values.", "difficulty": "easy", "source_unit_ids": [1],
+    })
+    assert "brace" in bank.structural_check(question, "numeric", {1}, random.Random(0))
 
 
 def qrows(conn, cid, **where):

@@ -262,9 +262,12 @@ def build_candidate(models: Models, settings: Settings, ctx: Context, difficulty
 
     shown_stem, params, truth = gq.stem, None, None
     if ctx.qtype == "numeric":
-        params = numeric.draw_params({k: tuple(v) for k, v in gq.numeric.params.items()}, rng) or {}
-        shown_stem = numeric.render_stem(gq.stem, params)
-        truth = numeric.run_solver(gq.numeric.solver, params)
+        try:
+            params = numeric.draw_params({k: tuple(v) for k, v in gq.numeric.params.items()}, rng) or {}
+            shown_stem = numeric.render_stem(gq.stem, params)
+            truth = numeric.run_solver(gq.numeric.solver, params)
+        except (numeric.SolverRejected, numeric.SolverError) as e:
+            return None, f"numeric spec rejected: {e}"
     texts = {u: ctx.units[u] for u in gq.source_unit_ids}
     try:
         blind = models.complete("verify", "blind_answer", {

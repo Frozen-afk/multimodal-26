@@ -188,6 +188,9 @@ def validate_spec(solver: str, params: dict[str, tuple[float, float, float]], st
         raise SolverRejected("a numeric question needs at least one parameter")
     if not stem_slots(stem) <= set(params):
         raise SolverRejected("stem uses a slot that is not a parameter")
+    # The generator may emit format specs or unmatched braces that stem_slots misses.
+    # Reject those here so a bad draft cannot fail the bank job when it is rendered later.
+    render_stem(stem, dict.fromkeys(params, 0.0))
     check_solver(solver)
     for _ in range(draws):
         run_solver(solver, draw_params(params, rng) or {})
