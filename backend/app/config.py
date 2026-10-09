@@ -77,6 +77,11 @@ class Settings(BaseSettings):
     database_url: str
     data_dir: str = "./data"
 
+    # Auth
+    jwt_secret_key: str = "change-me-in-production-use-a-long-random-string"
+    jwt_access_token_expire_minutes: int = 30
+    jwt_refresh_token_expire_days: int = 7
+
     # One endpoint serves all LLM/VLM roles. `ollama`: native /api/chat (LLM_BASE_URL may keep its /v1 suffix, which is
     # used for the model list and embeddings). `openai`: any OpenAI-compatible server (vLLM, hosted).
     llm_provider: Literal["ollama", "openai"] = "ollama"

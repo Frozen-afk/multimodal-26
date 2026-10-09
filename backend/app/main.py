@@ -12,12 +12,13 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from app import (
+    auth,
     courses,
     dashboard,
     db,
@@ -67,6 +68,31 @@ VIDEO_TYPES = {".mp4": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matr
 
 class CreateCourse(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+
+
+class RegisterRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=50, pattern=r"^[a-zA-Z0-9_]+$")
+    password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
+    display_name: str = Field(min_length=1, max_length=200)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1)
+    password: str = Field(min_length=1)
+
+
+class UserOut(BaseModel):
+    id: int
+    username: str
+    display_name: str
+    student_id: int | None
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
 
 
 class ChatRequest(BaseModel):
@@ -199,6 +225,92 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     @app.exception_handler(bank.BankError)
     def _bank(_r, e):
         return JSONResponse({"detail": str(e)}, status_code=409)
+
+    @app.exception_handler(auth.AuthError)
+    def _auth_error(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=401)
+
+    @app.exception_handler(auth.UsernameTaken)
+    def _username_taken(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=409)
+
+    # --- auth middleware: protect every route except the whitelist ------
+    PUBLIC_PATHS = frozenset({"/health", "/ready"})
+
+    @app.middleware("http")
+    async def auth_middleware(request: Request, call_next):
+        path = request.url.path
+        if path in PUBLIC_PATHS or path.startswith("/auth/"):
+            return await call_next(request)
+        authorization = request.headers.get("authorization", "")
+        if not authorization.startswith("Bearer "):
+            return JSONResponse({"detail": "not authenticated"}, status_code=401)
+        token = authorization[7:]
+        try:
+            payload = auth.decode_token(token, request.app.state.settings.jwt_secret_key)
+            if payload.get("type") != "access":
+                return JSONResponse({"detail": "invalid token type"}, status_code=401)
+            request.state.user_id = int(payload["sub"])
+        except Exception:  # noqa: BLE001 – any decode/validation failure = 401
+            return JSONResponse({"detail": "invalid or expired token"}, status_code=401)
+        return await call_next(request)
+
+    # --- auth helpers ---------------------------------------------------
+    def _set_refresh_cookie(response: Response, token: str, max_age_days: int) -> None:
+        response.set_cookie(
+            key="refresh_token", value=token, httponly=True,
+            samesite="lax", secure=False, path="/auth",
+            max_age=max_age_days * 86400,
+        )
+
+    def _user_out(u: dict) -> UserOut:
+        return UserOut(id=u["id"], username=u["username"], display_name=u["display_name"], student_id=u.get("student_id"))
+
+    def _auth_response(response: Response, user: dict, s: Settings) -> AuthResponse:
+        access = auth.create_access_token(user["id"], s.jwt_secret_key, s.jwt_access_token_expire_minutes)
+        refresh = auth.create_refresh_token(user["id"], s.jwt_secret_key, s.jwt_refresh_token_expire_days)
+        _set_refresh_cookie(response, refresh, s.jwt_refresh_token_expire_days)
+        return AuthResponse(access_token=access, user=_user_out(user))
+
+    # --- auth routes ----------------------------------------------------
+    @app.post("/auth/register", status_code=201)
+    def auth_register(body: RegisterRequest, request: Request, response: Response) -> AuthResponse:
+        if body.password != body.confirm_password:
+            raise HTTPException(422, "passwords do not match")
+        with request.app.state.pool.connection() as conn:
+            user = auth.register_user(conn, body.username, body.password, body.display_name)
+        return _auth_response(response, user, request.app.state.settings)
+
+    @app.post("/auth/login")
+    def auth_login(body: LoginRequest, request: Request, response: Response) -> AuthResponse:
+        with request.app.state.pool.connection() as conn:
+            user = auth.authenticate_user(conn, body.username, body.password)
+        return _auth_response(response, user, request.app.state.settings)
+
+    @app.post("/auth/refresh")
+    def auth_refresh(request: Request, response: Response) -> AuthResponse:
+        token = request.cookies.get("refresh_token")
+        if not token:
+            raise HTTPException(401, "no refresh token")
+        try:
+            payload = auth.decode_token(token, request.app.state.settings.jwt_secret_key)
+        except auth.AuthError as e:
+            raise HTTPException(401, str(e))
+        if payload.get("type") != "refresh":
+            raise HTTPException(401, "invalid token type")
+        with request.app.state.pool.connection() as conn:
+            user = auth.get_user_by_id(conn, int(payload["sub"]))
+        return _auth_response(response, user, request.app.state.settings)
+
+    @app.post("/auth/logout")
+    def auth_logout(response: Response) -> dict:
+        response.delete_cookie("refresh_token", path="/auth")
+        return {"ok": True}
+
+    @app.get("/auth/me")
+    def auth_me(request: Request) -> UserOut:
+        user = auth.get_current_user(request)
+        return _user_out(user)
 
     @app.get("/health")
     def health() -> dict:
