@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { checked, layout, otherDiagrams, sections } from "./answerView";
 import { api, ApiError, type Answer, type Citation, type Claim, type GeneratedVisual } from "./api";
 import { CitationPanel } from "./CitationPanel";
@@ -6,6 +6,7 @@ import { Chip, Diagram, LessonView } from "./Lesson";
 import { Markdown } from "./Markdown";
 import { PageHeading } from "./PageHeading";
 import { QuestionCard } from "./QuestionCard";
+import { VoiceInput } from "./VoiceInput";
 
 type Turn = { q: string; a?: Answer; error?: string };
 
@@ -150,17 +151,25 @@ export function Chat({ courseId, studentId }: { courseId: number | null; student
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState<Citation | null>(null);
+  const [voiceId, setVoiceId] = useState<number | null>(null);   // the transcript the current draft started from
+  const input = useRef<HTMLInputElement>(null);
+  // A transcript lands in the normal input, after anything already typed. It is never sent from here.
+  const onTranscript = useCallback((transcript: string, id: number) => {
+    setText((t) => (t.trim() ? `${t.trimEnd()} ${transcript}` : transcript));
+    setVoiceId(id);
+    input.current?.focus();
+  }, []);
 
   if (courseId == null) return <p>Create a course and upload a PDF, slide deck or lecture video first.</p>;
 
   async function ask() {
     const q = text.trim();
     if (!q || busy || courseId == null) return;
-    setText(""); setBusy(true);
+    setText(""); setVoiceId(null); setBusy(true);
     const idx = turns.length;
     setTurns((t) => [...t, { q }]);
     try {
-      const a = await api.chat(courseId, q, studentId ?? undefined);
+      const a = await api.chat(courseId, q, studentId ?? undefined, voiceId ?? undefined);
       setTurns((t) => t.map((x, i) => (i === idx ? { ...x, a } : x)));
     } catch (e) {
       const msg = e instanceof ApiError && e.status === 409 ? "This course is not ready for questions yet." : (e as Error).message;
@@ -192,9 +201,11 @@ export function Chat({ courseId, studentId }: { courseId: number | null; student
             </div>
           ))}
         </div>
+        <VoiceInput key={courseId} courseId={courseId} studentId={studentId} onTranscript={onTranscript} />
         <form className="composer" onSubmit={(e) => { e.preventDefault(); void ask(); }}>
           <label className="sr-only" htmlFor="q">Question</label>
-          <input id="q" value={text} onChange={(e) => setText(e.target.value)} placeholder="What would you like to understand?" />
+          <input id="q" ref={input} value={text} placeholder="What would you like to understand?"
+                 onChange={(e) => { setText(e.target.value); if (!e.target.value) setVoiceId(null); }} />
           <button disabled={busy || !text.trim()}>Ask ↗</button>
         </form>
       </section>

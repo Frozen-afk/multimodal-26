@@ -56,10 +56,12 @@ def get_course(conn: psycopg.Connection, course_id: int, *, lock: bool = False) 
 
 
 def active_jobs(conn: psycopg.Connection, course_id: int) -> list[dict]:
-    """Lock claimable/running jobs without waiting behind a worker's fenced transaction."""
+    """Lock claimable/running pipeline jobs without waiting behind a worker's fenced transaction.
+    A `transcribe_voice` job (SPEC §10.7) is a learner's chat input, not course work, and is not listed."""
     try:
         with conn.transaction():
             return conn.execute("SELECT id, kind, status, source_id FROM jobs WHERE course_id = %s"
+                                " AND kind <> 'transcribe_voice'"
                                 " AND status IN ('queued', 'running') ORDER BY id FOR UPDATE NOWAIT",
                                 (course_id,)).fetchall()
     except errors.LockNotAvailable as e:
@@ -155,7 +157,8 @@ def course_out(conn: psycopg.Connection, course_id: int) -> CourseOut:
         if r["job_id"] else None) for r in rows]
     course_jobs = conn.execute(
         "SELECT id, kind, status, progress, attempts, max_attempts, last_error FROM jobs"
-        " WHERE course_id = %s AND source_id IS NULL AND status IN ('queued', 'running', 'dead') ORDER BY id",
+        " WHERE course_id = %s AND source_id IS NULL AND kind <> 'transcribe_voice'"
+        " AND status IN ('queued', 'running', 'dead') ORDER BY id",
         (course_id,)).fetchall()
     return CourseOut(id=course["id"], name=course["name"], state=course["state"],
                      progress=pipeline_progress(course["state"], sources, [JobOut(**j) for j in course_jobs]),

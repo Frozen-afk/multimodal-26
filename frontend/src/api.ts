@@ -60,6 +60,15 @@ export interface GeneratedVisual {
   answer_id: number; image_url: string; model: string; source_unit_ids: number[]; caption: string;
 }
 
+// Voice input (mirrors voice.py: VoiceConfig, VoiceOut). `failed` = the transcription job is dead.
+export type VoiceLanguage = "auto" | "en" | "hi";
+export interface VoiceConfig { max_seconds: number; max_bytes: number; languages: VoiceLanguage[]; mime_types: string[] }
+export interface VoiceJob {
+  id: number; course_id: number; student_id: number; status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  progress: number; language: VoiceLanguage; detected_language: string | null; transcript: string | null;
+  duration_seconds: number; error: string | null; can_retry: boolean;
+}
+
 // Assessment (mirrors models.py: QuestionOut, Graded, Report, AssessmentOut, StudentOut)
 export type QType = "mcq" | "short" | "numeric";
 export interface Question {
@@ -201,8 +210,22 @@ export const api = {
     call<Taxonomy>(`/courses/${courseId}/taxonomy/${version}/reject`, { method: "POST" }),
   rebuildTaxonomy: (courseId: number) => call<Job>(`/courses/${courseId}/rebuild-taxonomy`, { method: "POST" }),
   retryJob: (id: number) => call<Job>(`/jobs/${id}/retry`, { method: "POST" }),
-  chat: (courseId: number, message: string, studentId?: number) =>
-    call<Answer>("/chat", json({ course_id: courseId, message, student_id: studentId })),
+  chat: (courseId: number, message: string, studentId?: number, voiceTranscriptionId?: number) =>
+    call<Answer>("/chat", json({ course_id: courseId, message, student_id: studentId, voice_transcription_id: voiceTranscriptionId })),
+  voiceConfig: () => call<VoiceConfig>("/voice/config"),
+  voiceUpload: (courseId: number, audio: Blob, language: VoiceLanguage, studentId?: number, signal?: AbortSignal) => {
+    const form = new FormData();
+    form.append("file", audio, "recording");
+    form.append("course_id", String(courseId));
+    form.append("language", language);
+    if (studentId != null) form.append("student_id", String(studentId));
+    return call<VoiceJob>("/voice/transcriptions", { method: "POST", body: form, signal });
+  },
+  voicePending: (courseId: number, studentId?: number) =>
+    call<VoiceJob | null>(`/voice/transcriptions/pending?course_id=${courseId}${studentId ? `&student_id=${studentId}` : ""}`),
+  voiceGet: (id: number) => call<VoiceJob>(`/voice/transcriptions/${id}`),
+  voiceRetry: (id: number) => call<VoiceJob>(`/voice/transcriptions/${id}/retry`, { method: "POST" }),
+  voiceClose: (id: number) => call<VoiceJob>(`/voice/transcriptions/${id}`, { method: "DELETE" }),
   generateVisual: (answerId: number) =>
     call<GeneratedVisual>(`/answers/${answerId}/visual`, { method: "POST" }),
   students: () => call<Student[]>("/students"),

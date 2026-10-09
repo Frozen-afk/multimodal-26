@@ -164,6 +164,12 @@ class Settings(BaseSettings):
     max_video_seconds: int = 4 * 3600
     conversion_timeout_seconds: int = 300
 
+    # Voice input for tutor chat (SPEC §10.7): limits of one recorded question, and whether the raw audio is deleted
+    # once it is transcribed (the transcript and its provenance are kept either way).
+    voice_max_seconds: int = 180
+    voice_max_mb: int = 25
+    voice_delete_audio: bool = True
+
     # Durable jobs (SPEC §5.0).
     job_lease_seconds: int = 120
     job_heartbeat_seconds: int = 30
@@ -201,6 +207,8 @@ class Settings(BaseSettings):
         own = [r.upper() for r in ("gen", "verify", "vlm", "judge") if (sp := getattr(self, r)) and sp.base_url]
         if own and self.llm_provider != "ollama":
             raise ValueError(f"{own[0]}__BASE_URL needs LLM_PROVIDER=ollama; other providers use LLM_BASE_URL for every role")
+        if self.voice_max_seconds < 1 or self.voice_max_mb < 1:
+            raise ValueError("VOICE_MAX_SECONDS and VOICE_MAX_MB must be at least 1")
         if not 0 < self.job_heartbeat_seconds * 2 <= self.job_lease_seconds:
             raise ValueError("JOB_HEARTBEAT_SECONDS must be at most half of JOB_LEASE_SECONDS")
         for lo, hi in (self.concept_count_range, self.topic_count_range):

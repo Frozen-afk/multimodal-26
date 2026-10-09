@@ -95,6 +95,9 @@ dialog::backdrop { background: #182c2266; } dialog h2 { font: 400 27px Georgia, 
 .message { padding: 16px; border-radius: 7px; background: var(--white); border: 1px solid var(--line); font-size: 14px; }
 .composer { border: 1px solid var(--line); border-radius: 6px; background: var(--white); padding: 12px; flex-wrap: nowrap; }
 .composer input { border: 0; background: transparent; }
+.voice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; }
+.voice audio { height: 32px; max-width: 100%; } .voice progress { width: 120px; } .voice select { padding: 6px 8px; }
+.voice .timer { font-variant-numeric: tabular-nums; font-weight: 600; } .voice .timer.live::before { content: "● "; color: var(--bad); }
 .source-panel { background: var(--soft); padding: 25px; border-radius: 8px; } .source-panel h3 { font-size: 24px; }
 .panel { border: 1px solid var(--line); border-radius: 8px; padding: 16px; background: var(--white); max-height: calc(100vh - 20px);
          overflow: auto; position: sticky; top: 10px; }

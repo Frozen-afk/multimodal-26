@@ -193,6 +193,7 @@ def main() -> None:
     from app.llm import Models
     from app.taxonomy import make_build_taxonomy
     from app.taxonomy_migration import make_activate_taxonomy
+    from app.voice import make_transcribe_voice
 
     models = Models(settings, pool)  # registry sync: fails startup on a model/prompt mismatch
     if why := models.embedding_status():
@@ -201,7 +202,8 @@ def main() -> None:
                 "crosslink": make_crosslink(settings, models),
                 "build_taxonomy": make_build_taxonomy(settings, models),
                 "activate_taxonomy": make_activate_taxonomy(settings, models),
-                "fill_bank": make_fill_bank(settings, models)}
+                "fill_bank": make_fill_bank(settings, models),
+                "transcribe_voice": make_transcribe_voice(settings, models)}
     try:
         Worker(pool, settings, handlers=handlers).run(stop)
     finally:

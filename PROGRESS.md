@@ -18,7 +18,33 @@ All remaining work (real models/tools, calibration, human labels, browser, deplo
   `SPEC.md`, `PROGRESS.md`, `NEEDED.md` are no longer gitignored.
 - **Enriched tutor** (query categories, knowledge-enriched chat answers, Markdown + LaTeX, course diagrams; strict path kept): implemented and tested with fakes, uncommitted; then hardened (verified general knowledge, strict fallback on classification failure, LaTeX-safe JSON, generic exact-term protection, `tutor_answer.v2`). Real-model and browser validation **PENDING** (NEEDED I6, D4, L5).
 - **Tutor lessons** (typed lesson model for enriched answers: optional parts, claim-level verification under section-level prose, post-verification repair, typed math blocks with KaTeX validation, diagram walkthroughs; SPEC §8.2): implemented and tested with fakes, uncommitted. Real-model and browser validation **PENDING** (NEEDED I6, D4, K5, L5, P20–P24).
+- **Voice input for tutor chat** (2026-10-09, SPEC §10.7): implemented, uncommitted. Static checks only (compile, import, Ruff, typecheck, build, migration applied to an empty database). **No test was added or run, no microphone, browser or Whisper model was used**; that validation is PENDING (NEEDED L6, C5, M7).
 - **Stack task** (Ollama test stack, structured-output capability handling, smoke command, bge-m3 readiness, pinned Python + lock, provisional-threshold default off): implemented and tested with fakes. **No real model was run**; real-stack validation is PENDING (`NEEDED.md`).
+
+## Voice input for tutor chat (2026-10-09, uncommitted)
+
+- What it does: *Speak* above the chat composer records a question (start, pause/resume, stop, re-record, cancel, playback), uploads it, a durable `transcribe_voice` job transcribes it with the configured faster-whisper model (`auto`, `en` or `hi`), and the transcript is appended to the normal chat input for editing. Nothing is sent until the learner presses Ask. Typed chat is unchanged.
+- Files:
+  - new `backend/app/voice.py` (upload checks, storage, pending/retry/close, job handler), `backend/app/migrations/0009_voice_transcription.sql`, `frontend/src/VoiceInput.tsx`;
+  - `backend/app/ingest/media.py`: `WhisperTranscriber.transcribe(path, language=None, progress=None)` (video ingestion calls it as before) and `probe_audio` (duration from packets when the container has none);
+  - `backend/app/main.py`: the six `/voice/...` routes, `ChatRequest.voice_transcription_id`, temp sweep at startup; `backend/app/tutor.py`: stores that id on the user message; `backend/app/worker.py`: registers the handler; `backend/app/config.py`: `VOICE_MAX_SECONDS`, `VOICE_MAX_MB`, `VOICE_DELETE_AUDIO`;
+  - `backend/app/courses.py`, `backend/app/jobs.py`: `transcribe_voice` jobs are kept out of the course job list, the course busy checks and the dead-job course consequences (no change for the five pipeline kinds);
+  - `backend/app/schema.sql` regenerated; `frontend/src/api.ts`, `frontend/src/Chat.tsx`, `frontend/src/styles.css`; `.env.example`, `.env.gpu.example`; `SPEC.md`, `README.md`, `NEEDED.md`.
+- Routes: `GET /voice/config`, `POST /voice/transcriptions`, `GET /voice/transcriptions/pending`, `GET /voice/transcriptions/{id}`, `POST /voice/transcriptions/{id}/retry`, `DELETE /voice/transcriptions/{id}`; `POST /chat` accepts an optional `voice_transcription_id`.
+- Checks run (this environment, a scratch virtualenv with the light dependencies; no model package installed):
+  - `python -m py_compile` on the eight changed backend modules: ok; importing them, `app.main` included: ok, the six voice routes are registered;
+  - `ruff check` on those eight files: `All checks passed!`;
+  - `npm run typecheck`: clean; `npm run build`: ok (the existing chunk-size warning only);
+  - migration: `db.load_migrations()` lists 1..9 in order; `db.migrate()` on an empty PostgreSQL (pgserver wheel, pgvector) applied `[1..9]` and `migrations_current` is true; `schema.sql` regenerated from that database (the diff to the old snapshot is the new table, column, constraints and the widened `jobs_kind_check`);
+  - on that database, without a model or an audio file: one active job per student and course, the voice job is absent from `courses.active_jobs` and `CourseOut.jobs`, the chat-message provenance insert, retry of a dead job, cancel frees the dedupe key.
+- Not run, on purpose (task instruction): the test suite (no test added, changed or run), any real model, `ffprobe`, a browser, a microphone.
+- Known gaps in the existing tests, not touched: `tests/fakes.py`'s transcriber takes `path` only, so a future voice test needs a fake that accepts `language` and `progress`; `tests/test_schema.py` should pass with the regenerated snapshot but was not run.
+- Decisions:
+  - always a job, never an in-request transcription: the API process does not load Whisper, and a slow CPU transcription cannot time out a request;
+  - a transcription's state is its job's state (no second status column to keep in step);
+  - stop leads to a review step with playback, then *Transcribe*: a bad take costs no transcription;
+  - the same `Transcriber` as video, so words are joined with spaces (word timestamps are computed and discarded);
+  - routes take ids without ownership checks, like every other route (no auth, SPEC §15).
 
 ## Kaggle device policy (2026-10-06, uncommitted)
 

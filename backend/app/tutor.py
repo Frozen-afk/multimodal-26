@@ -56,14 +56,19 @@ def _history(conn: psycopg.Connection, student_id: int, course_id: int) -> list[
 
 
 def chat_turn(conn: psycopg.Connection, models: Models, settings: Settings, course_id: int, message: str,
-              scope: dict | None = None, student_id: int | None = None) -> Answer:
+              scope: dict | None = None, student_id: int | None = None,
+              voice_transcription_id: int | None = None) -> Answer:
     course = courses.get_course(conn, course_id)
     if not can_chat(conn, course):
         raise ChatNotAllowed(f"course is {course['state']}; chat needs an active taxonomy")
     student_id = student_id or default_student(conn)
     hist = _history(conn, student_id, course_id)
-    conn.execute("INSERT INTO chat_messages (student_id, course_id, role, text) VALUES (%s, %s, 'user', %s)",
-                 (student_id, course_id, message))
+    # Provenance only (SPEC §10.7): the transcript this message started from, if it is this student's in this course.
+    conn.execute(
+        """INSERT INTO chat_messages (student_id, course_id, role, text, voice_transcription_id)
+           VALUES (%s, %s, 'user', %s, (SELECT id FROM voice_transcriptions
+                                         WHERE id = %s AND student_id = %s AND course_id = %s))""",
+        (student_id, course_id, message, voice_transcription_id, student_id, course_id))
     found = retrieval.search(conn, models, settings, message, course_id, scope, enrich=settings.tutor_enrichment)
     ans = grounding.answer(conn, models, settings, message, found, hist)
     conn.execute("INSERT INTO chat_messages (student_id, course_id, role, answer_id) VALUES (%s, %s, 'assistant', %s)",

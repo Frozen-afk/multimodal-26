@@ -66,6 +66,7 @@ flashcards, Hindi fallback guards, evaluation plumbing (calibrate, rag_eval, sim
 
 Every path that touches a real model or tool: `OpenAIChat` (JSON-schema decoding of all 15 prompts), `BgeM3Embedder`, `BgeReranker`, Docling parser,
 `soffice`, `ffprobe`/`ffmpeg`, faster-whisper, PySceneDetect, VLM figure/keyframe descriptions, all six thresholds (provisional values only),
+voice input in chat (microphone capture in a browser, `ffprobe` on a MediaRecorder file, faster-whisper on a spoken English and Hindi question; L6, C5, M7),
 question quality and blind-verification agreement, Hindi quality, every UI screen in a real browser since Slice 1, deployment on a fresh machine.
 
 ### 0.3 Incomplete or missing
@@ -209,6 +210,11 @@ Listed in Phase R. None is required for release.
 **C4 — Tools** · blocker · infra · unvalidated
 - *Procedure:* `soffice --headless --convert-to pdf deck.pptx`; `ffprobe -show_format lecture.mp4`; `ffmpeg -ss 10 -i lecture.mp4 -frames:v 1 f.png`; `scenedetect -i lecture.mp4 detect-content list-scenes`; Whisper on 60 s of audio.
 - *Done when:* each produces output; record times.
+
+**C5 — Voice transcription with faster-whisper** · required · infra + human · unvalidated (2026-10-09)
+- *Procedure:* upload real MediaRecorder files (from L6) of a 5 s, a 60 s and a 180 s question in English and in Hindi. Record: `ffprobe` accepts each container and the measured duration is right; the worker log shows one `transcribe_voice` job each; time from upload to transcript on the target hardware (CPU `int8` and GPU); the transcript and `detected_language` (`auto` on Hindi, on English, on a mixed sentence); a silent recording gives "No speech was detected".
+- *Check the rows:* `voice_transcriptions` has `asr_model_id`, `duration_seconds`, `sha256`, and `audio_deleted_at` set with the file gone (`VOICE_DELETE_AUDIO=true`) or the file present (`false`); the sent message has `chat_messages.voice_transcription_id`; `learner_events` has no row from the transcription itself.
+- *Done when:* transcripts are usable without heavy editing in both languages and the latency is recorded (M4).
 
 ## Phase D — Prompts and structured JSON output
 
@@ -467,6 +473,13 @@ Last browser run was Slice 1 only. Screens since then were checked by typecheck,
 - *Procedure:* in Chrome and Firefox, ask one question per category. Check: the four blocks and their labels (strict answers); section headings; inline and display KaTeX; a long display equation, a wide matrix, a table and a code block at 360 px width (each scrolls inside its box, the page does not scroll sideways); KaTeX fonts load (`katex.min.css` is bundled); a diagram shows its image, file and page, and its "AI description" label, and opens the citation panel; dark mode contrast; Hindi + "Show English" on a Markdown answer; an answer containing `<script>` or a Markdown image shows neither.
 - *Done when:* screenshots per case, console free of errors.
 
+**L6 — Voice input with a real microphone and browser** · required · infra + human · unvalidated (2026-10-09: compile, typecheck and build only; no test exists)
+- *Why:* `VoiceInput.tsx` has never run in a browser, and `MediaRecorder` output differs per browser (WebM/Opus in Chrome and Firefox, MP4/AAC in Safari, no duration in the header).
+- *Prereqs:* API, worker with the `ASR__*` model loaded (A6, C5), `ffprobe` on the API host, a page on `localhost` or `https`.
+- *Procedure:* in Chrome, Firefox and Safari: (1) *Speak*, deny permission: the blocked-microphone message; allow and repeat. (2) Record, pause, resume, stop: the timer excludes the pause; playback works. (3) Re-record during recording and after stop; cancel in each state: the browser's microphone indicator goes off every time. (4) *Transcribe* an English and a Hindi question with *Detect language*, then with the language chosen: queued, running with a percentage, transcript appended to the box, focus in the box, nothing sent. Edit, press Ask: a normal answer. (5) During "Transcribing…" go to another screen and come back, reload the page, and switch the network off and on: the transcription is restored each time and delivered once. (6) Record to the time limit: automatic stop. (7) No microphone attached; an `http://<lan-ip>` page: the two error messages. (8) Stop the worker, transcribe: "Waiting for the transcriber…", then start it. (9) Keyboard only and a screen reader: every control is reachable and named.
+- *Evidence:* per browser, the recorded container (`voice_transcriptions.mime`), measured duration against a stopwatch, screenshots of each state, console free of errors.
+- *Done when:* all nine steps pass in Chrome and Firefox; Safari passes or is listed in Phase P.
+
 **L2 — Automated browser smoke test** · required · code · missing
 - *Procedure:* add a playwright script (not CI-blocking if no browser) covering upload → chat → chip → quiz.
 - *Done when:* script runs green against the demo stack.
@@ -496,6 +509,11 @@ Last browser run was Slice 1 only. Screens since then were checked by typecheck,
 **M5 — Security review** · required · code + human · open
 - *Items:* no auth (accepted for local demo only; never expose publicly — SPEC §15); upload limits (200 MB / 2 GB) and magic bytes; OOXML zip-bomb checks; path confinement of `/sources/{id}/file`; numeric sandbox (Linux rlimits; confirm on target OS); prompt injection from course material into `answer`/`gen_question` (grounding verifier limits impact — test 3 injected documents); `soffice`/`ffmpeg` on untrusted files (run worker as an unprivileged user); secrets only in `.env`.
 - *Done when:* `/security-review` or manual review done; findings fixed or accepted in Phase P.
+
+**M7 — Voice input: automated tests, recovery and security** · required · code + infra · missing (2026-10-09: no test was written, by instruction)
+- *Tests to add:* upload checks (type allow-list, magic bytes, size, video track, duration bounds, missing `ffprobe`), duplicate bytes and second recording while one is active, pending/restore, retry of a dead job, cancel while queued and while running (worker writes nothing), audio deletion on and off, chat provenance column, no `learner_events` row, a voice job does not appear in `CourseOut.jobs` or block source removal. `tests/fakes.py` needs a transcriber that accepts `language` and `progress`; run `tests/test_schema.py` against the regenerated `schema.sql`.
+- *Recovery:* `kill -9` the worker during a real transcription: the lease expires, the job is retried once, the transcript arrives. Queue a voice job behind a running video ingest: priority 10 claims it next, but one worker still finishes its current job first (record the wait; a second worker removes it).
+- *Security (with M5):* a renamed non-audio file, a video file, an oversized body, a truncated file and a crafted container are rejected with no file left under `DATA_DIR`; raw audio is not served by any route; there is no rate limit on uploads and no ownership check on `/voice/transcriptions/{id}` (no auth, SPEC §15).
 
 **M6 — Backup and data reset** · optional · infra · open (`pg_dump` + `data/` copy; reset script for demo rehearsals).
 
@@ -593,6 +611,8 @@ Each needs a decision (fix with code + test, or accept and document in README "L
 | P22 | Diagram walkthroughs: only a word-for-word copy of the stored description is refused by code, a paraphrase that adds nothing is the prompt's job; the surrounding text is "same page or slide, first 3 units" (or the keyframe's transcript unit), which on a dense page may not be about the figure; a figure must be in the final retrieved set and have a stored image (as P19) | required | human (I6) |
 | P23 | Hindi lessons: prose is translated, the typed fields of math blocks and walkthroughs stay English (K5) | required | human / code |
 | P24 | A lesson can add generator and verifier calls to a chat turn: one `repair_equation` per invalid formula, one `repair_lesson` plus up to two re-checks when a claim was rejected. Latency unmeasured (M4); with P17 | required | infra |
+
+| P25 | Voice input: one recording per student and course at a time; at most `VOICE_MAX_SECONDS` (180 s); the transcriber is the video one, so word timestamps are computed and thrown away; a `.en` Whisper model cannot do Hindi; with one worker a recording waits for the job that is running; a crash between the commit and the audio delete leaves one orphan file until the course is deleted; UI strings are English only. Unvalidated (L6, C5, M7) | required | infra / human |
 
 ## Phase Q — Final release and acceptance criteria
 

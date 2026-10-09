@@ -43,7 +43,8 @@ When the design changes, add a migration and update the contracts first. Then up
 │   │   ├── mathcheck.py    KaTeX validation of typed math blocks (§8.2)
 │   │   ├── learner.py      learner model (§9)
 │   │   ├── assessment/     bank, numeric, grading, selection, report (§10)
-│   │   └── tutor.py        chat turn (§10.5)
+│   │   ├── tutor.py        chat turn (§10.5)
+│   │   └── voice.py        voice input for chat (§10.7)
 │   └── tests/              one check per non-trivial module (§13)
 ├── frontend/               Vite + React + TS (§11.2), scaffolded in slice 1
 └── eval/
@@ -493,6 +494,21 @@ The assessment stores its taxonomy version and `selection_params`.
 - `misconceptions`: grouped `attempts.misconception_id` for this assessment, plus any repeated in earlier attempts, with evidence attempt ids.
 - `next_concepts`: the top 3 by the §10.4 priority, each with a one-line reason built by code (for example "prerequisite of X, mastery 0.31").
 
+### 10.7 Voice input for chat (`voice.py`, `VoiceInput.tsx`, `transcribe_voice` job)
+
+Speech-to-text for the chat question only. The transcript is put into the normal chat input, the learner edits it and presses Ask; it is never sent automatically. Typed chat is unchanged and `POST /chat` does not know how its text was made, apart from the provenance id below.
+
+- **Recording (browser):** `MediaRecorder` on a `getUserMedia({audio})` stream. The container is chosen at run time, the first of `audio/webm;codecs=opus`, `audio/webm`, `audio/ogg;codecs=opus`, `audio/mp4` that `MediaRecorder.isTypeSupported` accepts (none: the browser default, which the server may reject). Controls: start, pause/resume, stop, re-record, cancel; elapsed time (pauses excluded) against the limit, with an automatic stop at the limit. After stop the recording can be played back, then *Transcribe* uploads it. Permission, missing-device, busy-device and unsupported-browser errors are shown in words. Leaving the screen stops the recorder and the microphone tracks, revokes the preview object URL and aborts an upload in flight.
+- **Upload checks** (`POST /voice/transcriptions`, multipart), in order: declared type in the allow-list (`audio/webm`, `audio/ogg`, `audio/mp4`; parameters ignored), size cap enforced while streaming (`VOICE_MAX_MB`, also on `Content-Length`), magic bytes of that container, then `ffprobe`: an audio stream and no video stream, and a duration measured by the server between 0.3 s and `VOICE_MAX_SECONDS` (a MediaRecorder file has no duration in its header, so the audio packets are read when the container gives none). The stored path is generated (`{course}/voice/{id}.{ext}` under `DATA_DIR`); the client file name is not used and no route serves the audio. A rejected or failed upload leaves no file; temp files of a killed process are removed at API startup.
+- **Job:** the upload enqueues `transcribe_voice` (§5.0) in the transaction that inserts `voice_transcriptions`, and returns 202. The worker transcribes with the configured `ASR` model (the same `WhisperTranscriber` instance as video ingestion, §5.3): `language` is `en`, `hi`, or `auto` (detected by the model). The API process never loads the model. Priority 10 (ahead of pipeline jobs), 2 attempts. Segment progress is written to `jobs.progress`. A transcription has no status column: it is its job's status, with `dead` shown as `failed`.
+- **One at a time, no duplicates:** the dedupe key is `transcribe_voice:student:{s}:course:{c}`. While that job is queued or running, the same bytes (sha256) return the existing transcription with 200, other audio gets 409.
+- **Restore:** `GET /voice/transcriptions/pending` returns the newest transcription of the student and course that is not acknowledged and not cancelled. The chat screen asks for it on mount and on the browser's `online` event: a running one is polled again (1 s; a network error keeps polling), one that finished meanwhile is put into the input, a failed one offers retry.
+- **Retry, cancel, acknowledge:** `POST .../retry` requeues a `failed` transcription whose audio is still stored (the job's manual retry, §5.0). `DELETE /voice/transcriptions/{id}` cancels a queued, running or failed one (the job becomes `cancelled` and loses its lease, so the worker's next fenced write raises `LeaseLost`; the audio is deleted) and acknowledges a succeeded one. The row is kept in every case.
+- **Raw audio:** deleted when the transcription succeeds (`VOICE_DELETE_AUDIO=true`, the default) or is cancelled or superseded by a newer recording; `false` keeps the audio of successful transcriptions on disk. `audio_deleted_at` records the deletion.
+- **Provenance:** `voice_transcriptions` holds student, course, job, container, sha256, size, measured duration, requested and detected language, `asr_model_id` and the transcript as the model wrote it. `POST /chat` takes an optional `voice_transcription_id`; it is stored on the user row of `chat_messages` when it belongs to that student and course (else `NULL`), next to the text that was actually sent.
+- **Learner model:** untouched. No `learner_events` row is written by this path; the turn that follows is an ordinary §10.5 turn.
+- **Pipeline isolation:** `transcribe_voice` jobs are not course work: they are left out of `CourseOut.jobs`, of the busy checks for course deletion and source removal, and a dead one never changes the course state or an update in progress.
+
 ## 11. API and UI
 
 ### 11.1 Routes (`main.py`)
@@ -511,14 +527,20 @@ The assessment stores its taxonomy version and `selection_params`.
 | GET | `/courses/{id}/graph` | `student_id?` | nodes (topic/concept, mastery), accepted prerequisite edges |
 | POST | `/students` | `{name, goals, exam_date?, language}` | student |
 | POST | `/students/{id}/intake` | `{course_id, self_ratings: {topic_id: 1..5}}` | ok |
-| POST | `/chat` | `{student_id, course_id, scope, message}` | `Answer`: `category`, `claims[{text (Markdown), kind: source\|outside, section, citation_ids, verification_level}]`, `lesson` (§8.2, `null` for strict and refused answers), `citations`, `diagrams`, `nearest`, `micro_check` |
+| POST | `/chat` | `{student_id, course_id, scope, message, voice_transcription_id?}` | `Answer`: `category`, `claims[{text (Markdown), kind: source\|outside, section, citation_ids, verification_level}]`, `lesson` (§8.2, `null` for strict and refused answers), `citations`, `diagrams`, `nearest`, `micro_check` |
 | POST | `/assessments` | `{student_id, course_id, kind, scope, n}` | `{id, questions: QuestionOut[]}` |
 | POST | `/attempts/{id}` | `{response}` | `Graded` |
 | GET | `/assessments/{id}/report` | | `Report` |
 | GET | `/students/{id}/dashboard` | `course_id` | mastery and confidence per concept, schedule, recent reports |
 | GET | `/units/{id}` | | `Citation` |
+| GET | `/voice/config` | | `{max_seconds, max_bytes, languages, mime_types}` (§10.7) |
+| POST | `/voice/transcriptions` | multipart `file`, `course_id`, `language` (`auto`\|`en`\|`hi`), `student_id?` | `VoiceOut` `{id, status, progress, language, detected_language, transcript, duration_seconds, error, can_retry}`; 202 queued, 200 already here |
+| GET | `/voice/transcriptions/pending` | `course_id`, `student_id?` | `VoiceOut` or `null` |
+| GET | `/voice/transcriptions/{id}` | | `VoiceOut` |
+| POST | `/voice/transcriptions/{id}/retry` | | `VoiceOut` (only `failed`, audio still stored) |
+| DELETE | `/voice/transcriptions/{id}` | | `VoiceOut` (cancelled, or acknowledged) |
 
-Errors return `{detail}` with a 4xx status. A course state that does not allow the action returns 409 (§3.2). Uploads accept only `.pdf`, `.pptx`, `.mp4`, `.webm` and `.mkv`, and the file is checked by magic bytes, not only the extension. Size cap: 2 GB for video, 200 MB otherwise. A duplicate upload (same sha256 in the course) returns the existing source.
+Errors return `{detail}` with a 4xx status. A course state that does not allow the action returns 409 (§3.2). Uploads accept only `.pdf`, `.pptx`, `.mp4`, `.webm` and `.mkv`, and the file is checked by magic bytes, not only the extension. Size cap: 2 GB for video, 200 MB otherwise. A duplicate upload (same sha256 in the course) returns the existing source. Voice recordings have their own checks and limits (§10.7).
 
 ### 11.2 Frontend (`frontend/`)
 Scaffold: `npm create vite@latest frontend -- --template react-ts`. Libraries: `react-router`, `pdfjs-dist`, `cytoscape` (course map), `react-markdown` + `remark-math` + `rehype-katex` (tutor text), `katex` directly (typed math blocks). No UI kit is required.
@@ -539,6 +561,7 @@ Screens, built in this order:
    - **Course diagrams and citations**: each diagram as its stored image with file and page/slide/time, labelled "AI description of figure/slide/video frame" (the caption is a model's description), opening the citation panel; then every citation chip.
 
    Claim text is rendered as Markdown with KaTeX (`$...$`, `$$...$$`). Model output is untrusted: raw HTML is dropped, unsafe URLs are filtered and Markdown images are not rendered, so the only pictures in an answer are course figures the app serves. The renderer changes no character of the text; malformed LaTeX is shown as its source text and a rendering failure falls back to the plain text of that block, so neither breaks the answer or the chat. A display equation, a wide inline formula, a table or a code block scrolls inside its own box, and the page never scrolls sideways on a small screen.
+   Above the composer, the voice control (§10.7): *Speak*, a language choice (detect, English, Hindi), recording time, pause/resume, stop, re-record, cancel, playback, *Transcribe*, upload and transcription progress, errors. The transcript is appended to the input and focused; the Ask button is the only way to send.
 3. **Quiz**: scope picker (topics/concepts/sources), type mix, question runner, per-answer feedback with chips, and the verification level per question.
 4. **Report**: weak topics, misconceptions, next concepts, and a "practice these" button.
 5. **Dashboard**: mastery bars with confidence, the course map (nodes coloured by mastery, prerequisite arrows), and the schedule.
@@ -646,4 +669,4 @@ Slices 1–3 together give a complete system that scores in every rubric categor
 - Tutor enrichment: on for chat (`TUTOR_ENRICHMENT=true`), never used by assessment or evaluation. `TUTOR_ENRICHMENT=false` gives strict course-only chat. General knowledge is shown only after the enriched-claim check (§8.1); there is no setting that shows it unchecked. A failed classification means a strict answer (§7.1).
 - Outside knowledge in strict answers: off (`ALLOW_OUTSIDE_KNOWLEDGE=false`). Enrichment and this flag change only what is displayed, never assessment or learner state.
 - Verification minimum: cross-model (level 2). Cross-family (level 3) is the configured default pairing and is recorded when met.
-- Audio tutoring (6e): not planned.
+- Audio tutoring (6e): spoken answers are not planned. Spoken questions are supported as speech-to-text input only (§10.7): one recording of at most `VOICE_MAX_SECONDS` (180) and `VOICE_MAX_MB` (25), raw audio deleted after transcription, nothing sent without the learner pressing Ask.
