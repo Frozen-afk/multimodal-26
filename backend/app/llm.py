@@ -59,6 +59,7 @@ class ChatReply:
     text: str
     tokens_in: int | None = None
     tokens_out: int | None = None
+    timing: dict[str, int | str] | None = None
 
 
 class ChatClient(Protocol):
@@ -165,6 +166,8 @@ class OllamaChat:
             "options": {"temperature": temperature, "seed": seed,
                         "num_ctx": (spec and spec.num_ctx) or st.llm_num_ctx,
                         "num_predict": (spec and spec.num_predict) or st.llm_num_predict}}
+        if st.llm_keep_alive is not None:
+            body["keep_alive"] = st.llm_keep_alive
         if response_format:
             body["format"] = (response_format["json_schema"]["schema"] if response_format["type"] == "json_schema"
                               else "json")
@@ -176,7 +179,9 @@ class OllamaChat:
             why = "reasoning only, no content" if (msg.get("thinking") or "").strip() else "empty content"
             raise LLMError(f"Ollama returned {why} from {model!r} (done_reason={r.get('done_reason')!r}, "
                            f"eval_count={r.get('eval_count')}): raise num_predict or disable thinking")
-        return ChatReply(msg["content"], r.get("prompt_eval_count"), r.get("eval_count"))
+        timing_keys = ("total_duration", "load_duration", "prompt_eval_duration", "eval_duration", "done_reason")
+        timing = {key: r[key] for key in timing_keys if key in r}
+        return ChatReply(msg["content"], r.get("prompt_eval_count"), r.get("eval_count"), timing or None)
 
 
 def _native_message(m: dict) -> dict:
@@ -537,7 +542,8 @@ class Models:
                                            latency_ms=int((time.monotonic() - t0) * 1000)), conn, job_id)
                 raise LLMError(f"{label} call failed: {type(e).__name__}: {e}") from e
             run_id = self._record_now(RunRecord(
-                role, {**params, "attempt": 1}, input_sha, output={"text": reply.text}, tokens_in=reply.tokens_in,
+                role, {**params, "attempt": 1, **({"timing": reply.timing} if reply.timing else {})}, input_sha,
+                output={"text": reply.text}, tokens_in=reply.tokens_in,
                 tokens_out=reply.tokens_out, latency_ms=int((time.monotonic() - t0) * 1000), prompt_id=prompt_id),
                 conn, job_id)
             return Completion(reply.text, run_id, model_id, text=reply.text)
@@ -545,7 +551,8 @@ class Models:
         run_ids: list[int] = []
 
         def observe(attempt, status, reply, error, latency_ms, parsed):
-            rec = RunRecord(role, {**params, "attempt": attempt}, input_sha, status=status, prompt_id=prompt_id,
+            rec_params = {**params, "attempt": attempt, **({"timing": reply.timing} if reply and reply.timing else {})}
+            rec = RunRecord(role, rec_params, input_sha, status=status, prompt_id=prompt_id,
                             latency_ms=latency_ms, error=None if error is None else error[:2000])
             if reply is not None:
                 rec.tokens_in, rec.tokens_out = reply.tokens_in, reply.tokens_out

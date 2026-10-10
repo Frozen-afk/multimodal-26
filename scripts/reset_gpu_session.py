@@ -18,6 +18,8 @@ SERVICES = (
     ("api.pid", "app.main:app"),
     ("worker.pid", "app.worker"),
     ("worker-2.pid", "app.worker"),
+    ("bulk-worker.pid", "app.worker"),
+    ("voice-worker.pid", "app.worker"),
 )
 
 
@@ -33,8 +35,27 @@ def _belongs_to_checkout(pid: int, marker: str) -> bool:
         return False
     try:
         return Path(f"/proc/{pid}/cwd").resolve() == ROOT
-    except (FileNotFoundError, ProcessLookupError):
+    except (FileNotFoundError, PermissionError, ProcessLookupError):
         return False
+
+
+def _running_app_processes() -> dict[int, str]:
+    """Find even manually started API/workers, but never another user's or checkout's processes."""
+    found = {}
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            if proc.stat().st_uid != os.getuid():
+                continue
+        except (FileNotFoundError, PermissionError):
+            continue
+        pid = int(proc.name)
+        for marker in ("app.worker", "app.main:app"):
+            if _belongs_to_checkout(pid, marker):
+                found[pid] = marker
+                break
+    return found
 
 
 def _stop_app_services(data: Path) -> None:
@@ -49,33 +70,27 @@ def _stop_app_services(data: Path) -> None:
             raise RuntimeError(f"{pidfile} points to a different process ({pid}); stopped nothing")
         targets.append((pidfile, pid, marker))
 
-    for _, pid, marker in targets:
-        if _belongs_to_checkout(pid, marker):
-            print(f"Stopping this app's {marker} process {pid}", flush=True)
+    running = _running_app_processes()
+    for pid, marker in running.items():
+        print(f"Stopping this app's {marker} process {pid}", flush=True)
+        try:
             os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
 
     deadline = time.monotonic() + 8
-    while time.monotonic() < deadline and any(_belongs_to_checkout(pid, marker) for _, pid, marker in targets):
+    while time.monotonic() < deadline and _running_app_processes():
         time.sleep(0.25)
-    for _, pid, marker in targets:
-        if _belongs_to_checkout(pid, marker):
-            print(f"Finishing this app's {marker} process {pid}", flush=True)
+    for pid, marker in _running_app_processes().items():
+        print(f"Finishing this app's {marker} process {pid}", flush=True)
+        try:
             os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    if remaining := _running_app_processes():
+        raise RuntimeError(f"App processes {list(remaining)} are still running; database was not reset")
     for pidfile, _, _ in targets:
         pidfile.unlink()
-
-    # A worker launched by hand has no PID file. Never reset underneath it.
-    for proc in Path("/proc").iterdir():
-        if not proc.name.isdecimal():
-            continue
-        try:
-            if proc.stat().st_uid != os.getuid():
-                continue
-        except FileNotFoundError:
-            continue
-        pid = int(proc.name)
-        if any(_belongs_to_checkout(pid, marker) for marker in ("app.worker", "app.main:app")):
-            raise RuntimeError(f"App process {pid} is still running; database was not reset")
 
 
 def _upload_directories(data: Path) -> list[Path]:

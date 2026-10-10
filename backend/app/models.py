@@ -7,9 +7,9 @@ Enum values mirror the CHECK constraints in migrations/0001_initial.sql.
 
 from datetime import date, datetime
 from enum import IntEnum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 Role = Literal["definition", "example", "derivation", "figure", "mention"]
 QType = Literal["mcq", "short", "numeric"]
@@ -70,6 +70,9 @@ class CourseOut(BaseModel):
     name: str
     state: CourseState
     progress: float = 0.0       # entire ingest -> taxonomy -> bank pipeline; 1 only when all current work is done
+    chat_ready: bool = False
+    practice_ready: bool = False
+    map_ready: bool = False
     active_taxonomy_version: int | None = None
     taxonomy_warnings: list[str] = []  # advisory, e.g. concept count outside range
     sources: list[SourceOut] = []
@@ -485,6 +488,171 @@ class Answer(BaseModel):
     translation_failed: bool = False             # Hindi was wanted but could not be produced: English is shown
     micro_check: "QuestionOut | None" = None
     visual_available: bool = False    # local image service configured; generated visuals remain separate from citations
+    interactive_visuals: bool = False  # the client may ask for an interactive visual of this answer (SPEC §8.3)
+
+
+# --- Interactive visuals (SPEC §8.3) -----------------------------------------
+# The model fills typed data for one approved component; it never writes HTML, CSS, script or a URL. `claim_ids` are
+# indexes into Answer.claims (the shown claims), which carry the provenance and the citations. Limits and cross-checks
+# are code (app/visuals.py), not schema keywords, so the schema stays inside the strict structured-output subset.
+
+VisualType = Literal[
+    "labelled_diagram", "flowchart", "state_diagram", "comparison_table", "timeline", "plot", "truth_table", "graph",
+    "slider_demo", "step_simulation", "toggle_comparison", "expandable", "source_figure"]
+
+
+class _Closed(BaseModel):
+    model_config = ConfigDict(extra="forbid")   # an unknown property fails validation
+
+
+class VNode(_Closed):
+    """A labelled part: diagram part, graph or circuit node, state, part of a course figure."""
+    id: str
+    label: str
+    detail: str = ""
+    claim_ids: list[int] = []
+
+
+class VEdge(_Closed):
+    source: str                      # node ids
+    target: str
+    label: str = ""
+
+
+class VItem(_Closed):
+    """A process step, timeline event, simulation step, compared variant or expandable section."""
+    title: str
+    text: str
+    marker: str = ""                 # timeline: when
+    highlight: list[str] = []        # step simulation: node ids active in this step
+    claim_ids: list[int] = []
+
+
+class VTable(_Closed):
+    columns: list[str]
+    rows: list[list[str]]
+
+
+class VControl(_Closed):
+    """A learner control. Its id is a variable of the expressions. A toggle is 0 or 1."""
+    id: str
+    type: Literal["slider", "toggle"]
+    label: str
+    min: float = 0
+    max: float = 1
+    step: float = 1
+    default: float = 0
+
+
+class VExpr(_Closed):
+    """A numeric or boolean expression over the control ids (and `x` for a plotted series), in the approved operators."""
+    label: str
+    expr: str
+    unit: str = ""
+
+
+class VAxis(_Closed):
+    min: float                       # range of x
+    max: float
+    x_label: str = "x"
+    y_label: str = "y"
+
+
+class VFormula(_Closed):
+    latex: str                       # raw LaTeX, no delimiters
+    explanation: str
+
+
+class DraftVisual(_Closed):
+    """gen output of `interactive_visual`. `decision`: `interactive` = the fields below describe one approved
+    component; `static_image` = a picture would help but no approved component can show it; `none` = no visual would
+    materially improve the explanation."""
+    decision: Literal["interactive", "static_image", "none"]
+    type: VisualType | None = None
+    title: str = ""
+    objective: str = ""              # what the learner should be able to see or do
+    alt: str = ""                    # accessibility label of the graphic
+    fallback_text: str = ""          # the same explanation without the visual
+    claim_ids: list[int] = []
+    figure_unit_id: int | None = None
+    nodes: list[VNode] = []
+    edges: list[VEdge] = []
+    items: list[VItem] = []
+    table: VTable | None = None
+    controls: list[VControl] = []
+    series: list[VExpr] = []         # plotted y = f(x, controls)
+    outputs: list[VExpr] = []        # computed readouts; boolean outputs of a truth table
+    axis: VAxis | None = None
+    formulas: list[VFormula] = []
+    step_ms: int = 1500
+
+
+class VisualVerdict(BaseModel):
+    """verify output of `verify_visual`: does the whole visual follow from the verified claims it was built from."""
+    verdict: Literal["supported", "unsupported", "contradicted"]
+    reason: str
+
+
+class VisualExpr(BaseModel):
+    label: str
+    expr: str                        # as written, for display only
+    unit: str = ""
+    ast: Any                         # validated tree: number | variable name | [operator, *arguments]
+
+
+class VisualAxis(VAxis):
+    y_min: float                     # computed by code over the control ranges
+    y_max: float
+
+
+class VisualTruth(BaseModel):
+    """Truth table computed by code from the boolean outputs."""
+    inputs: list[str]                # control ids
+    outputs: list[str]               # labels
+    rows: list[list[int]]            # inputs then outputs, 0 or 1
+
+
+class VisualFormula(BaseModel):
+    latex: str | None                # None = KaTeX rejected it: the explanation alone is shown
+    explanation: str
+    status: Literal["valid", "fallback", "unchecked"]
+
+
+class VisualSpec(BaseModel):
+    """A validated visual as the fixed frontend renderer receives it. Built by code from a DraftVisual."""
+    version: Literal[1] = 1
+    type: VisualType
+    title: str
+    objective: str
+    alt: str
+    fallback_text: str
+    claim_ids: list[int]             # shown claims the visual is built from
+    source_claims: list[int]         # those backed by course citations
+    enrichment_claims: list[int]     # those from general knowledge that passed the enrichment check
+    figure: Citation | None = None   # a trusted course figure, built by code from the stored unit
+    nodes: list[VNode] = []
+    edges: list[VEdge] = []
+    items: list[VItem] = []
+    table: VTable | None = None
+    controls: list[VControl] = []
+    series: list[VisualExpr] = []
+    outputs: list[VisualExpr] = []
+    axis: VisualAxis | None = None
+    truth: VisualTruth | None = None
+    formulas: list[VisualFormula] = []
+    step_ms: int = 1500
+
+
+class VisualOut(BaseModel):
+    """`ready`: show `spec`. `none`: no visual is needed. `static_fallback`: only the static image path can show it.
+    `failed`: generation, validation or verification failed; nothing is shown."""
+    answer_id: int
+    status: Literal["ready", "none", "static_fallback", "failed"]
+    reason: str = ""
+    spec: VisualSpec | None = None
+    generator_run_id: int | None = None
+    verification_id: int | None = None
+    verification_level: VerificationLevel = VerificationLevel.UNVERIFIED
 
 
 # --- Assessment ------------------------------------------------------------

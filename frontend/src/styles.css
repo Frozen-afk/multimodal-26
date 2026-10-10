@@ -93,8 +93,14 @@ dialog::backdrop { background: #182c2266; } dialog h2 { font: 400 27px Georgia, 
 .log { min-height: 200px; } .turn { margin-bottom: 20px; }
 .q { background: var(--soft); padding: 16px; border-radius: 7px; margin: 12px 0 12px 25px; font-size: 13px; font-weight: 600; }
 .message { padding: 16px; border-radius: 7px; background: var(--white); border: 1px solid var(--line); font-size: 14px; }
+.pending-answer { border: 1px solid var(--line); border-radius: 7px; background: var(--card); padding: 16px; }
+.pending-answer p { margin: 5px 0; }
+.verification-note { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 6px; }
 .composer { border: 1px solid var(--line); border-radius: 6px; background: var(--white); padding: 12px; flex-wrap: nowrap; }
 .composer input { border: 0; background: transparent; }
+.voice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; }
+.voice audio { height: 32px; max-width: 100%; } .voice progress { width: 120px; } .voice select { padding: 6px 8px; }
+.voice .timer { font-variant-numeric: tabular-nums; font-weight: 600; } .voice .timer.live::before { content: "● "; color: var(--bad); }
 .source-panel { background: var(--soft); padding: 25px; border-radius: 8px; } .source-panel h3 { font-size: 24px; }
 .panel { border: 1px solid var(--line); border-radius: 8px; padding: 16px; background: var(--white); max-height: calc(100vh - 20px);
          overflow: auto; position: sticky; top: 10px; }
@@ -137,6 +143,35 @@ button.imgbtn { padding: 0; display: block; width: 100%; } .imgbtn img { display
 .symbols dt { min-width: 3em; font-weight: 600; } .symbols dd { margin: 0; }
 .walk { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; } .walktext { flex: 1 1 240px; min-width: 0; }
 .walktext ol { margin: 4px 0; padding-left: 22px; }
+/* Interactive visuals: fixed classes only; a spec carries no styling of its own. */
+.ivisual { border: 1px solid var(--line); border-radius: 8px; padding: 16px; background: var(--card); }
+.ivisual svg { display: block; width: 100%; max-width: 440px; height: auto; }
+.ivisual svg text { font-size: 11px; fill: var(--ink); text-anchor: middle; } .ivisual svg text.end { text-anchor: end; }
+.vgraph line, .vgraph .loop, .vgraph marker path { stroke: var(--edge); stroke-width: 1.5; fill: none; } .vgraph marker path { fill: var(--edge); }
+.vgraph .node circle { fill: var(--soft); stroke: var(--edge); stroke-width: 1.5; }
+.vgraph .node.on circle { fill: var(--green); stroke: var(--green); } .vgraph .node.on text { fill: var(--on-green); font-weight: 700; }
+.vgraph g.on line, .vgraph g.on .loop { stroke: var(--green); stroke-width: 2.5; }
+.vsplit { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; } .vsplit > svg { flex: 1 1 260px; } .vside { flex: 1 1 220px; min-width: 0; }
+.vrow { display: flex; flex-wrap: wrap; gap: 6px; border: 0; padding: 0; margin: 0 0 8px; }
+.vrow button[aria-pressed="true"] { background: var(--green); color: var(--on-green); }
+.vlinks { margin: 4px 0; padding-left: 18px; font-size: 13px; } .vprov { display: inline; }
+.vsteps { margin: 6px 0; padding-left: 22px; } .vsteps li { margin-bottom: 8px; } .vsteps p { margin: 2px 0; }
+.vsteps.flowchart li + li::before { content: "↓"; display: block; color: var(--muted); margin: -4px 0 4px; }
+.vsteps.timeline { border-left: 2px solid var(--edge); list-style: none; padding-left: 14px; }
+.vscroll { overflow-x: auto; max-width: 100%; } .vscroll table { border-collapse: collapse; font-size: 13px; }
+.vscroll th, .vscroll td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; } .vscroll thead th { background: var(--soft); }
+.vscroll tr.on td { background: var(--soft); font-weight: 700; outline: 2px solid var(--green); outline-offset: -2px; }
+.vcontrols { display: flex; flex-wrap: wrap; gap: 12px 20px; margin: 6px 0; } .vcontrols input[type="range"] { display: block; width: 200px; max-width: 100%; }
+.vout { margin-right: 14px; } .vplot { margin: 8px 0; } .vplot figcaption { font-size: 12px; }
+.vplot .frame { fill: var(--field); stroke: var(--line); } .vplot path { fill: none; stroke-width: 2; }
+.vplot path.s0 { stroke: var(--green); } .vplot path.s1 { stroke: var(--outside); stroke-dasharray: 6 3; }
+.vplot path.s2 { stroke: var(--warn); stroke-dasharray: 2 3; } .vplot path.s3 { stroke: var(--bad); stroke-dasharray: 8 3 2 3; }
+.vplot .key { margin-right: 14px; padding-left: 6px; border-left: 4px solid var(--green); }
+.vplot .key.s1 { border-left-color: var(--outside); border-left-style: dashed; } .vplot .key.s2 { border-left-color: var(--warn); border-left-style: dotted; }
+.vplot .key.s3 { border-left-color: var(--bad); border-left-style: double; }
+.ivisual details { margin: 6px 0; } .ivisual summary { cursor: pointer; font-weight: 600; }
+.ivisual .tag.outside { display: inline-block; font-size: 11px; color: var(--outside); border-left: 3px solid var(--outside); padding-left: 6px; }
+.vfallback { border-left: 4px solid var(--line); padding: 4px 10px; }
 .microcheck { margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 8px; }
 
 /* Practice, flashcards, course map */

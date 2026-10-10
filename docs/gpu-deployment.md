@@ -1,5 +1,8 @@
 # One shared NVIDIA GPU: fastest validation path
 
+For the existing home-directory installation **without sudo or Docker**, use
+[home-gpu.md](home-gpu.md). The instructions below are the optional container installation.
+
 This is the active `backend/` + `frontend/` application. It runs entirely on the
 Ubuntu GPU machine. Docker runs PostgreSQL/pgvector and Ollama; Python runs the
 API and worker; Vite runs the React UI. The model profile is sized for the
@@ -113,6 +116,10 @@ The API, database and Ollama remain loopback-bound. Do not expose this
 unauthenticated development stack directly to the internet.
 
 ## Generated learning visuals
+
+Interactive visuals (SPEC §8.3) are the normal visual explanation in chat and need no image model. The static illustration
+described here is their fallback: the “Generate visual” button appears only when the tutor decides that a picture would help
+but no interactive component can show it, or when `INTERACTIVE_VISUALS=false`.
 
 The tutor can generate an illustration from **shown, verified course claims** when the learner presses “Generate visual.”
 The illustration is cached per answer, labelled AI-generated, and linked to the original cited passages. It is never

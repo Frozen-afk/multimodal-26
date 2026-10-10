@@ -1,5 +1,14 @@
 # NEEDED — remaining work to a validated, reproducible, demo-ready release
 
+## Track D release update — 2026-10-10
+
+The visualizer commit `c9b33d5` is integrated. Learner-aware tutoring, brief/deep response modes, independent course readiness flags, study-goal editing, and evaluation-only real RAGAS adapters are implemented. The 30-case benchmark supports drafting, mandatory human-labelled freezing, source-hash checks, and a separate 20-answer human review. Simulation reports actual served counts and bank exhaustion. Existing learner, verification, assessment and visual pipelines are retained.
+
+Linux CI at code commit `31b8ad1` passes **809 backend tests**, including the numerical sandbox, deployment process checks, schema, assessment, ingestion queue, learner, grounding and actual RAGAS adapter regressions; frontend typecheck, **71 tests** and production build pass. [CI result](https://github.com/arywk40-hue/Multimodal-2026/actions/runs/38055857898). Tests use disposable PostgreSQL and fake model providers, not GPU model downloads. The Mac run passes 800 tests with eight Linux-specific failures (numerical resource limits and `/proc` checks); the target Linux run passes all checks. These results establish integration and output shape, not real-model quality.
+
+Still required on the GPU: one coherent PDF/PPTX/video course, exact-location browser checks, weak/strong explanation comparison, an actual generated visual, timing measurements, frozen real-course benchmark and human review, simulated-policy results, and the 3–10 minute YouTube demo. No measured quality or adaptive superiority is claimed. Provisional thresholds remain disclosed. Accounts, cloud hosting and distributed inference remain post-demo work. See [release runbook](docs/track-d-release.md) and [system design](docs/system-design.md). Earlier sections below are historical records and may describe older commit states.
+
+
 Single source of truth for everything still required after Slices 1–6. Written 2026-10-01 from an audit of `plan.md`, `SPEC.md`,
 `PROGRESS.md`, `README.md`, `docs/`, the code, tests, migrations, prompts, `eval/` and git history (HEAD `78978b4`, "slice 6").
 **Updated 2026-10-01 (uncommitted, on top of `78978b4`) for the Ollama test stack** ("Stack task" below): the old 48 GB VRAM plan is gone, repository issues fixed by that task are marked **FIXED**.
@@ -66,6 +75,8 @@ flashcards, Hindi fallback guards, evaluation plumbing (calibrate, rag_eval, sim
 
 Every path that touches a real model or tool: `OpenAIChat` (JSON-schema decoding of all 15 prompts), `BgeM3Embedder`, `BgeReranker`, Docling parser,
 `soffice`, `ffprobe`/`ffmpeg`, faster-whisper, PySceneDetect, VLM figure/keyframe descriptions, all six thresholds (provisional values only),
+interactive visuals in chat (real generator and verifier output, every component in a browser; I7, D5, L7, M8),
+voice input in chat (microphone capture in a browser, `ffprobe` on a MediaRecorder file, faster-whisper on a spoken English and Hindi question; L6, C5, M7),
 question quality and blind-verification agreement, Hindi quality, every UI screen in a real browser since Slice 1, deployment on a fresh machine.
 
 ### 0.3 Incomplete or missing
@@ -210,6 +221,11 @@ Listed in Phase R. None is required for release.
 - *Procedure:* `soffice --headless --convert-to pdf deck.pptx`; `ffprobe -show_format lecture.mp4`; `ffmpeg -ss 10 -i lecture.mp4 -frames:v 1 f.png`; `scenedetect -i lecture.mp4 detect-content list-scenes`; Whisper on 60 s of audio.
 - *Done when:* each produces output; record times.
 
+**C5 — Voice transcription with faster-whisper** · required · infra + human · unvalidated (2026-10-09)
+- *Procedure:* upload real MediaRecorder files (from L6) of a 5 s, a 60 s and a 180 s question in English and in Hindi. Record: `ffprobe` accepts each container and the measured duration is right; the worker log shows one `transcribe_voice` job each; time from upload to transcript on the target hardware (CPU `int8` and GPU); the transcript and `detected_language` (`auto` on Hindi, on English, on a mixed sentence); a silent recording gives "No speech was detected".
+- *Check the rows:* `voice_transcriptions` has `asr_model_id`, `duration_seconds`, `sha256`, and `audio_deleted_at` set with the file gone (`VOICE_DELETE_AUDIO=true`) or the file present (`false`); the sent message has `chat_messages.voice_transcription_id`; `learner_events` has no row from the transcription itself.
+- *Done when:* transcripts are usable without heavy editing in both languages and the latency is recorded (M4).
+
 ## Phase D — Prompts and structured JSON output
 
 **D1 — Strict-schema compatibility** · blocker · code + infra · **implemented and tested statically; live acceptance pending**
@@ -285,6 +301,11 @@ Listed in Phase R. None is required for release.
 - *Typed math blocks (SPEC §8.2):* formulas are now `latex` / `symbol` fields of the lesson, protected by the same pass over the whole field (no `$` needed), validated with KaTeX on the server (`KATEX_DIR`, node) and again in the browser, repaired once (`repair_equation`), else replaced by the explanation. Unknown on real models: how often qwen3 still writes a formula inside a point's text (then the old `$...$` path applies), how often the repair succeeds, whether the "explanation" is really understandable without the formula, and whether a multi-line formula (`\\` line breaks, `aligned`) survives a model that writes single backslashes (`\\` then parses to one backslash).
 - *Procedure:* 30 real chat answers that need equations (fractions, Greek letters, matrices, `\nabla`, `\neq`, an aligned derivation); read the raw `model_runs.output` and the rendered answer. From `answers.lesson` count the `status` of every math block (`valid`, `repaired`, `fallback`, `unchecked`), formulas left inside point texts, and visibly broken formulas.
 - *Done when:* the fallback rate and the broken-formula rate are recorded and accepted, or the handling / prompt (`tutor_answer.v4`, `repair_equation.v2`) is changed with a test. `unchecked` must be 0 on the demo machine (node and `frontend/node_modules/katex` present).
+
+**D5 — Interactive visual prompts with real models** · required · infra + human · unvalidated (2026-10-10: static checks and a fake provider only)
+- *Why:* `interactive_visual` asks for one large object (`DraftVisual`, sent as a strict JSON schema: an `anyOf` for the nullable parts, 13 enum values). Whether Ollama's grammar accepts it, how long it takes, and whether qwen3 keeps to the approved operators and ids is unknown.
+- *Procedure:* `python -m app.structured` (both prompts `strict`); then 30 real chat answers of mixed kinds. From `model_runs` count for `interactive_visual`: invalid output after the retry, `decision` values, component types; from `answer_visuals`: `status` and `reason`.
+- *Done when:* the invalid-output rate, the code-rejection reasons and the latency are recorded and accepted, or the prompt is changed (`interactive_visual.v2`) or `STRUCTURED_OUTPUT=json` is needed for it and noted.
 
 ## Phase E — Real ingestion
 
@@ -413,6 +434,11 @@ Current calibration files are synthetic (C5). The calibrate tool and splits are 
 - *Evidence:* the labelled file (frozen like other gold), the confusion matrices, the reviewer's sheet.
 - *Done when:* off-topic recall and `course_related`-vs-`course_mentioned` accuracy recorded; no general-knowledge block shown as course material in the sample; wrong `outside` blocks counted and the rate accepted or the prompt bumped. The rate of wrong general-knowledge blocks that passed `verify_enrichment` is recorded and accepted, or the prompt is bumped.
 
+**I7 — Interactive visual validation** · required · human + infra · missing
+- *Why:* a visual is shown when code validates it and the verifier calls it `supported`. Neither says that it is useful or right; the verifier's check is a model's judgement.
+- *Procedure:* on the real course, >= 40 answered questions (narrow facts, processes, comparisons, formulas with a parameter, state machines, questions with a course figure). A subject reviewer marks each shown visual: every label, relation, value and formula correct and present in the answer; the component fits; it adds something the text does not; course parts carry the right chips and general knowledge is tagged; the text version says the same. Record: visuals shown for questions that did not need one, `none` for questions that did, `static_fallback` decisions that an approved component could have shown, a trusted course figure ignored in favour of a new drawing, and the `verify_visual` confusion matrix (wrong visuals shown, right ones rejected) from `verifications` with `target_kind = 'interactive_visual'`.
+- *Done when:* the rates are recorded and accepted, or the prompts or rules are changed.
+
 ## Phase J — Learner model and adaptive policy
 
 **J1 — Simulation on the real bank** · blocker · infra · missing
@@ -467,6 +493,18 @@ Last browser run was Slice 1 only. Screens since then were checked by typecheck,
 - *Procedure:* in Chrome and Firefox, ask one question per category. Check: the four blocks and their labels (strict answers); section headings; inline and display KaTeX; a long display equation, a wide matrix, a table and a code block at 360 px width (each scrolls inside its box, the page does not scroll sideways); KaTeX fonts load (`katex.min.css` is bundled); a diagram shows its image, file and page, and its "AI description" label, and opens the citation panel; dark mode contrast; Hindi + "Show English" on a Markdown answer; an answer containing `<script>` or a Markdown image shows neither.
 - *Done when:* screenshots per case, console free of errors.
 
+**L6 — Voice input with a real microphone and browser** · required · infra + human · unvalidated (2026-10-09: compile, typecheck and build only; no test exists)
+- *Why:* `VoiceInput.tsx` has never run in a browser, and `MediaRecorder` output differs per browser (WebM/Opus in Chrome and Firefox, MP4/AAC in Safari, no duration in the header).
+- *Prereqs:* API, worker with the `ASR__*` model loaded (A6, C5), `ffprobe` on the API host, a page on `localhost` or `https`.
+- *Procedure:* in Chrome, Firefox and Safari: (1) *Speak*, deny permission: the blocked-microphone message; allow and repeat. (2) Record, pause, resume, stop: the timer excludes the pause; playback works. (3) Re-record during recording and after stop; cancel in each state: the browser's microphone indicator goes off every time. (4) *Transcribe* an English and a Hindi question with *Detect language*, then with the language chosen: queued, running with a percentage, transcript appended to the box, focus in the box, nothing sent. Edit, press Ask: a normal answer. (5) During "Transcribing…" go to another screen and come back, reload the page, and switch the network off and on: the transcription is restored each time and delivered once. (6) Record to the time limit: automatic stop. (7) No microphone attached; an `http://<lan-ip>` page: the two error messages. (8) Stop the worker, transcribe: "Waiting for the transcriber…", then start it. (9) Keyboard only and a screen reader: every control is reachable and named.
+- *Evidence:* per browser, the recorded container (`voice_transcriptions.mime`), measured duration against a stopwatch, screenshots of each state, console free of errors.
+- *Done when:* all nine steps pass in Chrome and Firefox; Safari passes or is listed in Phase P.
+
+**L7 — Interactive visuals in a browser** · required · infra + human · unvalidated (2026-10-10: typecheck and build only; no test exists)
+- *Why:* `InteractiveVisual.tsx` has never been rendered. Layout, SVG sizing, focus order and live-region announcements can only be checked in a browser.
+- *Procedure:* in Chrome and Firefox, one stored visual of each of the 13 types (real answers, or rows inserted into `answer_visuals` from `python -m app.visuals` examples). Check: the answer text appears first and "Preparing an interactive visual…" after it; every control with the mouse and with the keyboard only (Tab, Space, arrow keys on sliders and radio buttons); a screen reader names every control and announces changed readouts and steps; Play stops at the last step and Pause works; sliders move the curve and the readouts; the truth-table row follows the toggles; a transition button changes the state; "Text version" opens; chips open the citation panel; the course figure opens its page; 360 px width (tables scroll in their box, no sideways page scroll); dark mode contrast. Then a tampered spec (unknown `type`, an extra property, `"ast": ["constructor"]`, a `<script>` in a label): only the text version, or nothing, is shown and the chat keeps working. With `status = static_fallback` and an image model configured, "Generate visual" appears; otherwise it does not.
+- *Done when:* screenshots per type, console free of errors.
+
 **L2 — Automated browser smoke test** · required · code · missing
 - *Procedure:* add a playwright script (not CI-blocking if no browser) covering upload → chat → chip → quiz.
 - *Done when:* script runs green against the demo stack.
@@ -496,6 +534,16 @@ Last browser run was Slice 1 only. Screens since then were checked by typecheck,
 **M5 — Security review** · required · code + human · open
 - *Items:* no auth (accepted for local demo only; never expose publicly — SPEC §15); upload limits (200 MB / 2 GB) and magic bytes; OOXML zip-bomb checks; path confinement of `/sources/{id}/file`; numeric sandbox (Linux rlimits; confirm on target OS); prompt injection from course material into `answer`/`gen_question` (grounding verifier limits impact — test 3 injected documents); `soffice`/`ffmpeg` on untrusted files (run worker as an unprivileged user); secrets only in `.env`.
 - *Done when:* `/security-review` or manual review done; findings fixed or accepted in Phase P.
+
+**M7 — Voice input: automated tests, recovery and security** · required · code + infra · missing (2026-10-09: no test was written, by instruction)
+- *Tests to add:* upload checks (type allow-list, magic bytes, size, video track, duration bounds, missing `ffprobe`), duplicate bytes and second recording while one is active, pending/restore, retry of a dead job, cancel while queued and while running (worker writes nothing), audio deletion on and off, chat provenance column, no `learner_events` row, a voice job does not appear in `CourseOut.jobs` or block source removal. `tests/fakes.py` needs a transcriber that accepts `language` and `progress`; run `tests/test_schema.py` against the regenerated `schema.sql`.
+- *Recovery:* `kill -9` the worker during a real transcription: the lease expires, the job is retried once, the transcript arrives. Queue a voice job behind a running video ingest: priority 10 claims it next, but one worker still finishes its current job first (record the wait; a second worker removes it).
+- *Security (with M5):* a renamed non-audio file, a video file, an oversized body, a truncated file and a crafted container are rejected with no file left under `DATA_DIR`; raw audio is not served by any route; there is no rate limit on uploads and no ownership check on `/voice/transcriptions/{id}` (no auth, SPEC §15).
+
+**M8 — Interactive visuals: automated tests** · required · code · missing (2026-10-10: no test was written, by instruction)
+- *Why:* the validation rules have only the `python -m app.visuals` self-check; `visuals.create`, the route and the renderer have no test.
+- *Procedure:* add `test_visuals.py` with fakes (each status; fail closed on unsupported, contradicted, invalid and timed-out verdicts and on a level below `VERIFY_MIN_LEVEL`; unusable unchecked outside claims; trusted-figure rule; one row per answer under concurrent requests; no learner, question or assessment row changes) and a vitest file for `validateVisual` / `evalAst` (every limit, unknown keys, operator names such as `constructor`, parity of `evalAst` with `visuals.evaluate` on sample trees) and for the fallback rendering.
+- *Done when:* the tests pass in Phase B.
 
 **M6 — Backup and data reset** · optional · infra · open (`pg_dump` + `data/` copy; reset script for demo rehearsals).
 
@@ -593,6 +641,10 @@ Each needs a decision (fix with code + test, or accept and document in README "L
 | P22 | Diagram walkthroughs: only a word-for-word copy of the stored description is refused by code, a paraphrase that adds nothing is the prompt's job; the surrounding text is "same page or slide, first 3 units" (or the keyframe's transcript unit), which on a dense page may not be about the figure; a figure must be in the final retrieved set and have a stored image (as P19) | required | human (I6) |
 | P23 | Hindi lessons: prose is translated, the typed fields of math blocks and walkthroughs stay English (K5) | required | human / code |
 | P24 | A lesson can add generator and verifier calls to a chat turn: one `repair_equation` per invalid formula, one `repair_lesson` plus up to two re-checks when a claim was rejected. Latency unmeasured (M4); with P17 | required | infra |
+
+| P25 | Voice input: one recording per student and course at a time; at most `VOICE_MAX_SECONDS` (180 s); the transcriber is the video one, so word timestamps are computed and thrown away; a `.en` Whisper model cannot do Hindi; with one worker a recording waits for the job that is running; a crash between the commit and the audio delete leaves one orphan file until the course is deleted; UI strings are English only. Unvalidated (L6, C5, M7) | required | infra / human |
+
+| P26 | Interactive visuals (SPEC §8.3): up to one generator and one verifier call per answered chat question, after the answer is shown, holding one database connection for that time; latency unmeasured (M4). English only. Fixed ring layout for graphs. `source_figure` lists parts beside the image and draws no regions. The check that a visual follows from the answer is the verifier model's judgement (I7). Text containing any URL is rejected, so an answer about URLs gets no visual. Unvalidated (I7, D5, L7, M8) | required | infra / human |
 
 ## Phase Q — Final release and acceptance criteria
 

@@ -1,13 +1,29 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { checked, layout, otherDiagrams, sections } from "./answerView";
-import { api, ApiError, type Answer, type Citation, type Claim, type GeneratedVisual } from "./api";
+import { api, ApiError, type Answer, type Citation, type Claim, type Course, type GeneratedVisual, type VisualOut } from "./api";
 import { CitationPanel } from "./CitationPanel";
+import { InteractiveVisual } from "./InteractiveVisual";
 import { Chip, Diagram, LessonView } from "./Lesson";
 import { Markdown } from "./Markdown";
 import { PageHeading } from "./PageHeading";
 import { QuestionCard } from "./QuestionCard";
+import { VoiceInput } from "./VoiceInput";
 
-type Turn = { q: string; a?: Answer; error?: string };
+type Turn = { q: string; mode: "brief" | "deep"; a?: Answer; error?: string };
+
+function PendingAnswer() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <div className="pending-answer" role="status">
+    <strong>Preparing your explanation</strong>
+    <p className="muted">Finding relevant course material and checking the answer against it.</p>
+    <span className="muted">{seconds}s elapsed{seconds >= 30 ? " · Local models may take longer while course processing is active." : ""}</span>
+  </div>;
+}
 
 export function VisualGenerator({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void }) {
   const [visual, setVisual] = useState<GeneratedVisual | null>(null);
@@ -49,6 +65,26 @@ export function VisualGenerator({ a, onOpen }: { a: Answer; onOpen: (c: Citation
       )}
     </section>
   );
+}
+
+/** The optional visual of an answer. It is asked for only after the verified answer is on screen, in its own request,
+ *  so it never delays the text. An interactive visual is shown when the server built and verified one; the static
+ *  image is offered only when the server found that no approved interactive component can show the idea (or when
+ *  interactive visuals are switched off). Any failure leaves the answer as it is. */
+export function AnswerVisual({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void }) {
+  const [out, setOut] = useState<VisualOut | null>(null);
+  const [busy, setBusy] = useState(false);
+  const id = a.interactive_visuals && !a.refused && a.claims.length > 0 ? a.answer_id : null;
+  useEffect(() => {
+    if (id == null) return;
+    const stop = new AbortController();
+    setBusy(true);
+    api.interactiveVisual(id, stop.signal).then(setOut).catch(() => {}).finally(() => { if (!stop.signal.aborted) setBusy(false); });
+    return () => stop.abort();
+  }, [id]);
+  if (id == null || out?.status === "static_fallback") return <VisualGenerator a={a} onOpen={onOpen} />;
+  if (busy) return <p className="muted" role="status">Preparing an interactive visual…</p>;
+  return out?.status === "ready" ? <InteractiveVisual a={a} raw={out.spec} level={out.verification_level} onOpen={onOpen} /> : null;
 }
 
 function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void }) {
@@ -126,7 +162,7 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
           {blocks(view.beyond)}
         </section>
       )}
-      <VisualGenerator a={a} onOpen={onOpen} />
+      <AnswerVisual a={a} onOpen={onOpen} />
       {(a.diagrams.length > 0 || a.citations.length > 0) && (
         <section className="block" aria-label="Course diagrams and citations">
           <h2>Course diagrams and citations</h2>
@@ -134,7 +170,11 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
           <div>{a.citations.map((c, i) => <Chip key={c.unit_id} c={c} n={i + 1} onOpen={onOpen} />)}</div>
         </section>
       )}
-      {view.course.length > 0 && <p className="muted">Verification level {a.verification_level}</p>}
+      {view.course.length > 0 && <details className="verification-note">
+        <summary>How this answer was checked</summary>
+        <p className="muted">The cited course claims were checked against their source passages.
+          Verification level: {a.verification_level}.</p>
+      </details>}
       {a.micro_check && (
         <div className="microcheck">
           <strong>Quick check</strong>
@@ -150,22 +190,46 @@ export function Chat({ courseId, studentId }: { courseId: number | null; student
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState<Citation | null>(null);
+  const [voiceId, setVoiceId] = useState<number | null>(null);   // the transcript the current draft started from
+  const [mode, setMode] = useState<"brief" | "deep">("brief");
+  const [course, setCourse] = useState<Course | null>(null);
+  const epoch = useRef(0);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    epoch.current += 1;
+    setTurns([]); setText(""); setBusy(false); setOpen(null); setVoiceId(null); setCourse(null);
+    if (courseId == null) return;
+    let live = true;
+    const refresh = () => void api.getCourse(courseId).then((c) => { if (live) setCourse(c); }).catch(() => {});
+    refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [courseId]);
+  // A transcript lands in the normal input, after anything already typed. It is never sent from here.
+  const onTranscript = useCallback((transcript: string, id: number) => {
+    setText((t) => (t.trim() ? `${t.trimEnd()} ${transcript}` : transcript));
+    setVoiceId(id);
+    input.current?.focus();
+  }, []);
 
   if (courseId == null) return <p>Create a course and upload a PDF, slide deck or lecture video first.</p>;
 
-  async function ask() {
-    const q = text.trim();
-    if (!q || busy || courseId == null) return;
-    setText(""); setBusy(true);
+  async function ask(question = text, responseMode = mode, transcriptionId = voiceId) {
+    const q = question.trim();
+    if (!q || busy || courseId == null || !course?.chat_ready) return;
+    const requestEpoch = epoch.current;
+    setText(""); setVoiceId(null); setBusy(true);
     const idx = turns.length;
-    setTurns((t) => [...t, { q }]);
+    setTurns((t) => [...t, { q, mode: responseMode }]);
     try {
-      const a = await api.chat(courseId, q, studentId ?? undefined);
+      const a = await api.chat(courseId, q, studentId ?? undefined, transcriptionId ?? undefined, responseMode);
+      if (epoch.current !== requestEpoch) return;
       setTurns((t) => t.map((x, i) => (i === idx ? { ...x, a } : x)));
     } catch (e) {
-      const msg = e instanceof ApiError && e.status === 409 ? "This course is not ready for questions yet." : (e as Error).message;
+      if (epoch.current !== requestEpoch) return;
+      const msg = e instanceof ApiError && e.status === 409 ? "This course needs at least one indexed source before you can ask questions." : (e as Error).message;
       setTurns((t) => t.map((x, i) => (i === idx ? { ...x, error: msg } : x)));
-    } finally { setBusy(false); }
+    } finally { if (epoch.current === requestEpoch) setBusy(false); }
   }
 
   return (
@@ -173,6 +237,8 @@ export function Chat({ courseId, studentId }: { courseId: number | null; student
     <PageHeading eyebrow="Understand, then build on it" title={<>Let’s make it <em>click.</em></>}>
       Ask about your course. Follow every explanation to its source.
     </PageHeading>
+    {course && !course.chat_ready && <p className="warn" role="status">Add material or wait for a source to finish indexing. The tutor opens as soon as one source is ready.</p>}
+    {course?.chat_ready && !course.map_ready && <p className="muted" role="status">You can study your indexed material now. The course map and personalised practice are still preparing.</p>}
     <div className={`chat ${open ? "with-panel" : "with-hint"}`}>
       <section>
         <div aria-live="polite" className="log">
@@ -187,15 +253,26 @@ export function Chat({ courseId, studentId }: { courseId: number | null; student
             <div key={i} className="turn">
               <p className="q">{t.q}</p>
               {t.a && <div className="message"><AnswerView a={t.a} onOpen={setOpen} /></div>}
+              {t.a && !t.a.refused && <div className="row">
+                {t.mode === "brief" && <button disabled={busy} onClick={() => void ask(t.q, "deep", null)}>Explain deeply</button>}
+                {t.a.claims.filter((c) => c.section === "next_topics").slice(0, 1).map((c, j) =>
+                  <button key={j} disabled={busy} onClick={() => void ask(`Teach me this related topic: ${c.text}`.slice(0, 4000), "brief", null)}>Study the related topic</button>)}
+              </div>}
               {t.error && <p role="alert" className="error">{t.error}</p>}
-              {!t.a && !t.error && <p className="muted">Thinking…</p>}
+              {!t.a && !t.error && <PendingAnswer />}
             </div>
           ))}
         </div>
+        <VoiceInput key={courseId} courseId={courseId} studentId={studentId} onTranscript={onTranscript} />
         <form className="composer" onSubmit={(e) => { e.preventDefault(); void ask(); }}>
           <label className="sr-only" htmlFor="q">Question</label>
-          <input id="q" value={text} onChange={(e) => setText(e.target.value)} placeholder="What would you like to understand?" />
-          <button disabled={busy || !text.trim()}>Ask ↗</button>
+          <input id="q" ref={input} value={text} placeholder="What would you like to understand?"
+                 onChange={(e) => { setText(e.target.value); if (!e.target.value) setVoiceId(null); }} />
+          <label className="sr-only" htmlFor="response-mode">Explanation length</label>
+          <select id="response-mode" value={mode} onChange={(e) => setMode(e.target.value as "brief" | "deep")}>
+            <option value="brief">Brief</option><option value="deep">Deep</option>
+          </select>
+          <button disabled={busy || !text.trim() || !course?.chat_ready}>Ask ↗</button>
         </form>
       </section>
       {open ? <CitationPanel citation={open} courseId={courseId} onClose={() => setOpen(null)} /> : (

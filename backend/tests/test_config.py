@@ -1,11 +1,17 @@
 import pytest
+from app.config import DEFAULT_PROMPT_VERSIONS, PROMPT_NAMES
 from pydantic import ValidationError
-
-from app.config import PROMPT_NAMES
 
 
 def test_defaults_valid(make_settings):
     assert make_settings().verify_min_level == 2
+
+
+def test_old_tutor_pin_requires_explicit_config_upgrade(make_settings):
+    versions = {**DEFAULT_PROMPT_VERSIONS, "tutor_answer": 3}
+    with pytest.raises(ValidationError, match="upgrade_tutor_config"):
+        make_settings(prompt_versions=versions)
+    make_settings(prompt_versions=versions, tutor_enrichment=False)
 
 
 def test_missing_prompt_version_fails(make_settings):

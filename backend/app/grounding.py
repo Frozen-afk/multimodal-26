@@ -452,7 +452,8 @@ def _lesson(judged: list[Judged], cites: dict[int, Citation], repaired: set[str]
 
 
 def answer(conn: psycopg.Connection, models: Models, settings: Settings, question: str, retrieval: Retrieval,
-           history: list[tuple[str, str]] | None = None) -> Answer:
+           history: list[tuple[str, str]] | None = None, *, learner_context: str = "(not supplied)",
+           response_mode: str = "deep") -> Answer:
     cat = retrieval.category                              # set by an enriched retrieval; None = strict course-only
     outside = cat is not None or settings.allow_outside_knowledge
     grounded = cat != "course_related"                    # course_related: general knowledge only, no passages
@@ -473,7 +474,8 @@ def answer(conn: psycopg.Connection, models: Models, settings: Settings, questio
         figures = _figures(conn, retrieval) if grounded else {}
         gen = models.complete("gen", "tutor_answer", {
             "question": question, "passages": passages if grounded else "(none)", "history": hist,
-            "policy": POLICY[cat], "figures": _figure_list(figures)}, DraftLesson)
+            "policy": POLICY[cat], "figures": _figure_list(figures), "learner_context": learner_context,
+            "response_mode": response_mode}, DraftLesson)
         judged = _flatten(models, gen.output, grounded, allowed, figures)
         texts.update({u: t for f in figures.values() for u, t in f["context"]})
     to_verify = []

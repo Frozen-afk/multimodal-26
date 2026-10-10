@@ -98,7 +98,10 @@ def test_simulation_compares_policies_with_intervals(chain):
     assert list(res["policies"]) == ["adaptive", "random", "syllabus"]
     assert res["config"]["n_students"] == 4 and res["config"]["sessions"] == 2 and res["config"]["per_session"] == 5
     for p, d in res["policies"].items():
-        assert d["n_students"] == 4 and d["n_attempts"] == 40, p
+        actual = sum(len(s["attempts"]) for s in res["students"][p])
+        assert d["n_students"] == 4 and d["n_attempts"] == actual and 0 < actual <= 40, p
+        assert res["coverage"][p]["expected_per_student"] == 10
+        assert res["coverage"][p]["students_short"] == sum(len(s["attempts"]) < 10 for s in res["students"][p])
         for k in ("served", "rmse_p", "auc_p", "rmse_m", "coverage", "gain_per_session", "repetition_rate"):
             assert k in d, (p, k)
         assert len(d["auc_by_session"]) == 2 and len(d["calibration_curve"]) == 10
@@ -106,6 +109,8 @@ def test_simulation_compares_policies_with_intervals(chain):
     assert "gain_per_session" in res["comparisons"]["adaptive_minus_random"]
     md = chain["out"]["simulate_files"][1].read_text()
     assert "Adaptive minus baseline" in md and "PENDING real-model evaluation" in md
+    if any(c["students_short"] for c in res["coverage"].values()):
+        assert not res["comparisons_fully_covered"] and "Coverage limitation" in md
 
 
 def test_simulation_leaves_item_difficulties_as_found(chain):

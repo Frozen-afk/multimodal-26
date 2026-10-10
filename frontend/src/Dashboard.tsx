@@ -15,13 +15,14 @@ export function Dashboard({ courseId, studentId, onChanged }: {
   const [error, setError] = useState<string | null>(null);
   const [minutes, setMinutes] = useState(60);
   const [exam, setExam] = useState("");
+  const [goals, setGoals] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (courseId === null || studentId === null) return;
     try {
       const d = await api.dashboard(studentId, courseId, minutes);
-      setData(d); setExam(d.student.exam_date ?? ""); setError(null);
+      setData(d); setExam(d.student.exam_date ?? ""); setGoals(d.student.goals); setError(null);
     } catch (e) {
       setData(null);
       setError(e instanceof ApiError && e.status === 409 ? "This course has no active taxonomy yet." : (e as Error).message);
@@ -32,7 +33,7 @@ export function Dashboard({ courseId, studentId, onChanged }: {
   if (courseId === null) return <p className="muted">Create a course in the Course library first.</p>;
   if (studentId === null) return <p className="muted">Preparing your progress…</p>;
 
-  async function savePlan(patch: { exam_date?: string | null; language?: "en" | "hi" }) {
+  async function savePlan(patch: { exam_date?: string | null; language?: "en" | "hi"; goals?: string }) {
     try {
       await api.updateStudent(studentId as number, patch);
       setSaved("Saved."); await load(); onChanged?.();
@@ -54,6 +55,8 @@ export function Dashboard({ courseId, studentId, onChanged }: {
           <fieldset>
             <legend>Plan and language</legend>
             <div className="stack">
+              <label>Study goal <input value={goals} maxLength={300} placeholder="e.g. understand the derivations before my exam"
+                onChange={(e) => setGoals(e.target.value)} /></label>
               <label>Exam date <input type="date" value={exam} onChange={(e) => setExam(e.target.value)} /></label>
               <label>Study minutes per day{" "}
                 <input type="number" min={4} max={480} step={4} value={minutes} style={{ width: 90 }}
@@ -65,7 +68,7 @@ export function Dashboard({ courseId, studentId, onChanged }: {
                 </select>
               </label>
               <div>
-                <button onClick={() => void savePlan({ exam_date: exam || null })}>Save exam date</button>{" "}
+                <button onClick={() => void savePlan({ exam_date: exam || null, goals: goals.trim() })}>Save study plan</button>{" "}
                 {saved && <span role="status" className="muted">{saved}</span>}
               </div>
             </div>

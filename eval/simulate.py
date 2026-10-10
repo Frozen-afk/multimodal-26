@@ -430,10 +430,16 @@ def simulate(pool, models, settings, course_id: int, *, seeds, sessions: int = 5
                 comparisons[f"adaptive_minus_{base}"] = {
                     k: paired_difference(results["adaptive"], results[base], k, n_boot, bootstrap_seed)
                     for k in ("gain_per_session", "net_change_per_session", "repetition_rate", "rmse_p", "auc_p", "rmse_m")}
+    expected = sessions * per_session
+    coverage = {p: {"expected_per_student": expected,
+                    "min_served": min((len(r["attempts"]) for r in results[p]), default=0),
+                    "max_served": max((len(r["attempts"]) for r in results[p]), default=0),
+                    "students_short": sum(len(r["attempts"]) < expected for r in results[p])} for p in policies}
     return {"config": {"sessions": sessions, "per_session": per_session, "types": TYPES, "n_students": len(seeds),
                        "seeds": [seeds[0], seeds[-1]] if seeds else [], "bank_questions": size_before,
                        "concepts": len(concepts), "misconception_pool": len(bank.misconception_pool)},
-            "policies": summary, "comparisons": comparisons,
+            "policies": summary, "comparisons": comparisons, "coverage": coverage,
+            "comparisons_fully_covered": all(c["students_short"] == 0 for c in coverage.values()),
             "students": {p: [{k: v for k, v in r.items() if k != "snapshots"} for r in results[p]] for p in policies}}
 
 
@@ -453,6 +459,12 @@ def markdown(payload: dict) -> str:
     lines += ["## Policies (mean over students, 95% bootstrap CI)", "",
               common.md_table(["metric", *pols], [[label] + [common.fmt_ci(res["policies"][p].get(k)) for p in pols] for k, label in keys]), ""]
     if res["comparisons"]:
+        if not res.get("comparisons_fully_covered", True):
+            lines += ["", ("> **Coverage limitation:** at least one policy served fewer than the requested questions. "
+                      "Bank exhaustion or selection limits affect the comparison; this is not a matched-practice superiority result."), "",
+                      common.md_table(["policy", "expected/student", "min served", "max served", "students short"],
+                      [[p, c["expected_per_student"], c["min_served"], c["max_served"], c["students_short"]]
+                       for p, c in res["coverage"].items()])]
         lines += ["## Adaptive minus baseline (paired by seed)", "",
                   common.md_table(["metric", *res["comparisons"]], [[k] + [common.fmt_ci(c[k]) for c in res["comparisons"].values()]
                                                                       for k in next(iter(res["comparisons"].values()))]), "",

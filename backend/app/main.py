@@ -1,6 +1,6 @@
 """FastAPI app. Routes listed in SPEC.md §11. Thin: validate, call module, return.
 
-Routes: courses, sources (upload + file), taxonomy (rebuild, read), graph, jobs retry, chat, units, students
+Routes: courses, sources (upload + file), taxonomy (rebuild, read), graph, jobs retry, chat, voice input, units, students
 (+ intake, update), assessments, attempts, reports, unit images, dashboard, flashcards, taxonomy review (create a
 reviewed candidate version, activate or reject it), plus /health and /ready.
 `/health` says the process is up; `/ready` says the database answers, every migration is applied
@@ -12,8 +12,9 @@ import re
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
@@ -36,6 +37,8 @@ from app import (
     taxonomy_api,
     taxonomy_review,
     tutor,
+    visuals,
+    voice,
 )
 from app.assessment import bank, grading, report, selection
 from app.config import Settings
@@ -61,6 +64,7 @@ from app.models import (
     StudentOut,
     StudentUpdate,
     TaxonomyOut,
+    VisualOut,
 )
 
 log = logging.getLogger("api")
@@ -102,6 +106,8 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     scope: dict = {}
     student_id: int | None = None   # must be the caller's own student; omitted = the caller's student
+    voice_transcription_id: int | None = None   # provenance: the transcript this message was edited from (SPEC §10.7)
+    response_mode: Literal["brief", "deep"] = "brief"
 
 
 class UploadOut(BaseModel):
@@ -129,6 +135,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                         "are not shared between workers. Set it in production.")
         for line in devices.describe(s):   # uvicorn configures only its own loggers
             logging.getLogger("uvicorn.error").info(line)
+        voice.sweep_tmp(s)
         try:
             app.state.models = (models_factory or (lambda st, pool: Models(st, pool)))(s, app.state.pool)
             yield
@@ -154,6 +161,14 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     @app.exception_handler(sources.UploadError)
     def _upload_error(_r, e: sources.UploadError):
         return JSONResponse({"detail": e.detail}, status_code=e.status)
+
+    @app.exception_handler(voice.VoiceNotFound)
+    def _voice_404(_r, _e):
+        return JSONResponse({"detail": "transcription not found"}, status_code=404)
+
+    @app.exception_handler(voice.VoiceStateError)
+    def _voice_state(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=409)
 
     @app.exception_handler(LLMError)
     def _llm_error(_r, e):
@@ -633,10 +648,72 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
             student_id = _own_student(conn, request, body.student_id)
             _own_course(conn, request, body.course_id)
             answer = tutor.chat_turn(conn, request.app.state.models, request.app.state.settings, body.course_id,
-                                     body.message, body.scope, student_id)
+                                     body.message, body.scope, student_id, body.voice_transcription_id,
+                                     response_mode=body.response_mode)
             settings = request.app.state.settings
             answer.visual_available = bool(settings.image_base_url and settings.image_model)
+            answer.interactive_visuals = settings.interactive_visuals and not answer.refused
             return answer
+
+    # --- voice input (SPEC §10.7) -------------------------------------------------
+    @app.get("/voice/config")
+    def voice_config(request: Request) -> voice.VoiceConfig:
+        return voice.config(request.app.state.settings)
+
+    @app.post("/voice/transcriptions")
+    def create_transcription(request: Request, file: UploadFile = File(...), course_id: int = Form(...),
+                             language: voice.Language = Form("auto"), student_id: int | None = Form(None)):
+        """Store a recorded question and queue its transcription. 202 = queued; 200 = these bytes are already here."""
+        st = request.app.state
+        cap = st.settings.voice_max_mb * sources.MB
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > cap + sources.MB:
+            raise sources.UploadError(413, f"file exceeds the {st.settings.voice_max_mb} MB limit")
+        with st.pool.connection() as conn:
+            student_id = _own_student(conn, request, student_id)
+            _own_course(conn, request, course_id)
+        out, created = voice.create(st.pool, st.settings, course_id, student_id, language, file.content_type, file.file)
+        return JSONResponse(out.model_dump(mode="json"), status_code=202 if created else 200)
+
+    @app.get("/voice/transcriptions/pending")
+    def pending_transcription(course_id: int, request: Request, student_id: int | None = None) -> voice.VoiceOut | None:
+        """What a returning client restores: a transcription in flight, finished while it was away, or failed."""
+        with request.app.state.pool.connection() as conn:
+            sid = _own_student(conn, request, student_id)
+            _own_course(conn, request, course_id)
+            return voice.pending(conn, sid, course_id)
+
+    @app.get("/voice/transcriptions/{voice_id}")
+    def get_transcription(voice_id: int, request: Request) -> voice.VoiceOut:
+        with request.app.state.pool.connection() as conn:
+            return voice.get(conn, voice_id)
+
+    @app.post("/voice/transcriptions/{voice_id}/retry")
+    def retry_transcription(voice_id: int, request: Request) -> voice.VoiceOut:
+        with request.app.state.pool.connection() as conn:
+            return voice.retry(conn, voice_id)
+
+    @app.delete("/voice/transcriptions/{voice_id}")
+    def close_transcription(voice_id: int, request: Request) -> voice.VoiceOut:
+        """Cancel a queued, running or failed transcription, or mark a finished one as taken."""
+        st = request.app.state
+        with st.pool.connection() as conn:
+            return voice.close(conn, st.settings, voice_id)
+
+    @app.post("/answers/{answer_id}/interactive-visual")
+    def interactive_visual(answer_id: int, request: Request) -> VisualOut:
+        """The optional interactive visual of an answer (SPEC §8.3), asked for after the answer is shown. Generated,
+        validated and verified once, then served from `answer_visuals`."""
+        st = request.app.state
+        if not st.settings.interactive_visuals:
+            raise HTTPException(404, "interactive visuals are disabled")
+        with st.pool.connection() as conn:
+            if not _owns_answer(conn, request, answer_id):
+                raise HTTPException(404, "answer not found")
+            try:
+                return visuals.create(conn, st.models, st.settings, answer_id)
+            except visuals.VisualNotFound as e:
+                raise HTTPException(404, "answer not found") from e
 
     @app.post("/answers/{answer_id}/visual")
     def generate_visual(answer_id: int, request: Request) -> imagegen.GeneratedVisual:

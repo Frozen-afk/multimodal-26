@@ -13,11 +13,12 @@ update, so translation cannot change retrieval, citations, grading or learner st
 knowledge never feeds back into answers."""
 
 import logging
+import time
 from datetime import UTC, datetime
 
 import psycopg
 
-from app import courses, grounding, learner, retrieval, students, translate
+from app import courses, grounding, learner, retrieval, students, translate, tutor_context
 from app.assessment import bank, selection
 from app.config import Settings
 from app.llm import LLMError, Models
@@ -34,8 +35,8 @@ class ChatNotAllowed(Exception):
 
 
 def can_chat(conn: psycopg.Connection, course: dict) -> bool:
-    """SPEC §3.2 table: chat needs a serving state (an active taxonomy version)."""
-    return course["state"] in courses.CHAT_STATES
+    """Chat needs indexed evidence, not a completed concept map or question bank."""
+    return courses.readiness(conn, course)["chat_ready"]
 
 
 def default_student(conn: psycopg.Connection) -> int:
@@ -56,28 +57,49 @@ def _history(conn: psycopg.Connection, student_id: int, course_id: int) -> list[
 
 
 def chat_turn(conn: psycopg.Connection, models: Models, settings: Settings, course_id: int, message: str,
-              scope: dict | None = None, student_id: int | None = None) -> Answer:
+              scope: dict | None = None, student_id: int | None = None,
+              voice_transcription_id: int | None = None, *, response_mode: str = "brief") -> Answer:
+    started = time.monotonic()
     course = courses.get_course(conn, course_id)
     if not can_chat(conn, course):
-        raise ChatNotAllowed(f"course is {course['state']}; chat needs an active taxonomy")
+        raise ChatNotAllowed(f"course is {course['state']}; chat needs at least one fully indexed source")
+    if response_mode not in ("brief", "deep"):
+        raise ValueError("response_mode must be brief or deep")
     student_id = student_id or default_student(conn)
     hist = _history(conn, student_id, course_id)
-    conn.execute("INSERT INTO chat_messages (student_id, course_id, role, text) VALUES (%s, %s, 'user', %s)",
-                 (student_id, course_id, message))
+    # Provenance only (SPEC §10.7): the transcript this message started from, if it is this student's in this course.
+    conn.execute(
+        """INSERT INTO chat_messages (student_id, course_id, role, text, voice_transcription_id)
+           VALUES (%s, %s, 'user', %s, (SELECT id FROM voice_transcriptions
+                                         WHERE id = %s AND student_id = %s AND course_id = %s))""",
+        (student_id, course_id, message, voice_transcription_id, student_id, course_id))
     found = retrieval.search(conn, models, settings, message, course_id, scope, enrich=settings.tutor_enrichment)
-    ans = grounding.answer(conn, models, settings, message, found, hist)
+    retrieved = time.monotonic()
+    context = tutor_context.build(conn, settings, student_id, course, list(found.unit_ids))
+    ans = grounding.answer(conn, models, settings, message, found, hist, learner_context=context,
+                           response_mode=response_mode)
+    grounded = time.monotonic()
     conn.execute("INSERT INTO chat_messages (student_id, course_id, role, answer_id) VALUES (%s, %s, 'assistant', %s)",
                  (student_id, course_id, ans.answer_id))
     if not ans.refused:
         _learn(conn, models, settings, course, student_id, ans)
+        learned = time.monotonic()
         if students.get_student(conn, student_id).language == "hi":
             translate.translate_answer(conn, models, ans)
+    else:
+        learned = grounded
+    ended = time.monotonic()
+    log.info("chat_timing course=%s retrieval_ms=%d grounding_ms=%d learning_ms=%d translation_ms=%d total_ms=%d",
+             course_id, round((retrieved - started) * 1000), round((grounded - retrieved) * 1000),
+             round((learned - grounded) * 1000), round((ended - learned) * 1000), round((ended - started) * 1000))
     return ans
 
 
 def _learn(conn: psycopg.Connection, models: Models, settings: Settings, course: dict, student_id: int,
            ans: Answer) -> None:
     """Passive exposure on the concepts of the cited units, then one micro-check on the main one."""
+    if course["active_taxonomy_version_id"] is None:
+        return
     mass: dict[int, float] = {}
     order: dict[int, int] = {}
     role: dict[int, int] = {}                        # best role of the concept's tags (definition first)

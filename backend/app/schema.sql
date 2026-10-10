@@ -149,6 +149,19 @@ CREATE TABLE public.answer_claims (
     CONSTRAINT answer_claims_verdict_check CHECK ((verdict = ANY (ARRAY['supported'::text, 'partial'::text, 'unsupported'::text, 'contradicted'::text])))
 );
 
+CREATE TABLE public.answer_visuals (
+    answer_id integer NOT NULL,
+    status text NOT NULL,
+    reason text,
+    spec jsonb,
+    generator_run_id bigint NOT NULL,
+    verification_id integer,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT answer_visuals_check CHECK (((status = 'ready'::text) = (spec IS NOT NULL))),
+    CONSTRAINT answer_visuals_check1 CHECK (((status <> 'ready'::text) OR (verification_id IS NOT NULL))),
+    CONSTRAINT answer_visuals_status_check CHECK ((status = ANY (ARRAY['ready'::text, 'none'::text, 'static_fallback'::text, 'failed'::text])))
+);
+
 CREATE TABLE public.answers (
     id integer NOT NULL,
     retrieval_id bigint NOT NULL,
@@ -239,9 +252,11 @@ CREATE TABLE public.chat_messages (
     text text,
     answer_id integer,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    voice_transcription_id integer,
     CONSTRAINT chat_messages_check CHECK (((role = 'user'::text) = ((text IS NOT NULL) AND (answer_id IS NULL)))),
     CONSTRAINT chat_messages_check1 CHECK (((role = 'assistant'::text) = ((answer_id IS NOT NULL) AND (text IS NULL)))),
-    CONSTRAINT chat_messages_role_check CHECK ((role = ANY (ARRAY['user'::text, 'assistant'::text])))
+    CONSTRAINT chat_messages_role_check CHECK ((role = ANY (ARRAY['user'::text, 'assistant'::text]))),
+    CONSTRAINT chat_messages_voice_check CHECK (((voice_transcription_id IS NULL) OR (role = 'user'::text)))
 );
 
 CREATE SEQUENCE public.chat_messages_id_seq
@@ -473,7 +488,7 @@ CREATE TABLE public.jobs (
     CONSTRAINT jobs_check1 CHECK ((attempts <= max_attempts)),
     CONSTRAINT jobs_check2 CHECK (((kind <> 'ingest_source'::text) OR (source_id IS NOT NULL))),
     CONSTRAINT jobs_check3 CHECK (((kind <> ALL (ARRAY['activate_taxonomy'::text, 'fill_bank'::text])) OR (taxonomy_version_id IS NOT NULL))),
-    CONSTRAINT jobs_kind_check CHECK ((kind = ANY (ARRAY['ingest_source'::text, 'crosslink'::text, 'build_taxonomy'::text, 'activate_taxonomy'::text, 'fill_bank'::text]))),
+    CONSTRAINT jobs_kind_check CHECK ((kind = ANY (ARRAY['ingest_source'::text, 'crosslink'::text, 'build_taxonomy'::text, 'activate_taxonomy'::text, 'fill_bank'::text, 'transcribe_voice'::text]))),
     CONSTRAINT jobs_max_attempts_check CHECK ((max_attempts > 0)),
     CONSTRAINT jobs_progress_check CHECK (((progress >= (0)::double precision) AND (progress <= (1)::double precision))),
     CONSTRAINT jobs_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'running'::text, 'succeeded'::text, 'dead'::text, 'cancelled'::text])))
@@ -947,7 +962,7 @@ END) STORED,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT verifications_check CHECK ((generator_run_id IS DISTINCT FROM verifier_run_id)),
     CONSTRAINT verifications_check1 CHECK ((num_nulls(generator_run_id, generator_model_id, generator_family) = ANY (ARRAY[0, 3]))),
-    CONSTRAINT verifications_target_kind_check CHECK ((target_kind = ANY (ARRAY['question'::text, 'answer_claims'::text, 'prereq_edges'::text, 'enriched_claims'::text])))
+    CONSTRAINT verifications_target_kind_check CHECK ((target_kind = ANY (ARRAY['question'::text, 'answer_claims'::text, 'prereq_edges'::text, 'enriched_claims'::text, 'interactive_visual'::text])))
 );
 
 CREATE SEQUENCE public.verifications_id_seq
@@ -959,6 +974,40 @@ CREATE SEQUENCE public.verifications_id_seq
     CACHE 1;
 
 ALTER SEQUENCE public.verifications_id_seq OWNED BY public.verifications.id;
+
+CREATE TABLE public.voice_transcriptions (
+    id integer NOT NULL,
+    student_id integer NOT NULL,
+    course_id integer NOT NULL,
+    job_id bigint NOT NULL,
+    audio_path text,
+    mime text NOT NULL,
+    sha256 text NOT NULL,
+    bytes bigint NOT NULL,
+    duration_seconds real NOT NULL,
+    requested_language text NOT NULL,
+    detected_language text,
+    asr_model_id integer,
+    transcript text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    finished_at timestamp with time zone,
+    audio_deleted_at timestamp with time zone,
+    acknowledged_at timestamp with time zone,
+    CONSTRAINT voice_transcriptions_bytes_check CHECK ((bytes > 0)),
+    CONSTRAINT voice_transcriptions_check CHECK (((audio_path IS NULL) = (audio_deleted_at IS NOT NULL))),
+    CONSTRAINT voice_transcriptions_duration_seconds_check CHECK ((duration_seconds > (0)::double precision)),
+    CONSTRAINT voice_transcriptions_requested_language_check CHECK ((requested_language = ANY (ARRAY['auto'::text, 'en'::text, 'hi'::text])))
+);
+
+CREATE SEQUENCE public.voice_transcriptions_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.voice_transcriptions_id_seq OWNED BY public.voice_transcriptions.id;
 
 ALTER TABLE ONLY public.answers ALTER COLUMN id SET DEFAULT nextval('public.answers_id_seq'::regclass);
 
@@ -1008,8 +1057,13 @@ ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_
 
 ALTER TABLE ONLY public.verifications ALTER COLUMN id SET DEFAULT nextval('public.verifications_id_seq'::regclass);
 
+ALTER TABLE ONLY public.voice_transcriptions ALTER COLUMN id SET DEFAULT nextval('public.voice_transcriptions_id_seq'::regclass);
+
 ALTER TABLE ONLY public.answer_claims
     ADD CONSTRAINT answer_claims_pkey PRIMARY KEY (answer_id, idx);
+
+ALTER TABLE ONLY public.answer_visuals
+    ADD CONSTRAINT answer_visuals_pkey PRIMARY KEY (answer_id);
 
 ALTER TABLE ONLY public.answers
     ADD CONSTRAINT answers_pkey PRIMARY KEY (id);
@@ -1173,6 +1227,12 @@ ALTER TABLE ONLY public.users
 ALTER TABLE ONLY public.verifications
     ADD CONSTRAINT verifications_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.voice_transcriptions
+    ADD CONSTRAINT voice_transcriptions_job_id_key UNIQUE (job_id);
+
+ALTER TABLE ONLY public.voice_transcriptions
+    ADD CONSTRAINT voice_transcriptions_pkey PRIMARY KEY (id);
+
 CREATE INDEX attempts_assessment ON public.attempts USING btree (assessment_id, id);
 
 CREATE INDEX attempts_student ON public.attempts USING btree (student_id, question_id);
@@ -1219,7 +1279,11 @@ CREATE INDEX unit_concepts_concept ON public.unit_concepts USING btree (concept_
 
 CREATE INDEX unit_links_b ON public.unit_links USING btree (unit_b);
 
+CREATE INDEX voice_transcriptions_owner ON public.voice_transcriptions USING btree (student_id, course_id, id DESC);
+
 CREATE TRIGGER answer_claims_append_only BEFORE UPDATE ON public.answer_claims FOR EACH ROW EXECUTE FUNCTION public.forbid_update();
+
+CREATE TRIGGER answer_visuals_append_only BEFORE UPDATE ON public.answer_visuals FOR EACH ROW EXECUTE FUNCTION public.forbid_update();
 
 CREATE TRIGGER claim_citations_append_only BEFORE UPDATE ON public.claim_citations FOR EACH ROW EXECUTE FUNCTION public.forbid_update();
 
@@ -1254,6 +1318,15 @@ ALTER TABLE ONLY public.answer_claims
 
 ALTER TABLE ONLY public.answer_claims
     ADD CONSTRAINT answer_claims_enrichment_verification_id_fkey FOREIGN KEY (enrichment_verification_id) REFERENCES public.verifications(id);
+
+ALTER TABLE ONLY public.answer_visuals
+    ADD CONSTRAINT answer_visuals_answer_id_fkey FOREIGN KEY (answer_id) REFERENCES public.answers(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.answer_visuals
+    ADD CONSTRAINT answer_visuals_generator_run_id_fkey FOREIGN KEY (generator_run_id) REFERENCES public.model_runs(id);
+
+ALTER TABLE ONLY public.answer_visuals
+    ADD CONSTRAINT answer_visuals_verification_id_fkey FOREIGN KEY (verification_id) REFERENCES public.verifications(id);
 
 ALTER TABLE ONLY public.answers
     ADD CONSTRAINT answers_generator_run_id_fkey FOREIGN KEY (generator_run_id) REFERENCES public.model_runs(id);
@@ -1302,6 +1375,9 @@ ALTER TABLE ONLY public.chat_messages
 
 ALTER TABLE ONLY public.chat_messages
     ADD CONSTRAINT chat_messages_student_id_fkey FOREIGN KEY (student_id) REFERENCES public.students(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.chat_messages
+    ADD CONSTRAINT chat_messages_voice_transcription_id_fkey FOREIGN KEY (voice_transcription_id) REFERENCES public.voice_transcriptions(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.claim_citations
     ADD CONSTRAINT claim_citations_answer_id_claim_idx_fkey FOREIGN KEY (answer_id, claim_idx) REFERENCES public.answer_claims(answer_id, idx) ON DELETE CASCADE;
@@ -1554,6 +1630,18 @@ ALTER TABLE ONLY public.verifications
 
 ALTER TABLE ONLY public.verifications
     ADD CONSTRAINT verifications_verifier_run_id_verifier_model_id_fkey FOREIGN KEY (verifier_run_id, verifier_model_id) REFERENCES public.model_runs(id, model_id);
+
+ALTER TABLE ONLY public.voice_transcriptions
+    ADD CONSTRAINT voice_transcriptions_asr_model_id_fkey FOREIGN KEY (asr_model_id) REFERENCES public.model_configs(id);
+
+ALTER TABLE ONLY public.voice_transcriptions
+    ADD CONSTRAINT voice_transcriptions_course_id_fkey FOREIGN KEY (course_id) REFERENCES public.courses(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.voice_transcriptions
+    ADD CONSTRAINT voice_transcriptions_job_id_fkey FOREIGN KEY (job_id) REFERENCES public.jobs(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.voice_transcriptions
+    ADD CONSTRAINT voice_transcriptions_student_id_fkey FOREIGN KEY (student_id) REFERENCES public.students(id) ON DELETE CASCADE;
 
 INSERT INTO public.course_state_transitions VALUES ('created', 'ingesting');
 INSERT INTO public.course_state_transitions VALUES ('ingesting', 'building_taxonomy');

@@ -214,7 +214,7 @@ def _bury(conn: psycopg.Connection, job: dict, error: str) -> None:
     reason = f"job_dead:{job['id']}"
     if course["state"] in FIRST_BUILD_STATES and STAGE_STATE.get(job["kind"]) == course["state"]:
         courses.transition(conn, course["id"], "failed", reason, from_state=course["state"], job_id=job["id"])
-    elif course["state"] == "updating":
+    elif course["state"] == "updating" and job["kind"] in STAGE_STATE:   # not a job outside the pipeline (transcribe_voice)
         # Old version keeps serving; the version being built is abandoned.
         conn.execute(
             """UPDATE taxonomy_versions SET status = 'failed'

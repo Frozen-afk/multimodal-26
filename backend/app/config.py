@@ -24,10 +24,10 @@ PROMPT_NAMES = (
     "verify_prereqs", "answer", "verify_claims", "sufficiency", "gen_question",
     "blind_answer", "mark_keypoints", "pick_misconception", "describe_figure",
     "translate", "judge_relevance", "classify_query", "tutor_answer", "verify_enrichment",
-    "repair_lesson", "repair_equation",
+    "repair_lesson", "repair_equation", "interactive_visual", "verify_visual",
 )
 # Pinned version per prompt unless PROMPT_VERSIONS says otherwise. A template edit is a new file and a bump here.
-DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 3}
+DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 4}
 # Where `node_modules/katex` lives: the frontend's own copy, so the server and the browser parse with one KaTeX.
 DEFAULT_KATEX_DIR = str(Path(__file__).resolve().parents[2] / "frontend")
 
@@ -97,6 +97,8 @@ class Settings(BaseSettings):
     # Ollama context window and output cap in tokens; a role overrides them with GEN__NUM_CTX, GEN__NUM_PREDICT, ...
     llm_num_ctx: int = 8192
     llm_num_predict: int = 4096
+    # Ollama request-level residency (for example "5m"). Unset preserves the server policy; tune after measuring VRAM.
+    llm_keep_alive: str | None = None
 
     # Optional local image server; scripts/image_server.py exposes an OpenAI-compatible image endpoint.
     # Generated visuals are separate illustrations; they never become citations or retrieval evidence.
@@ -141,6 +143,11 @@ class Settings(BaseSettings):
     # package is missing the formulas are sent unchecked and the browser validates them.
     katex_dir: str = DEFAULT_KATEX_DIR
 
+    # Interactive visuals (SPEC §8.3): after a chat answer is shown, the client asks for one optional typed visual built
+    # from its verified claims (one generator and one verifier call). false = never generated; the static image path
+    # (IMAGE_*) is then offered as before.
+    interactive_visuals: bool = True
+
     # Thresholds: use provisional values only when no calibrated row exists and
     # this flag is on. Every use records the threshold row id (SPEC §2.3).
     allow_provisional_thresholds: bool = False
@@ -173,6 +180,12 @@ class Settings(BaseSettings):
     extract_figures: bool = True
     max_video_seconds: int = 4 * 3600
     conversion_timeout_seconds: int = 300
+
+    # Voice input for tutor chat (SPEC §10.7): limits of one recorded question, and whether the raw audio is deleted
+    # once it is transcribed (the transcript and its provenance are kept either way).
+    voice_max_seconds: int = 180
+    voice_max_mb: int = 25
+    voice_delete_audio: bool = True
 
     # Durable jobs (SPEC §5.0).
     job_lease_seconds: int = 120
@@ -217,6 +230,9 @@ class Settings(BaseSettings):
         missing = set(PROMPT_NAMES) - set(self.prompt_versions)
         if missing:
             raise ValueError(f"PROMPT_VERSIONS missing: {sorted(missing)}")
+        if self.tutor_enrichment and self.prompt_versions["tutor_answer"] < 4:
+            raise ValueError("learner-aware brief/deep tutoring requires tutor_answer v4; "
+                             "run python scripts/upgrade_tutor_config.py before restarting")
         same_model = (self.gen.name, self.gen.version) == (self.verify.name, self.verify.version)
         if self.verify_min_level >= VerificationLevel.CROSS_MODEL and same_model:
             raise ValueError("VERIFY is the same model as GEN but VERIFY_MIN_LEVEL requires cross_model")
@@ -225,6 +241,8 @@ class Settings(BaseSettings):
         own = [r.upper() for r in ("gen", "verify", "vlm", "judge") if (sp := getattr(self, r)) and sp.base_url]
         if own and self.llm_provider != "ollama":
             raise ValueError(f"{own[0]}__BASE_URL needs LLM_PROVIDER=ollama; other providers use LLM_BASE_URL for every role")
+        if self.voice_max_seconds < 1 or self.voice_max_mb < 1:
+            raise ValueError("VOICE_MAX_SECONDS and VOICE_MAX_MB must be at least 1")
         if not 0 < self.job_heartbeat_seconds * 2 <= self.job_lease_seconds:
             raise ValueError("JOB_HEARTBEAT_SECONDS must be at most half of JOB_LEASE_SECONDS")
         for lo, hi in (self.concept_count_range, self.topic_count_range):

@@ -6,12 +6,16 @@ tutor adds general knowledge in a separate, clearly labelled, uncited block. A t
 broad one an explanation from first principles with typed equations and walkthroughs of course figures. It also builds a versioned concept map with prerequisites, quizzes from a
 verified question bank, models what the student knows, and shows a dashboard with a revision schedule. Quizzes, grading, the learner model and evaluation use course material only.
 
-For the shared RTX PRO 5000 Blackwell machine and the Qwen3.6/Gemma 4 model
-profile, follow [the GPU deployment guide](docs/gpu-deployment.md). This is the
+For the shared RTX PRO 5000 Blackwell machine without sudo, follow the
+[home-directory GPU deployment guide](docs/home-gpu.md). Docker installations can use the
+[container GPU guide](docs/gpu-deployment.md). This is the
 active `backend/` and `frontend/` application after merging `frozen`.
 
-**Status.** All six slices are implemented. **Nothing has been validated with the real model stack yet**: every step marked
-**[pending validation]** below has not been run for real. Design: [SPEC.md](SPEC.md). Progress and verification record: [PROGRESS.md](PROGRESS.md).
+**Status.** All six slices are implemented. The shared GPU's model smoke checks and initial PDF/chat flow have run;
+quality evaluation and threshold calibration remain open. The tutor reads relevant learner evidence, defaults to brief
+answers with a deep option, and opens once a source is indexed. See [the Track D release runbook](docs/track-d-release.md)
+for real-course evaluation and the demo requirements. Older sections below still mark the original laptop/Kaggle
+validation plan as pending. Design: [SPEC.md](SPEC.md). Progress and verification record: [PROGRESS.md](PROGRESS.md).
 Everything still required for a validated release: [NEEDED.md](NEEDED.md). Internals, evaluation methods, demo script: [docs/](docs/)
 ([development.md](docs/development.md), [evaluation.md](docs/evaluation.md), [demo.md](docs/demo.md)).
 
@@ -27,7 +31,7 @@ Every command below runs from the repository root. Steps marked **[checked]** we
 | PostgreSQL | 16 with `pgvector` | Docker image or your own |
 | Ollama | current | serves the LLM, vision and embedding models |
 | LibreOffice (`soffice`) | any recent | only for `.pptx` decks |
-| FFmpeg (`ffmpeg`, `ffprobe`) | any recent | only for video |
+| FFmpeg (`ffmpeg`, `ffprobe`) | any recent | only for video and for voice input in chat (`ffprobe` on the API host) |
 
 System packages **[not checked]**: Fedora `sudo dnf install ffmpeg libreoffice-impress` (ffmpeg comes from RPM Fusion; Hindi text needs
 `google-noto-sans-devanagari-fonts`); Debian/Ubuntu `sudo apt install ffmpeg libreoffice-impress fonts-noto`. Check with `soffice --version && ffmpeg -version && ffprobe -version`.
@@ -89,7 +93,9 @@ cp .env.example .env             # at the repository root; the API, worker, smok
 | `VERIFY_MIN_LEVEL` | 1 self, 2 cross-model (default), 3 cross-family; startup fails if GEN/VERIFY cannot meet it |
 | `TUTOR_ENRICHMENT` | `true` (default): chat classifies each question and may add general knowledge, separately and uncited (section 8). `false`: strict course-only chat. Never affects quizzes, grading, the learner model or evaluation |
 | `KATEX_DIR` | directory whose `node_modules/katex` validates tutor formulas on the server (default: `frontend/`, so `npm ci` there is enough). Without `node` or the package the formulas are sent unchecked and validated in the browser only |
+| `INTERACTIVE_VISUALS` | `true` (default): after each answered chat question the client asks for one optional interactive visual (one generator and one verifier call; section 8). `false`: never generated |
 | `ALLOW_OUTSIDE_KNOWLEDGE`, `ALLOW_PROVISIONAL_THRESHOLDS` | both `false` by default; the first applies to strict answers only; the second shows a warning in `/ready`, the logs and evaluation results |
+| `VOICE_MAX_SECONDS`, `VOICE_MAX_MB`, `VOICE_DELETE_AUDIO` | voice input in chat: longest recording (180 s), largest upload (25 MB), and whether the raw audio is deleted once it is transcribed (`true`). `false` keeps it under `DATA_DIR/{course}/voice/` |
 | `EXTRACT_FIGURES`, `MAX_VIDEO_SECONDS`, `CONVERSION_TIMEOUT_SECONDS`, `BANK_*`, `JOB_*`, `PROMPT_VERSIONS`, `LEARNER_PARAMS_VERSION` | tuning; see the comments in `.env.example` |
 
 Unknown keys in `.env` stop startup (a typo cannot be silently ignored).
@@ -139,7 +145,8 @@ curl -s localhost:8000/ready         # 200 only if the database, all migrations 
 ```
 
 `/ready` returns 503 with `components.embedding: "unavailable: ..."` while `bge-m3` is missing or Ollama is down **[checked]**; the worker logs the same at start.
-For a production-style frontend: `cd frontend && npm run build` (output `frontend/dist`, served by any static server with `/api` proxied to the API; not wired up here).
+For the no-sudo GPU demo, `python scripts/home_gpu.py restart` builds and serves `frontend/dist` with `/api` proxied to
+the API (see [home-directory deployment](docs/home-gpu.md)).
 There is no authentication; do not expose the API publicly.
 
 ## 8. First use **[pending validation with real models]**
@@ -162,8 +169,14 @@ There is no authentication; do not expose the API publicly.
    **Equations** are typed blocks (the formula, what it says in plain words, the meaning of each symbol), validated with KaTeX on the server and in the browser; a
    formula that cannot be made valid is replaced by its explanation. **Reading the diagram** explains a figure of your course beside its stored image.
    **Course diagrams and citations** lists the other course figures that belong to the answer (the stored image with its file and page; the caption is marked as an AI description) and every citation.
-   With the optional local image server configured, **Generate visual** creates one cached AI illustration from the shown, verified course claims. It is labelled as an illustration and links back to its supporting course passages; setup is in [docs/gpu-deployment.md](docs/gpu-deployment.md#generated-learning-visuals).
+   **Interactive visual [pending validation: no real model or browser run yet].** After the answer is shown, the tutor may attach one interactive visual built from the verified sentences of that answer: a labelled diagram, flowchart, state diagram, comparison table, timeline, plot, truth table, graph or circuit, slider demonstration, step-by-step simulation, toggle comparison, expandable explanation, or a figure of your course with its parts. The model only fills a typed specification; it writes no HTML, CSS, script or link. Code validates the specification (limits, plain text, approved operators for every calculation), a second model checks it against the answer, and a fixed set of components renders it. Each visual has a text version, works from the keyboard, keeps the course citations of its parts, marks general knowledge separately, and changes nothing outside itself: it never affects mastery, quizzes or grading. If no visual would help, none is shown. `INTERACTIVE_VISUALS=false` switches it off.
+   The static illustration is now a fallback: with the optional local image server configured, **Generate visual** is offered only when the tutor finds that a picture would help but no interactive component can show it (or when interactive visuals are off). It creates one cached AI illustration from the shown, verified course claims, labelled as an illustration and linked to its supporting course passages; setup is in [docs/gpu-deployment.md](docs/gpu-deployment.md#generated-learning-visuals).
    General knowledge is shown only after a second model has checked it as factually correct; a block it cannot confirm is dropped. It never gets a course citation and never changes mastery, quizzes or grading. If the question cannot be classified (model error, timeout, invalid reply), that question is answered in strict course-only mode. With `TUTOR_ENRICHMENT=false` chat is strict: a question the material does not answer is refused with the nearest material.
+   **Voice input [pending validation: no real microphone, browser or Whisper run yet].** *Speak* above the question box records a question (pause, resume, stop,
+   re-record, cancel; at most `VOICE_MAX_SECONDS`). Choose *Detect language*, *English* or *हिन्दी*, listen to the recording if you like, then *Transcribe*. The worker
+   transcribes it with the `ASR__*` faster-whisper model and the text appears in the question box, where you can edit it; nothing is sent until you press *Ask*.
+   A transcription keeps running if you leave the page and is restored when you come back. The browser needs microphone permission and an `https` or `localhost`
+   page; the worker must be running. Voice input never changes mastery, quizzes or grading.
 3. **Course library**: follow overall preparation across ingestion, taxonomy and question-bank fill; rename or delete a course, or remove and restore PDFs. A queued PDF can be removed before ingestion starts. Removed PDFs stop contributing to new answers while older citations keep working. A new PDF triggers a taxonomy refresh after ingestion.
 4. **Quiz**: pick *diagnostic*, *quiz* or *exam*, a scope and a count, *Start*, answer; feedback cites the source and names misconceptions; *See the report*. The app keeps one quiet learner profile for practice history.
 5. **Dashboard**: mastery and confidence per topic, revision schedule, recent reports; also Flashcards, Course map and Review (rename, merge or split concepts, then activate).
@@ -215,10 +228,13 @@ named judge; otherwise it is marked `PENDING real-model evaluation` and must not
 | An equation block shows only its explanation, no formula | the LaTeX could not be parsed by KaTeX, also after one repair (`answers.lesson` → the block's `status` is `fallback`), or the browser rejected an `unchecked` one. See NEEDED D4 |
 | API log `equations not validated (the browser validates them)` | `node` or `KATEX_DIR/node_modules/katex` is missing: run `npm ci` in `frontend/` or set `KATEX_DIR`. Check with `python -m app.mathcheck '\frac{a}{b}'` (from `backend/`) |
 | A sentence shows raw `$...$` text or red LaTeX source | the model wrote a formula inside a sentence instead of an equation block; KaTeX could not parse it and shows its source on purpose. See NEEDED D4 |
-| `PROMPT_VERSIONS missing: [...]` | an older `.env`: `PROMPT_VERSIONS` must name every prompt. Since the lesson model: `"tutor_answer":3,"repair_lesson":1,"repair_equation":1` (see `.env.example`) |
+| `PROMPT_VERSIONS missing: [...]` or old tutor pin | run `python scripts/upgrade_tutor_config.py`, then restart; the learner-aware tutor uses `tutor_answer` v4 |
 | The "Additional explanation" box is missing from an answer | every general-knowledge block is checked by the verifier and dropped unless it is confirmed; the reason is in `answer_claims.enrichment_verdict`. If the verifier call itself failed, the API log says `enrichment check failed` |
 | Chat answers are course-only although `TUTOR_ENRICHMENT=true` | the question classification failed (log: `query classification failed`; `retrievals.evidence.classification = 'failed'`), so that question was answered in strict mode |
 | `output invalid after retry` | the model broke the JSON schema twice; that item fails closed (refused or dropped, never accepted) or its job retries. Try `STRUCTURED_OUTPUT=json` or a larger model |
+| *Speak* says the browser cannot record | the page is not `https`/`localhost`, or the browser has no `MediaRecorder`; microphone blocked: allow it in the site settings |
+| Voice upload 503 `ffprobe is missing` / 415 / 422 | install FFmpeg on the API host; 415 = a container other than WebM, Ogg or MP4; 422 = not audio-only, shorter than 0.3 s or longer than `VOICE_MAX_SECONDS` |
+| "Waiting for the transcriber…" does not end | no worker is running, or it is busy; the first transcription also loads (or downloads) the Whisper model. A `.en` model cannot transcribe Hindi |
 | Job `dead` | read `last_error` in the Upload tab, fix, press *Retry* (or `POST /jobs/{id}/retry`) |
 | `refused: no judge model configured` | expected until `JUDGE__*` is set (section 9) |
 | `extension "vector" is not available` | use the `pgvector/pgvector:pg16` image or install pgvector for PostgreSQL 16 |

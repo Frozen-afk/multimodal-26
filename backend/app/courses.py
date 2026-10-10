@@ -58,10 +58,12 @@ def get_course(conn: psycopg.Connection, course_id: int, *, lock: bool = False) 
 
 
 def active_jobs(conn: psycopg.Connection, course_id: int) -> list[dict]:
-    """Lock claimable/running jobs without waiting behind a worker's fenced transaction."""
+    """Lock claimable/running pipeline jobs without waiting behind a worker's fenced transaction.
+    A `transcribe_voice` job (SPEC §10.7) is a learner's chat input, not course work, and is not listed."""
     try:
         with conn.transaction():
             return conn.execute("SELECT id, kind, status, source_id FROM jobs WHERE course_id = %s"
+                                " AND kind <> 'transcribe_voice'"
                                 " AND status IN ('queued', 'running') ORDER BY id FOR UPDATE NOWAIT",
                                 (course_id,)).fetchall()
     except errors.LockNotAvailable as e:
@@ -135,6 +137,20 @@ def pipeline_progress(state: str, sources: list[SourceOut], course_jobs: list[Jo
     return min(0.99, 0.60 * ingest)
 
 
+def readiness(conn: psycopg.Connection, course: dict) -> dict[str, bool]:
+    """Serving capabilities are independent of bulk preparation progress."""
+    if course["state"] == "archived":
+        return {"chat_ready": False, "practice_ready": False, "map_ready": False}
+    indexed = conn.execute(
+        """SELECT EXISTS (SELECT 1 FROM sources s JOIN content_units u ON u.source_id = s.id
+           WHERE s.course_id = %s AND s.state = 'ready' AND s.retired_at IS NULL
+                 AND u.retired_at IS NULL AND u.origin IN ('source', 'derived') AND u.embedding IS NOT NULL) AS ready""",
+        (course["id"],)).fetchone()["ready"]
+    mapped = course["active_taxonomy_version_id"] is not None
+    return {"chat_ready": indexed, "practice_ready": mapped and course["state"] in ASSESSMENT_STATES,
+            "map_ready": mapped}
+
+
 def course_out(conn: psycopg.Connection, course_id: int) -> CourseOut:
     """CourseOut for GET /courses/{id}: state, sources with their latest ingest job, active-version warnings."""
     course = get_course(conn, course_id)
@@ -157,9 +173,10 @@ def course_out(conn: psycopg.Connection, course_id: int) -> CourseOut:
         if r["job_id"] else None) for r in rows]
     course_jobs = conn.execute(
         "SELECT id, kind, status, progress, attempts, max_attempts, last_error FROM jobs"
-        " WHERE course_id = %s AND source_id IS NULL AND status IN ('queued', 'running', 'dead') ORDER BY id",
+        " WHERE course_id = %s AND source_id IS NULL AND kind <> 'transcribe_voice'"
+        " AND status IN ('queued', 'running', 'dead') ORDER BY id",
         (course_id,)).fetchall()
-    return CourseOut(id=course["id"], name=course["name"], state=course["state"],
+    return CourseOut(id=course["id"], name=course["name"], state=course["state"], **readiness(conn, course),
                      progress=pipeline_progress(course["state"], sources, [JobOut(**j) for j in course_jobs]),
                      active_taxonomy_version=version,
                      taxonomy_warnings=warnings, sources=sources, jobs=[JobOut(**j) for j in course_jobs])

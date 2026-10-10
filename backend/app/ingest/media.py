@@ -9,6 +9,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -54,7 +55,9 @@ class Prober(Protocol):
 
 
 class Transcriber(Protocol):
-    def transcribe(self, path: Path) -> Transcript: ...
+    def transcribe(self, path: Path, language: str | None = None,
+                   progress: Callable[[float], None] | None = None) -> Transcript:
+        """`language`: an ISO code to force, None = detect. `progress` gets 0..1 as segments are decoded."""
 
 
 class SceneDetector(Protocol):
@@ -116,13 +119,38 @@ class FfprobeProber:
             raise MediaError("ffprobe output has no duration") from e
 
 
+def probe_audio(path: Path, timeout: float = 60) -> MediaInfo:
+    """ffprobe of a short recording. A MediaRecorder WebM or Ogg file has no duration in its header, so when the
+    container gives none the audio packets are read and the end of the last one is the duration."""
+    r = _run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)], timeout)
+    if r.returncode != 0:
+        raise MediaError(f"ffprobe rejected the file: {r.stderr.decode(errors='replace')[:200]}")
+    try:
+        info = json.loads(r.stdout)
+        kinds = {s.get("codec_type") for s in info.get("streams", [])}
+        duration = float(info.get("format", {}).get("duration") or 0)
+    except (ValueError, TypeError, AttributeError):
+        kinds, duration = set(), 0.0
+    if "audio" in kinds and duration <= 0:
+        r = _run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time,duration_time",
+                  "-of", "csv=p=0", str(path)], timeout)
+        for line in reversed(r.stdout.decode(errors="replace").split()):
+            try:
+                duration = sum(float(x) for x in line.split(",") if x and x != "N/A")
+                break
+            except ValueError:
+                continue
+    return MediaInfo(duration, "video" in kinds, "audio" in kinds)
+
+
 class WhisperTranscriber:
     """faster-whisper with word timestamps; the model loads on first use."""
 
     def __init__(self, name: str, device: str | None = None, compute_type: str | None = None):
         self.name, self.device, self.compute_type, self._model = name, device, compute_type, None
 
-    def transcribe(self, path: Path) -> Transcript:
+    def transcribe(self, path: Path, language: str | None = None,
+                   progress: Callable[[float], None] | None = None) -> Transcript:
         if self._model is None:
             try:
                 from faster_whisper import WhisperModel
@@ -133,9 +161,14 @@ class WhisperTranscriber:
                 dev = devices.resolve("asr", self.device)
                 kw |= {"device": "cpu"} if dev == "cpu" else {"device": "cuda", "device_index": int(dev[5:])}
             self._model = WhisperModel(self.name, **kw)
-        segments, info = self._model.transcribe(str(path), word_timestamps=True)
-        words = [Word(float(w.start), float(w.end), w.word.strip()) for seg in segments for w in (seg.words or [])
-                 if w.word.strip()]
+        segments, info = self._model.transcribe(str(path), word_timestamps=True,
+                                                **({"language": language} if language else {}))
+        total = float(getattr(info, "duration", 0) or 0)
+        words: list[Word] = []
+        for seg in segments:   # a generator: decoding happens here
+            words += [Word(float(w.start), float(w.end), w.word.strip()) for w in (seg.words or []) if w.word.strip()]
+            if progress and total > 0:
+                progress(min(1.0, float(seg.end) / total))
         return Transcript(words, getattr(info, "language", None))
 
 

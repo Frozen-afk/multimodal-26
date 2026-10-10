@@ -16,6 +16,7 @@ export interface Source {
 }
 export interface Course {
   id: number; name: string; state: CourseState; progress: number; taxonomy_warnings: string[]; sources: Source[]; jobs: Job[];
+  chat_ready: boolean; practice_ready: boolean; map_ready: boolean;
 }
 export interface CourseSummary { id: number; name: string; state: CourseState }
 export interface Citation {
@@ -58,9 +59,25 @@ export interface Answer {
   citations: Citation[]; nearest: Citation[]; diagrams: Citation[]; lesson: Lesson | null;
   translated_to: "hi" | null; translation_failed: boolean; micro_check: Question | null;
   visual_available?: boolean;
+  interactive_visuals?: boolean;   // the server will build an interactive visual for this answer on request
 }
 export interface GeneratedVisual {
   answer_id: number; image_url: string; model: string; source_unit_ids: number[]; caption: string;
+}
+
+// models.py VisualOut. `spec` is typed unknown on purpose: the renderer validates it itself before use (visualSpec.ts).
+export interface VisualOut {
+  answer_id: number; status: "ready" | "none" | "static_fallback" | "failed"; reason: string; spec: unknown;
+  generator_run_id: number | null; verification_id: number | null; verification_level: number;
+}
+
+// Voice input (mirrors voice.py: VoiceConfig, VoiceOut). `failed` = the transcription job is dead.
+export type VoiceLanguage = "auto" | "en" | "hi";
+export interface VoiceConfig { max_seconds: number; max_bytes: number; languages: VoiceLanguage[]; mime_types: string[] }
+export interface VoiceJob {
+  id: number; course_id: number; student_id: number; status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  progress: number; language: VoiceLanguage; detected_language: string | null; transcript: string | null;
+  duration_seconds: number; error: string | null; can_retry: boolean;
 }
 
 // Assessment (mirrors models.py: QuestionOut, Graded, Report, AssessmentOut, StudentOut)
@@ -212,8 +229,26 @@ export const api = {
     call<Taxonomy>(`/courses/${courseId}/taxonomy/${version}/reject`, { method: "POST" }),
   rebuildTaxonomy: (courseId: number) => call<Job>(`/courses/${courseId}/rebuild-taxonomy`, { method: "POST" }),
   retryJob: (id: number) => call<Job>(`/jobs/${id}/retry`, { method: "POST" }),
-  chat: (courseId: number, message: string, studentId?: number) =>
-    call<Answer>("/chat", json({ course_id: courseId, message, student_id: studentId })),
+  chat: (courseId: number, message: string, studentId?: number, voiceTranscriptionId?: number,
+         responseMode: "brief" | "deep" = "brief") =>
+    call<Answer>("/chat", json({ course_id: courseId, message, student_id: studentId,
+      voice_transcription_id: voiceTranscriptionId, response_mode: responseMode })),
+  voiceConfig: () => call<VoiceConfig>("/voice/config"),
+  voiceUpload: (courseId: number, audio: Blob, language: VoiceLanguage, studentId?: number, signal?: AbortSignal) => {
+    const form = new FormData();
+    form.append("file", audio, "recording");
+    form.append("course_id", String(courseId));
+    form.append("language", language);
+    if (studentId != null) form.append("student_id", String(studentId));
+    return call<VoiceJob>("/voice/transcriptions", { method: "POST", body: form, signal });
+  },
+  voicePending: (courseId: number, studentId?: number) =>
+    call<VoiceJob | null>(`/voice/transcriptions/pending?course_id=${courseId}${studentId ? `&student_id=${studentId}` : ""}`),
+  voiceGet: (id: number) => call<VoiceJob>(`/voice/transcriptions/${id}`),
+  voiceRetry: (id: number) => call<VoiceJob>(`/voice/transcriptions/${id}/retry`, { method: "POST" }),
+  voiceClose: (id: number) => call<VoiceJob>(`/voice/transcriptions/${id}`, { method: "DELETE" }),
+  interactiveVisual: (answerId: number, signal?: AbortSignal) =>
+    call<VisualOut>(`/answers/${answerId}/interactive-visual`, { method: "POST", signal }),
   generateVisual: (answerId: number) =>
     call<GeneratedVisual>(`/answers/${answerId}/visual`, { method: "POST" }),
   updateStudent: (studentId: number, body: { goals?: string; exam_date?: string | null; language?: "en" | "hi" }) =>
