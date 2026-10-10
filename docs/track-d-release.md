@@ -66,6 +66,14 @@ edited labels or different source hashes. Further revisions use a new dataset ve
 
 ## Actual framework metrics and human review
 
+For an initial single-source/video course, `eval/pilot_ragas.py --course-id 7 --questions 6` runs actual RAGAS
+without pretending the full multimodal benchmark is complete. It drafts six source-backed questions and reference
+answers, generates strict course answers, and reports all four framework scores with valid/failed sample counts.
+Use the separate evaluation environment below. Its references are model-authored and unreviewed; every report is
+non-final, with evaluator overlap, source hashes and provisional thresholds disclosed. Draft questions are saved
+before inference. The pilot does not establish refusal accuracy, exact-location citation accuracy or personalization
+effectiveness and does not replace the human-reviewed 30-case benchmark.
+
 RAGAS 0.2.15 is an evaluation-only dependency. Create a separate evaluation environment inheriting the installed
 runtime packages; the deployed API environment remains unchanged:
 
