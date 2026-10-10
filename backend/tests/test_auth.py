@@ -1,10 +1,9 @@
 """Registration, login, token refresh and revocation, rate limiting, and per-user access to learner data."""
 
 import pytest
+from app import auth
 from fastapi.testclient import TestClient
 from test_main import app_with_fakes
-
-from app import auth
 
 XHR = {"X-Requested-With": "XMLHttpRequest"}
 PASSWORD = "correct-horse-1"
@@ -188,6 +187,8 @@ def test_workspace_preferences_are_kept_with_the_account(anon):
     me = anon.patch("/auth/me", json={"course_id": mine, "voice_language": "hi"}, headers=ha).json()
     assert me["course_id"] == mine and me["voice_language"] == "hi"
     assert anon.get("/auth/me", headers=ha).json() == me                      # another device sees the same choice
+    login = anon.post("/auth/login", json={"username": "alice", "password": PASSWORD})
+    assert login.json()["user"] == me  # a new login restores the saved workspace
     assert anon.patch("/auth/me", json={"voice_language": "en"}, headers=ha).json()["course_id"] == mine   # left out = unchanged
     assert anon.patch("/auth/me", json={"course_id": theirs}, headers=ha).status_code == 404
     assert anon.patch("/auth/me", json={"voice_language": "fr"}, headers=ha).status_code == 422
