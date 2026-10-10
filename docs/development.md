@@ -44,6 +44,8 @@ TEST_DATABASE_URL=postgresql://tutor:tutor@localhost:5432/tutor pytest      # de
 
 Without a reachable server the run aborts with exit code 2; tests are never skipped.
 
+Tests run in parallel (pytest-xdist, `addopts` in `pyproject.toml`: up to 8 workers); `pytest -n 0` runs them serially, e.g. under a debugger. Each worker reuses one database: after every test it is emptied and the template's seed rows and sequences are restored (`conftest.py`), because a `DROP DATABASE` per test forces a checkpoint and was most of the suite's time.
+
 The snapshot test (`tests/test_schema.py`) runs `pg_dump`. If the client tools are not installed locally, point `PG_DUMP` at a command that has them; the database is passed by name:
 
 ```bash

@@ -25,7 +25,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "httpx>=0.27,<1", "ruff>=0.5,<1", "pgserver>=0.1,<1"]
+dev = ["pytest>=8,<10", "pytest-xdist>=3.5,<4", "httpx>=0.27,<1", "ruff>=0.5,<1", "pgserver>=0.1,<1"]
 
 [build-system]
 requires = ["setuptools"]
@@ -36,6 +36,10 @@ include = ["app*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = [".."]   # the repo root: tests import scripts/ (e.g. scripts.image_server) also when run from backend/
+# Parallel by default (pytest-xdist; each worker has its own databases). At most 8 workers keeps the test databases'
+# connections well under PostgreSQL's default max_connections of 100. `-n 0` runs serially, e.g. with a debugger.
+addopts = "-n auto --maxprocesses=8"
 
 [tool.ruff]
 target-version = "py311"

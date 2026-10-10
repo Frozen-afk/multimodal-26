@@ -1,9 +1,19 @@
 """Real-PostgreSQL fixtures. Needs a Postgres with pgvector reachable at TEST_DATABASE_URL
-(default: the docker-compose database). Each test gets its own database, cloned from a
-template that has all migrations applied, so tests are isolated and can run any order."""
+(default: the docker-compose database). Each test gets a database in the state of a template that has all
+migrations applied, so tests are isolated and can run in any order (and in parallel: pytest-xdist workers each
+have their own template and databases).
 
+Making and dropping a database per test was most of the suite's time: DROP DATABASE forces a checkpoint, and under
+parallel load each one flushes every worker's dirty pages. So a worker reuses one database: after each test its
+tables are emptied, the template's seed rows and sequence positions are put back, and its schema is compared with
+the template's. A test that changed the schema gets its database replaced by a fresh clone (dropped at the end)."""
+
+import copy
+import inspect
+import json
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import psycopg
@@ -37,8 +47,127 @@ def _drop(name: str) -> None:
         c.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
 
 
+# Databases to drop when the session ends. Concurrent drops share one checkpoint, so they go a few at a time in
+# parallel (few enough to stay well under max_connections with several xdist workers ending together).
+_pending: list[str] = []
+
+
+def _drop_pending() -> None:
+    names = _pending[:]
+    _pending.clear()
+    if names:
+        with ThreadPoolExecutor(min(6, len(names))) as ex:
+            list(ex.map(_drop, names))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _drop_test_databases():
+    yield
+    _drop_pending()
+
+
+# What a test database is reset to: the template's schema fingerprint, seed rows and sequence positions.
+_FINGERPRINT = """
+SELECT md5(string_agg(x, E'\\n' ORDER BY x)) FROM (
+    SELECT format('col %s.%s %s %s %s', c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+                  pg_get_expr(d.adbin, d.adrelid)) AS x
+    FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+         LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    WHERE c.relnamespace = 'public'::regnamespace AND a.attnum > 0 AND NOT a.attisdropped
+    UNION ALL SELECT format('con %s %s', conrelid::regclass, pg_get_constraintdef(oid)) FROM pg_constraint
+    WHERE connamespace = 'public'::regnamespace
+    UNION ALL SELECT format('idx %s', pg_get_indexdef(indexrelid)) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid
+    WHERE c.relnamespace = 'public'::regnamespace
+    UNION ALL SELECT format('trg %s %s', tgname, tgenabled) FROM pg_trigger WHERE NOT tgisinternal
+    UNION ALL SELECT format('fn %s %s', oid::regprocedure, md5(prosrc)) FROM pg_proc
+    WHERE pronamespace = 'public'::regnamespace
+    UNION ALL SELECT format('rel %s %s', relname, relkind) FROM pg_class WHERE relnamespace = 'public'::regnamespace
+) s"""
+
+
+def _children_first(tables: list[str], edges: list[tuple[str, str]]) -> list[str]:
+    """Tables ordered so that a table comes before every table it references (as far as cycles allow)."""
+    refs = {t: {p for ch, p in edges if ch == t} for t in tables}
+    order: list[str] = []
+    seen: set[str] = set()
+
+    def visit(t: str, path: set[str]) -> None:   # post-order over "is referenced by": referencing tables first
+        if t in seen or t in path:
+            return
+        path.add(t)
+        for ch, p in edges:
+            if p == t:
+                visit(ch, path)
+        path.discard(t)
+        seen.add(t)
+        order.append(t)
+
+    for t in sorted(tables, key=lambda t: len(refs[t])):
+        visit(t, set())
+    return order
+
+
+class _Baseline:
+    def __init__(self, dsn: str):
+        with psycopg.connect(dsn, autocommit=True) as c:
+            self.tables = [r[0] for r in c.execute(
+                "SELECT quote_ident(tablename) FROM pg_tables WHERE schemaname = 'public' ORDER BY 1")]
+            self.seed = {}
+            for t in self.tables:
+                rows = c.execute(f"SELECT coalesce(json_agg(t), '[]') FROM {t} t").fetchone()[0]
+                if rows:
+                    self.seed[t] = json.dumps(rows)
+            self.sequences = c.execute(
+                "SELECT format('%I.%I', schemaname, sequencename), coalesce(last_value, start_value), last_value IS NOT NULL"
+                " FROM pg_sequences WHERE schemaname = 'public'").fetchall()
+            self.fingerprint = c.execute(_FINGERPRINT).fetchone()[0]
+            edges = c.execute(   # (child, parent) of every foreign key between two different tables
+                "SELECT DISTINCT quote_ident(ch.relname), quote_ident(pa.relname) FROM pg_constraint k"
+                " JOIN pg_class ch ON ch.oid = k.conrelid JOIN pg_class pa ON pa.oid = k.confrelid"
+                " WHERE k.contype = 'f' AND k.connamespace = 'public'::regnamespace AND k.conrelid <> k.confrelid").fetchall()
+        self.nonempty = " UNION ALL ".join(f"(SELECT '{t}' AS t FROM {t} LIMIT 1)" for t in self.tables)
+        self.delete_order = _children_first(self.tables, edges)
+
+    def reset(self, name: str, dsn: str) -> bool:
+        """Put the database back in the template's state; False when its schema no longer matches."""
+        with _admin() as a:   # whatever a test left connected (a killed child, an unclosed pool) holds locks
+            a.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+                      (name,))
+        with psycopg.connect(dsn, autocommit=True) as c:
+            if c.execute(_FINGERPRINT).fetchone()[0] != self.fingerprint:
+                return False
+            # Only the tables the test wrote to, and DELETE rather than TRUNCATE: TRUNCATE rebuilds every index of a
+            # table and syncs each one to disk, which made a reset take up to seconds. Children go before parents; a
+            # delete a foreign key still blocks (a cycle) is tried again after the others.
+            used = {r[0] for r in c.execute(self.nonempty)}
+            with c.transaction():
+                left = [t for t in self.delete_order if t in used]
+                for _ in range(3):
+                    blocked = []
+                    for t in left:
+                        try:
+                            with c.transaction():
+                                c.execute(f"DELETE FROM {t}")
+                        except psycopg.errors.ForeignKeyViolation:
+                            blocked.append(t)
+                    left = blocked
+                    if not left:
+                        break
+                if left:
+                    c.execute(f"TRUNCATE {', '.join(left)} CASCADE")
+                for t, rows in self.seed.items():
+                    c.execute(f"INSERT INTO {t} SELECT * FROM json_populate_recordset(NULL::{t}, %s)", (rows,))
+                for seq, value, called in self.sequences:
+                    c.execute("SELECT setval(%s, %s, %s)", (seq, value, called))
+        return True
+
+
+_baseline: _Baseline | None = None
+
+
 @pytest.fixture(scope="session")
 def template_db():
+    global _baseline
     try:
         _admin().close()
     except psycopg.OperationalError as e:
@@ -46,6 +175,7 @@ def template_db():
     name = f"tutor_tmpl_{uuid.uuid4().hex[:8]}"
     dsn = _create(name)
     db.migrate(dsn)
+    _baseline = _Baseline(dsn)
     yield name
     _drop(name)
 
@@ -55,14 +185,28 @@ def empty_dsn():
     name = f"tutor_t_{uuid.uuid4().hex[:8]}"
     dsn = _create(name)
     yield dsn
-    _drop(name)
+    _pending.append(name)
+
+
+_reusable: tuple[str, str] | None = None   # (name, dsn) of this worker's database, reset after every test
 
 
 @pytest.fixture
 def dsn(template_db):
-    name = f"tutor_t_{uuid.uuid4().hex[:8]}"
-    yield _create(name, template_db)
-    _drop(name)
+    global _reusable
+    if _reusable is None:
+        name = f"tutor_t_{uuid.uuid4().hex[:8]}"
+        _reusable = (name, _create(name, template_db))
+        _pending.append(name)
+    name, url = _reusable
+    yield url
+    try:
+        ok = _baseline.reset(name, url)
+    except Exception:
+        _reusable = None   # a database that could not be reset is not reused either
+        raise
+    if not ok:
+        _reusable = None   # the test changed the schema: the next test gets a fresh clone
 
 
 @pytest.fixture
@@ -254,14 +398,101 @@ def run_pipeline(stack) -> None:
 @pytest.fixture
 def bankc(stack, seed):
     """A course with an activated taxonomy (the slice-2 TEXTS corpus) and a filled question bank, all through the
-    worker with the deterministic fakes. Attributes: cid, sid, units, plus the usual stack."""
+    worker with the deterministic fakes. Attributes: cid, sid, units, plus the usual stack.
+
+    Building it is ~2.5 s and 166 tests use it, so a worker keeps what a build adds (rows, sequence positions and the
+    fakes' recorded state) and puts it back when a later test reaches this fixture in the same state (same row counts,
+    sequences and fake state, e.g. after the same earlier fixtures): the fakes are deterministic, so that is the build
+    the test would have made. Anything else builds, as does a build that changed rows that were already there."""
     from test_taxonomy import TERMS, TEXTS, TRUTH
 
     stack.chat.terms, stack.chat.prereq_truth = TERMS, TRUTH
-    cid, sid, units = seed(TEXTS)
-    run_pipeline(stack)
-    stack.cid, stack.sid, stack.units = cid, sid, units
+    before = _State.take(stack)
+    if before is not None and before.key in _builds:
+        _builds[before.key].apply(stack)
+    else:
+        cid, sid, units = seed(TEXTS)
+        run_pipeline(stack)
+        stack.cid, stack.sid, stack.units = cid, sid, units
+        if before is not None:
+            built = _Build.between(before, _State.take(stack), stack)
+            if built is not None:
+                _builds[before.key] = built
     return stack
+
+
+def _plain(x, depth=0):
+    """A fake's state as plain data, for comparing states (functions by name, objects by their attributes)."""
+    if isinstance(x, (str, int, float, bool, type(None))):
+        return x
+    if isinstance(x, bytes):
+        return f"bytes:{len(x)}:{hash(x)}"
+    if isinstance(x, dict):
+        return {str(k): _plain(v, depth + 1) for k, v in x.items()}
+    if isinstance(x, (list, tuple, set, frozenset)):
+        return [_plain(v, depth + 1) for v in x]
+    if inspect.isroutine(x) or inspect.isclass(x):
+        return f"fn:{getattr(x, '__qualname__', type(x).__name__)}"
+    if hasattr(x, "__dict__") and depth < 4:
+        return {"type": type(x).__name__, **{k: _plain(v, depth + 1) for k, v in vars(x).items()}}
+    return f"obj:{type(x).__name__}"
+
+
+class _State:
+    """Every row and sequence of a test database and the fakes' state, at one moment."""
+    FAKES = ("chat", "embedder", "reranker", "math", "media")
+
+    @classmethod
+    def take(cls, stack) -> "_State | None":
+        st = cls()
+        with stack.pool.connection() as c:
+            if not c.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user").fetchone()["rolsuper"]:
+                return None   # putting rows back needs session_replication_role (superuser): always build instead
+            st.rows = {t: {json.dumps(r, sort_keys=True) for r in c.execute(f"SELECT json_agg(t) AS j FROM {t} t")
+                           .fetchone()["j"] or []} for t in _baseline.tables}
+            st.sequences = [(r["s"], r["v"], r["called"]) for r in c.execute(
+                "SELECT format('%I.%I', schemaname, sequencename) AS s, coalesce(last_value, start_value) AS v,"
+                " last_value IS NOT NULL AS called FROM pg_sequences WHERE schemaname = 'public' ORDER BY 1")]
+        st.fakes = {name: copy.deepcopy(vars(getattr(stack, name))) for name in cls.FAKES}
+        st.key = json.dumps([{t: len(r) for t, r in st.rows.items()}, st.sequences,
+                             _plain(st.fakes)], sort_keys=True, default=str)
+        return st
+
+
+class _Build:
+    """What one bankc build added: new rows, the sequences after it, and the fakes' state after it."""
+
+    @classmethod
+    def between(cls, before: _State, after: _State, stack) -> "_Build | None":
+        if any(not before.rows[t] <= after.rows[t] for t in before.rows):
+            return None   # the build changed rows that were there before it: not a pure addition
+        b = cls()
+        b.rows = {}
+        with stack.pool.connection() as c:
+            for t in after.rows:
+                new = after.rows[t] - before.rows[t]
+                if new:
+                    cols = ", ".join(r["c"] for r in c.execute(
+                        "SELECT quote_ident(attname) AS c FROM pg_attribute WHERE attrelid = %s::regclass AND attnum > 0"
+                        " AND NOT attisdropped AND attgenerated = '' ORDER BY attnum", (t,)))
+                    b.rows[t] = (cols, "[" + ",".join(new) + "]")
+        b.sequences, b.fakes, b.ids = after.sequences, after.fakes, (stack.cid, stack.sid, stack.units)
+        return b
+
+    def apply(self, stack) -> None:
+        with stack.pool.connection() as c:
+            c.execute("SET LOCAL session_replication_role = replica")   # the rows are already consistent: no triggers
+            for t, (cols, rows) in self.rows.items():
+                c.execute(f"INSERT INTO {t} ({cols}) OVERRIDING SYSTEM VALUE"
+                          f" SELECT {cols} FROM json_populate_recordset(NULL::{t}, %s)", (rows,))
+            for seq, value, called in self.sequences:
+                c.execute("SELECT setval(%s, %s, %s)", (seq, value, called))
+        for name, state in self.fakes.items():
+            vars(getattr(stack, name)).update(copy.deepcopy(state))
+        stack.cid, stack.sid, stack.units = self.ids
+
+
+_builds: dict[str, _Build] = {}
 
 
 def concept_id(conn, course_id: int, name: str) -> int:
