@@ -4,6 +4,13 @@ This release preserves the existing ingestion, learner, assessment, voice and vi
 learner evidence to teaching, adds brief/deep modes and separates chat readiness from bulk preparation. Cloud accounts,
 multi-user authentication and distributed inference remain post-demo work.
 
+## Regression evidence
+
+Code commit `31b8ad1` passes [Linux CI](https://github.com/arywk40-hue/Multimodal-2026/actions/runs/38055857898):
+809 backend tests, 71 frontend tests, typechecking and production build. This includes the Linux numerical sandbox,
+queue and learner regressions and the actual RAGAS framework through fake local adapters. It is integration evidence,
+not a measurement of real-model quality, GPU latency or personalization effectiveness.
+
 ## Update the GPU installation
 
 ```sh
