@@ -1,5 +1,57 @@
 # PROGRESS
 
+## Live course evaluation workflow (2026-10-11, uncommitted)
+
+Upload → ask the tutor normally → select completed answers → optionally annotate → generate a downloadable system-evaluation report. The dataset evaluation,
+`eval/run_all.py` and its command line are unchanged.
+
+- Migration `0014_live_evaluation.sql`: `answers.latency_ms`, `evaluation_sessions`, `evaluation_items`, `evaluation_reports`. `schema.sql` regenerated with `pg_dump` (122 added lines, none removed).
+- `backend/app/evaluation.py`: sessions, candidate answers, add / remove / ask / explicit rerun, annotation validation (evidence must be a source of the same course and fit its kind),
+  snapshot and freeze at the first report, report generation in a thread with progress in `evaluation_reports`, stale `running` reports failed at startup.
+- `backend/app/main.py`: 12 routes under `/courses/{id}/evaluation/...` and `/evaluation/...`; ownership through `auth.OWNED_PATHS`; report files are downloadable with the access cookie.
+  `tutor.chat_turn` stores the wall time of the turn in `answers.latency_ms`.
+- `eval/live_report.py`: diagnostic and formal scoring from frozen snapshots with `rag_eval.ragas / label_claims / score_answer / STATS`, the finality gate `integrity()`, Markdown, CSV, charts and ZIP
+  through `eval/report.py`. Small changes for reuse: `report.model_checks` and `report.verdict` (extracted from `report.integrity`, same checks in the same order),
+  `report.charts / provenance_row / thresholds_of` accept no simulation, `rag_eval.ragas(precision_without_gold=...)` (default off), `common.provenance(manifest=...)` (default: the gold manifest).
+- Frontend: `Evaluation.tsx` (route `/evaluation`, "System evaluation" in the navigation), region drawing in `PdfView` (`onRegion`, `bbox.dragToBbox`), API client types and calls.
+- Integrity: diagnostic never reads an annotation and is always `FINAL: NO`; formal is refused until every question is annotated and is `FINAL: YES` only when every check holds;
+  missing judge, missing latency and missing simulation give "n/a" / "not included", never a value; every report is a new directory.
+
+### Checks (2026-10-11; Python 3.11 scratch environment, disposable PostgreSQL 16 + pgvector in a local container, stand-in models only)
+
+- `python -m py_compile` on `backend/app/{evaluation,main,tutor,auth}.py` and `eval/{live_report,report,rag_eval,common}.py`: passed. `import app.main` passed and lists the 12 evaluation routes.
+- `python eval/live_report.py --self-check`: passed (rules listed in SPEC §13). `python eval/report.py --self-check`: still passes after the refactor.
+- Fresh database: all 14 migrations applied; `backend/tests/schema_check.sql` printed `schema_check passed`; the regenerated `schema.sql` equals a fresh dump under the snapshot test's normalisation.
+- Fake-provider report generation through the HTTP API (scratch script, not in the repository; bundled synthetic course, 3 questions): chat answer listed as a candidate with a latency; add, ask in session,
+  explicit rerun; formal refused while unannotated (409); diagnostic report `FINAL: NO` with gold metrics `null`, personalization "not included" (no saved simulation), ZIP and JSON downloaded, path traversal 404;
+  session frozen (ask and remove 409); annotation rejected for another course's source, a timestamp on a PDF and a review without a name (422); formal report `FINAL: NO` with failed checks
+  `real_models`, `calibrated_thresholds`, `clean_commit` only; two distinct run directories; another user gets 404 for the session and the files.
+- Frontend: `npm run typecheck` passed, `npm run build` passed, `vitest run src/bbox.test.ts` 6 passed.
+- **Not run:** the backend and frontend test suites, Ruff, any real model, and the page in a browser (the annotator, region drawing and the download links were not exercised by hand). No pytest file was added for the new module.
+
+## System-evaluation report pipeline (2026-10-10, uncommitted)
+
+`python eval/run_all.py --provider real --output eval/results/<run-name>` now runs calibration, the heldout RAG evaluation and the simulated
+students, then writes the report-ready set into that run directory: `system_evaluation.json`, `system_evaluation.md`, `rag_question_results.csv`,
+`rag_summary.csv`, `personalization_results.csv`, `charts/{rag_metrics,retrieval_ablation,refusal,mastery_gain,repetition_rate}.svg`.
+
+- New `eval/report.py`: exports, plain-SVG charts (no plotting dependency), the Markdown report and the finality gate `integrity()`. Scores are not
+  recomputed differently: it uses `rag_eval.STATS`, `common.with_ci` and the simulate summary. New numbers are only per-category aggregates of every
+  metric (refusal rate and accuracy per category) and the mastery gain per session (`simulate.policy_summary` → `gain_by_session`).
+- `eval/run_all.py`: `--output` (alias `--out`), one directory per run, refusal of a directory that holds files, `--limit` for smoke runs, the report step.
+- `eval/common.prior_heldout` also looks in sibling run directories, so "changed after heldout was seen" still works with per-run directories.
+- `FINAL: YES` needs: real provider, independent judge, no provisional threshold, manifest hashes re-checked, human-reviewed claim labels, a manifest
+  that declares `"synthetic": false`, the complete heldout split and a clean commit. With the bundled synthetic gold course the answer is always `FINAL: NO`.
+
+### Checks (2026-10-10, system Python 3.14 with numpy only; no database, no model)
+
+- `python -m py_compile eval/report.py eval/run_all.py eval/simulate.py eval/common.py`: passed.
+- `python eval/report.py --self-check`: passed. It builds 14 dev questions x 4 modes with invented answers and 6 simulated-shape students x 3 policies, writes all
+  ten files to a scratch directory, re-reads the JSON, the three CSV files and the five SVG files, and asserts `FINAL: NO`, the refusal to overwrite, the
+  refusal to mix fake and real payloads, and that a real provider alone is not final on the bundled data. Three charts were rendered and looked at.
+- **Not run:** `eval/run_all.py` end to end (this environment has no `psycopg`/`pydantic`), `backend/tests/test_slice5_demo.py` (it now also exercises the
+  report step through `run_all.run_all`), Ruff, and any real model. No evaluation result exists from this change.
+
 ## Track D release update — 2026-10-10
 
 The visualizer commit `c9b33d5` is integrated. Learner-aware tutoring, brief/deep response modes, independent course readiness flags, study-goal editing, and evaluation-only real RAGAS adapters are implemented. The 30-case benchmark supports drafting, mandatory human-labelled freezing, source-hash checks, and a separate 20-answer human review. Simulation reports actual served counts and bank exhaustion. Existing learner, verification, assessment and visual pipelines are retained.

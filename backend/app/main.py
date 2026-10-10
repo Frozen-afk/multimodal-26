@@ -2,12 +2,14 @@
 
 Routes: courses, sources (upload + file), taxonomy (rebuild, read), graph, jobs retry, chat, voice input, units, students
 (+ intake, update), assessments, attempts, reports, unit images, dashboard, flashcards, taxonomy review (create a
-reviewed candidate version, activate or reject it), plus /health and /ready.
+reviewed candidate version, activate or reject it), live evaluation sessions and their reports (SPEC §12.4), plus
+/health and /ready.
 `/health` says the process is up; `/ready` says the database answers, every migration is applied
 with intact checksums and the embedding model is usable (embedding is needed by ingestion and chat), and lists warnings. Routes are sync functions, so FastAPI runs them in a threadpool.
 """
 
 import logging
+import mimetypes
 import re
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -26,6 +28,7 @@ from app import (
     dashboard,
     db,
     devices,
+    evaluation,
     flashcards,
     grounding,
     imagegen,
@@ -48,7 +51,6 @@ from app.models import (
     AssessmentIn,
     AssessmentOut,
     AttemptIn,
-    ChatTurn,
     Citation,
     ConceptUnitOut,
     CourseOut,
@@ -93,14 +95,6 @@ class UserOut(BaseModel):
     username: str
     display_name: str
     student_id: int | None
-    course_id: int | None = None                          # the course last worked on (kept with the account)
-    voice_language: Literal["auto", "en", "hi"] = "auto"  # the voice input language last chosen
-
-
-class PreferencesIn(BaseModel):
-    """Workspace preferences kept with the account; a field left out is unchanged, `course_id: null` forgets it."""
-    course_id: int | None = None
-    voice_language: Literal["auto", "en", "hi"] | None = None
 
 
 class AuthResponse(BaseModel):
@@ -145,8 +139,11 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         for line in devices.describe(s):   # uvicorn configures only its own loggers
             logging.getLogger("uvicorn.error").info(line)
         voice.sweep_tmp(s)
+        evaluation.fail_stale(app.state.pool)
         try:
             app.state.models = (models_factory or (lambda st, pool: Models(st, pool)))(s, app.state.pool)
+            # recorded as the provider of evaluation reports: injected stand-ins are never "real"
+            app.state.eval_provider = "real" if models_factory is None else "fake"
             yield
         finally:
             db.close_pool()
@@ -178,6 +175,10 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     @app.exception_handler(voice.VoiceStateError)
     def _voice_state(_r, e):
         return JSONResponse({"detail": str(e)}, status_code=409)
+
+    @app.exception_handler(evaluation.EvaluationError)
+    def _evaluation_error(_r, e: evaluation.EvaluationError):
+        return JSONResponse({"detail": e.detail}, status_code=e.status)
 
     @app.exception_handler(LLMError)
     def _llm_error(_r, e):
@@ -271,7 +272,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     PUBLIC_PATHS = frozenset({"/health", "/ready", "/auth/register", "/auth/login", "/auth/refresh", "/auth/logout"})
     # <img>, <video> and the PDF viewer cannot send an Authorization header; these read-only GETs also accept the
     # SameSite=Strict access-token cookie. Nothing else does, so the cookie cannot be used for cross-site writes.
-    MEDIA_PATH = re.compile(r"^/(sources/\d+/file|units/\d+/image|answers/\d+/visual/image)$")
+    MEDIA_PATH = re.compile(r"^/(sources/\d+/file|units/\d+/image|answers/\d+/visual/image|evaluation/reports/\d+/files/.+)$")
     ACCESS_COOKIE, REFRESH_COOKIE = "access_token", "refresh_token"
 
     def _unauthorized(detail: str) -> JSONResponse:
@@ -340,8 +341,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         response.delete_cookie(ACCESS_COOKIE, path="/", httponly=True, samesite="strict", secure=s.cookie_secure)
 
     def _user_out(u: dict) -> UserOut:
-        return UserOut(id=u["id"], username=u["username"], display_name=u["display_name"], student_id=u.get("student_id"),
-                       course_id=u.get("active_course_id"), voice_language=u.get("voice_language") or "auto")
+        return UserOut(id=u["id"], username=u["username"], display_name=u["display_name"], student_id=u.get("student_id"))
 
     def _auth_response(response: Response, user: dict, s: Settings) -> AuthResponse:
         access = auth.create_access_token(user["id"], user["token_version"], s.jwt_secret_key,
@@ -422,18 +422,6 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
 
     @app.get("/auth/me")
     def auth_me(request: Request) -> UserOut:
-        return _user_out(auth.get_current_user(request))
-
-    @app.patch("/auth/me")
-    def update_me(body: PreferencesIn, request: Request) -> UserOut:
-        user_id = auth.current_user_id(request)
-        with request.app.state.pool.connection() as conn:
-            if "course_id" in body.model_fields_set:
-                if body.course_id is not None and not auth.owns_course(conn, user_id, body.course_id):
-                    raise courses.CourseNotFound(body.course_id)
-                conn.execute("UPDATE users SET active_course_id = %s WHERE id = %s", (body.course_id, user_id))
-            if body.voice_language is not None:
-                conn.execute("UPDATE users SET voice_language = %s WHERE id = %s", (body.voice_language, user_id))
         return _user_out(auth.get_current_user(request))
 
     def _owns_answer(conn, request: Request, answer_id: int) -> bool:
@@ -677,23 +665,81 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
             answer.interactive_visuals = settings.interactive_visuals and not answer.refused
             return answer
 
-    @app.get("/courses/{course_id}/chat")
-    def chat_history(course_id: int, request: Request) -> list[ChatTurn]:
-        """The caller's saved conversation in this course (the path id is ownership-checked by the auth middleware)."""
+    # --- live evaluation (SPEC §12.4) ----------------------------------------------
+    # Session and report ids in the path are checked against their owner by the auth middleware (auth.OWNED_PATHS).
+    @app.get("/courses/{course_id}/evaluation/sessions")
+    def evaluation_sessions(course_id: int, request: Request) -> list[dict]:
         with request.app.state.pool.connection() as conn:
-            turns = tutor.conversation(conn, auth.current_student_id(conn, request), course_id)
-        settings = request.app.state.settings
-        for t in turns:                                # as POST /chat sets them, from the settings of now
-            if t.answer is not None:
-                t.answer.visual_available = bool(settings.image_base_url and settings.image_model)
-                t.answer.interactive_visuals = settings.interactive_visuals and not t.answer.refused
-        return turns
+            return evaluation.list_sessions(conn, auth.current_user_id(request), course_id)
 
-    @app.delete("/courses/{course_id}/chat", status_code=204)
-    def clear_chat(course_id: int, request: Request) -> Response:
+    @app.post("/courses/{course_id}/evaluation/sessions", status_code=201)
+    def create_evaluation_session(course_id: int, body: evaluation.SessionIn, request: Request) -> dict:
         with request.app.state.pool.connection() as conn:
-            tutor.clear_conversation(conn, auth.current_student_id(conn, request), course_id)
-        return Response(status_code=204)
+            return evaluation.create_session(conn, auth.current_user_id(request), course_id, body.name)
+
+    @app.get("/courses/{course_id}/evaluation/answers")
+    def evaluation_answers(course_id: int, request: Request) -> list[dict]:
+        """The caller's completed tutor answers in the course: what a session can select."""
+        with request.app.state.pool.connection() as conn:
+            return evaluation.candidates(conn, auth.current_student_id(conn, request), course_id)
+
+    @app.get("/evaluation/sessions/{session_id}")
+    def evaluation_session(session_id: int, request: Request) -> dict:
+        with request.app.state.pool.connection() as conn:
+            return evaluation.session_out(conn, session_id)
+
+    @app.post("/evaluation/sessions/{session_id}/items")
+    def evaluation_add(session_id: int, body: evaluation.ItemsIn, request: Request) -> dict:
+        with request.app.state.pool.connection() as conn:
+            return evaluation.add_items(conn, session_id, auth.current_student_id(conn, request), body.answer_ids)
+
+    @app.delete("/evaluation/sessions/{session_id}/items/{item_id}")
+    def evaluation_remove(session_id: int, item_id: int, request: Request) -> dict:
+        with request.app.state.pool.connection() as conn:
+            return evaluation.remove_item(conn, session_id, item_id)
+
+    @app.post("/evaluation/sessions/{session_id}/ask")
+    def evaluation_ask(session_id: int, body: evaluation.AskIn, request: Request) -> dict:
+        with request.app.state.pool.connection() as conn:
+            return evaluation.ask(conn, request.app.state.models, request.app.state.settings, session_id,
+                                  auth.current_student_id(conn, request), body)
+
+    @app.post("/evaluation/sessions/{session_id}/items/{item_id}/rerun")
+    def evaluation_rerun(session_id: int, item_id: int, request: Request) -> dict:
+        with request.app.state.pool.connection() as conn:
+            return evaluation.rerun(conn, request.app.state.models, request.app.state.settings, session_id,
+                                    auth.current_student_id(conn, request), item_id)
+
+    @app.put("/evaluation/sessions/{session_id}/items/{item_id}/annotation")
+    def evaluation_annotate(session_id: int, item_id: int, body: evaluation.AnnotationIn, request: Request) -> dict:
+        with request.app.state.pool.connection() as conn:
+            return evaluation.annotate(conn, session_id, item_id, body)
+
+    @app.post("/evaluation/sessions/{session_id}/reports", status_code=202)
+    def evaluation_generate(session_id: int, body: evaluation.ReportIn, request: Request) -> dict:
+        """Freeze the session (first report) and start generating a report; poll GET /evaluation/reports/{id}."""
+        st = request.app.state
+        with st.pool.connection() as conn:
+            row = evaluation.start_report(conn, session_id, body)
+        evaluation.spawn_report(st.pool, st.models, st.settings, row["id"], st.eval_provider)   # after the commit
+        return evaluation.report_out(row)
+
+    @app.get("/evaluation/reports/{report_id}")
+    def evaluation_report(report_id: int, request: Request) -> dict:
+        with request.app.state.pool.connection() as conn:
+            return evaluation.report_out(evaluation.get_report(conn, report_id))
+
+    @app.get("/evaluation/reports/{report_id}/files/{name:path}")
+    def evaluation_file(report_id: int, name: str, request: Request):
+        """One artifact of a finished report (system_evaluation.zip, .md, .json, the CSV files, charts/*.svg)."""
+        with request.app.state.pool.connection() as conn:
+            row = evaluation.get_report(conn, report_id)
+        if row["status"] != "done":
+            raise HTTPException(404, "the report has no files yet")
+        path = _served((Path(request.app.state.settings.data_dir).resolve() / row["run_dir"]).resolve(), name)
+        return FileResponse(path, media_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+                            filename=f"{Path(row['run_dir']).name}_{path.name}" if path.suffix == ".zip" else path.name,
+                            headers={"X-Content-Type-Options": "nosniff"})
 
     # --- voice input (SPEC §10.7) -------------------------------------------------
     @app.get("/voice/config")

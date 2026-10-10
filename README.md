@@ -204,11 +204,49 @@ Evaluation of a ready course (judge-based; **refuses to run without a configured
 ```bash
 python eval/rag_eval.py --course-id <id>                                        # heldout RAG, citation and refusal metrics, bootstrap CIs
 python eval/simulate.py --course-id <id>                                        # simulated students: adaptive vs random vs syllabus
-python eval/run_all.py --provider real --database-url <disposable database>    # calibrate + build the bundled synthetic course + both evaluations
+python eval/run_all.py --provider real --database-url <disposable database> --output eval/results/<run-name>   # the complete system evaluation
 ```
 
-Results go to `eval/results/` (gitignored) with provenance (commit, models, prompts, thresholds). A result is `FINAL` only with a real provider, calibrated thresholds, the heldout split and a
-named judge; otherwise it is marked `PENDING real-model evaluation` and must not be quoted as performance. `run_all` writes to its database: use a disposable one. Methods: [docs/evaluation.md](docs/evaluation.md).
+`run_all` is the one command for the report: it calibrates, builds the bundled synthetic course, runs the heldout RAG evaluation (four retrieval modes) and the
+simulated students, then writes the report-ready files into the run directory (default `eval/results/run_<UTC timestamp>_<provider>`, gitignored). A directory that already
+holds files is refused, so no run overwrites another and fake and real results never share a directory.
+
+| File | Content |
+|---|---|
+| `system_evaluation.json` | integrity checks, provenance, per-category aggregates and the complete raw RAG and simulation payloads |
+| `system_evaluation.md` | methodology, metric definitions, tables, limitations, conclusions |
+| `rag_question_results.csv` | one row per question and retrieval mode |
+| `rag_summary.csv` | dataset and per-category metrics with 95% CIs, per retrieval mode |
+| `personalization_results.csv` | per policy: overall, per session, calibration bins, adaptive-minus-baseline differences |
+| `charts/*.svg` | RAG metrics, retrieval ablation, refusal, mastery gain by session and policy, repetition rate by policy |
+| `rag_*.json/.md`, `simulate_*.json/.md` | the component results |
+
+Every file carries the commit, dataset hash, models, prompt versions, threshold ids, seeds and configuration. `python eval/report.py <rag json> <simulate json> --output <new dir>`
+rebuilds the report from saved component results without calling a model; `python eval/report.py --self-check` writes a sample report without a database.
+
+The report is headed `FINAL: YES` only when all of these hold; otherwise `FINAL: NO`, and the numbers must not be quoted as performance: real provider (generator, verifier,
+embedder, reranker); a configured judge of another model family; no provisional threshold; frozen manifest hashes match; every `heldout/claims.jsonl` label has
+`human_reviewed: true` and `reviewed_by`; `MANIFEST.json` declares `"synthetic": false`; the complete heldout split; a clean commit. **The bundled gold course is synthetic and its claim
+labels are constructed, so a run on it is always `FINAL: NO`** (NEEDED G1, I1). `run_all` writes to its database: use a disposable one. Methods: [docs/evaluation.md](docs/evaluation.md).
+
+### Live course evaluation (in the app) **[pending validation with real models]**
+
+The command above evaluates the bundled gold dataset. To evaluate the tutor on a course you uploaded, open **System evaluation** in the app:
+
+1. Upload the material and ask the tutor in **Study with a tutor** as usual.
+2. Create an evaluation session for the course. Add completed answers from the list, or ask more questions inside the session. The tutor is not rerun unless you press "Ask again".
+3. Optional, needed for a formal report: **Annotate** each answer. Set answerable / off-material, the category and the reference answer, and mark the expected pages, slides, regions (drag on the page) or video times in the source viewer beside it. Tick the human review and give your name.
+4. **Generate evaluation report**. The first report freezes the selected answers.
+
+| Mode | Needs | Reports | Finality |
+|---|---|---|---|
+| Diagnostic | selected answers; a judge model (`JUDGE__*`) for the judge metrics | faithfulness, answer relevancy, context precision, judge support rate, citation validity, refusal outcomes, latency | always `FINAL: NO`, labelled judge-based and non-final; no gold metric is shown |
+| Formal | every question annotated | the above plus context recall, citation precision/recall, location accuracy, refusal precision/recall/F1 | `FINAL: YES` only with real models, an independent judge, calibrated thresholds, a clean commit, unchanged frozen answers, complete and human-reviewed annotations |
+
+Each report is a new directory `DATA_DIR/<course>/evaluation/session_<id>/run_<UTC timestamp>_<mode>/` with `system_evaluation.json`, `system_evaluation.md`,
+`rag_question_results.csv`, `rag_summary.csv`, `charts/*.svg` and `system_evaluation.zip`; the page shows progress, failures, the failed finality conditions and download links.
+"Include the existing simulated-student results" attaches the newest saved `eval/results/**/simulate_*.json` without running anything; if there is none the report says
+personalization is not included. The API must run from a repository checkout (it imports `eval/`). `python eval/live_report.py --self-check` writes sample reports without a database or a model.
 
 ## 10. Troubleshooting
 

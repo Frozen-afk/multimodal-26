@@ -9,6 +9,7 @@ import { CourseBar } from "./CourseBar";
 import { reconcile } from "./courseLogic";
 import { CourseMap } from "./CourseMap";
 import { Dashboard } from "./Dashboard";
+import { Evaluation } from "./Evaluation";
 import { Flashcards } from "./Flashcards";
 import { Quiz } from "./Quiz";
 import { Report } from "./Report";
@@ -19,7 +20,7 @@ import { Upload } from "./Upload";
 const NAV = [
   ["/", "▤", "Course library"], ["/chat", "✧", "Study with a tutor"], ["/quiz", "◎", "Practice & assess"],
   ["/dashboard", "↗", "Your progress"], ["/flashcards", "▢", "Flashcards"], ["/map", "⬡", "Course map"],
-  ["/review", "✎", "Taxonomy review"],
+  ["/review", "✎", "Taxonomy review"], ["/evaluation", "☑", "System evaluation"],
 ] as const;
 
 function Crumb() {
@@ -153,6 +154,7 @@ function Workspace({ user }: { user: User }) {
           <Route path="/dashboard" element={<Dashboard courseId={courseId} studentId={studentId} />} />
           <Route path="/flashcards" element={<Flashcards courseId={courseId} studentId={studentId} />} />
           <Route path="/review" element={<TaxonomyReview courseId={courseId} />} />
+          <Route path="/evaluation" element={<Evaluation courseId={courseId} reviewer={user.display_name} />} />
           <Route path="/map" element={<CourseMap courseId={courseId} studentId={studentId ?? undefined} />} />
           <Route path="/login" element={<AfterSignIn />} />
           <Route path="/register" element={<AfterSignIn />} />

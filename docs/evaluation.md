@@ -95,11 +95,64 @@ heldout seeds 10000-10999 (default the first 30). Results are reported whatever 
 python eval/run_all.py --provider fake --database-url postgresql://tutor:tutor@localhost:5432/scratch
 # real models (after the stack is up): calibrate, then the heldout run
 python eval/calibrate.py cluster_distance eval/gold/calibration/synonyms.jsonl    # ... and the others
-python eval/run_all.py --provider real
+python eval/run_all.py --provider real --output eval/results/<run-name>
 ```
+
+`run_all` writes one directory per run and refuses a directory that already holds files. Next to the component results it writes the
+system evaluation (`eval/report.py`): `system_evaluation.json`, `system_evaluation.md`, `rag_question_results.csv`, `rag_summary.csv`,
+`personalization_results.csv` and `charts/*.svg`. The report reuses `rag_eval.STATS`, `common.with_ci` and the simulate summary; it adds
+per-category aggregates of every metric, the mastery gain per session, and the stricter finality gate `report.integrity()` (README section 9).
+The component files keep the older `status` (real provider, calibrated thresholds, heldout); the system evaluation's `FINAL: YES / NO` is the one to quote.
 
 Result files: `eval/results/{rag,simulate}_{timestamp}.json` (`schema_version`, `kind`, `split`, `status`, `provenance`, `results`) plus a
 `.md` with the tables. Provenance: git commit and dirty flag, manifest hashes, model specs per role, prompt versions + sha256, every active
 threshold (id, value, method, provisional flag) and the ones referenced, learner params version + sha256, seeds. `rag_eval` refuses to write a
 heldout result with provisional thresholds unless `--allow-provisional` (the result is then marked PENDING), lists earlier heldout reports
 and records when the commit differs from them.
+
+## Live course evaluation (`backend/app/evaluation.py`, `eval/live_report.py`)
+
+A second entry to the report pipeline, for a course a user uploaded (SPEC §12.4, README section 9). The dataset evaluation above and its command line are unchanged.
+**No real-model live report exists yet**; everything below was exercised with stand-in models only.
+
+Workflow: upload → ask the tutor normally → select completed answers in a session (or ask inside it) → optionally annotate → generate a report. The tutor is rerun only on an
+explicit request. The first report freezes the session: each answer is stored as a snapshot (question, shown claims, citations, retrieved passages, refusal state, model runs,
+latency) and every report reads only the snapshots.
+
+| | Diagnostic | Formal |
+|---|---|---|
+| Reads annotations | no | yes; refused until every question has a label, a category and, if answerable, a reference answer and a source location |
+| Judge metrics | faithfulness, answer relevancy, context precision, judge support rate | the same |
+| Other | citation validity, refusal rate and outcome counts, latency mean / median / p95 | the same |
+| Gold metrics | not computed (`null` with the reason) | context recall, citation precision/recall (micro, macro), location accuracy (source, page/time, region), refusal precision/recall/F1 |
+| Finality | always `FINAL: NO`, labelled judge-based and non-final | `FINAL: YES` only if every check of `live_report.integrity()` holds |
+
+Definitions that differ from the dataset evaluation:
+
+- **Context precision (diagnostic)** is computed for answered questions from the judge's relevance verdict on each retrieved passage, in rank order. No gold location is involved.
+  In formal mode it is the dataset definition (questions with a gold location).
+- **Citation validity** is the share of citations that point at a located unit (page or time) of a current, non-retired source of the same course. It says the citation can be
+  opened, not that it is correct. Correctness is the formal citation precision.
+- **Latency** is the wall time of the chat turn (`answers.latency_ms`), recorded for chat answers since migration 0014. Older answers have none and are left out of the latency rows; the report states how many answers are covered.
+- **First citation** (location accuracy) is the lowest unit id cited by the first shown course claim, because chat does not store citation order.
+- Only course claims are judged. General-knowledge blocks of an enriched tutor answer are not scored by any metric here.
+
+Annotations are entered by a reviewer in the app and stored as given: expected outcome, category, reference answer, locations (PDF page with an optional region in PDF points,
+slide, video second), `human_reviewed`, `reviewed_by`. A location must be a source of the session's course. No code fills an annotation; the tutor's citations are shown to the
+reviewer only as links into the viewer.
+
+Finality checks (`live_report.integrity()`): `formal_mode`; `real_models`, `independent_judge`, `calibrated_thresholds`, `clean_commit` (the same code as the dataset gate);
+`frozen_answers_unchanged`; `complete_annotations`; `human_reviewed_labels`; `judge_metrics_complete` (a judge is configured and no judge call failed);
+`answer_models_match` (the answers came from the configured generator); `personalization_final` when a simulation is attached. A judge call that fails for one answer leaves that
+answer's judge metrics empty, is listed under Failures and makes the report non-final.
+
+Personalization: with the option on, the newest saved `simulate_*.json` under `eval/results` is attached with its own commit, provider and status, and
+`personalization_results.csv` plus the two personalization charts are written. It simulates students on the bundled gold course, not on the evaluated course. Nothing is run. Without the
+option, or without a saved result, the report says "not included" and contains no personalization value.
+
+Files, in a new directory per report (`DATA_DIR/<course>/evaluation/session_<id>/run_<UTC timestamp>_<mode>/`, never overwritten): `system_evaluation.json`, `system_evaluation.md`,
+`rag_question_results.csv`, `rag_summary.csv`, `charts/{rag_metrics,retrieval_ablation,refusal}.svg`, `system_evaluation.zip`. Provenance: course id, session id, selected answer ids, git
+commit, dataset hash (frozen answers, plus the annotations in formal mode), models, the models that generated the answers, prompts, thresholds, judge. `retrieval_ablation.svg` has one
+group, `live`: the retrieval mode chat really used; a live session has no ablation.
+
+`python eval/live_report.py --self-check` writes one diagnostic and one formal sample report from invented answers with a stub judge and asserts the rules above.

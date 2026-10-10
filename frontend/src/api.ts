@@ -173,6 +173,37 @@ export interface GraphNode {
 export interface GraphEdge { src: number; dst: number; confidence: number; evidence_unit_ids: number[] }
 export interface Graph { version: number; warnings: string[]; nodes: GraphNode[]; edges: GraphEdge[] }
 
+// Live evaluation (backend/app/evaluation.py). Annotations are a reviewer's input; the server fills none of them.
+export type EvalCategory = "direct" | "multi_source" | "diagram" | "prerequisite" | "numerical" | "ambiguous" | "off_material";
+export interface EvalGold { source_id: number; source?: string; kind?: "pdf" | "slide" | "video"; page?: number; bbox?: number[]; t?: number }
+export interface EvalCitation {
+  unit_id: number; source_id: number; source_kind: "pdf" | "pptx" | "video"; filename: string; page: number | null;
+  bbox: number[] | null; t_start: number | null; t_end: number | null;
+}
+export interface EvalAnnotation {
+  expected: "answerable" | "off_material" | null; category: EvalCategory | null; reference_answer: string | null;
+  gold: EvalGold[]; human_reviewed: boolean; reviewed_by: string | null;
+}
+export interface EvalItem extends EvalAnnotation {
+  id: number; answer_id: number; question: string; refused: boolean; refusal_reason: string | null; latency_ms: number | null;
+  created_at: string; answer_text: string; citations: EvalCitation[]; reviewed_at: string | null; missing: string[];
+}
+export interface EvalCheck { name: string; ok: boolean; detail: string }
+export interface EvalReport {
+  id: number; session_id: number; mode: "diagnostic" | "formal"; include_personalization: boolean;
+  status: "running" | "done" | "failed"; progress: number; error: string | null; final: boolean | null; created_at: string;
+  finished_at: string | null; run: string | null; final_label: string | null; checks: EvalCheck[] | null;
+  failures: { answer_id: number; error: string }[] | null;
+  personalization: { included: boolean; reason?: string; source?: string } | null; n_questions: number | null; files: string[];
+}
+export interface EvalSession {
+  id: number; course_id: number; name: string; created_at: string; frozen_at: string | null; dataset_sha256: string | null;
+  items: EvalItem[]; sources: { id: number; kind: "pdf" | "pptx" | "video"; filename: string; state: string }[];
+  reports: EvalReport[]; formal_ready: boolean; unreviewed: number;
+}
+export interface EvalSessionSummary { id: number; name: string; created_at: string; frozen_at: string | null; items: number; reports: number }
+export interface EvalCandidate { answer_id: number; question: string; refused: boolean; latency_ms: number | null; created_at: string }
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
@@ -275,6 +306,20 @@ export const api = {
     call<AssessmentOut>("/assessments", json(body)),
   answer: (attemptId: number, body: AttemptBody) => call<Graded>(`/attempts/${attemptId}`, json(body)),
   report: (assessmentId: number) => call<Report>(`/assessments/${assessmentId}/report`),
+  evalSessions: (courseId: number) => call<EvalSessionSummary[]>(`/courses/${courseId}/evaluation/sessions`),
+  evalCreate: (courseId: number, name: string) => call<EvalSession>(`/courses/${courseId}/evaluation/sessions`, json({ name })),
+  evalAnswers: (courseId: number) => call<EvalCandidate[]>(`/courses/${courseId}/evaluation/answers`),
+  evalSession: (id: number) => call<EvalSession>(`/evaluation/sessions/${id}`),
+  evalAdd: (id: number, answerIds: number[]) => call<EvalSession>(`/evaluation/sessions/${id}/items`, json({ answer_ids: answerIds })),
+  evalRemove: (id: number, itemId: number) => call<EvalSession>(`/evaluation/sessions/${id}/items/${itemId}`, { method: "DELETE" }),
+  evalAsk: (id: number, message: string) => call<EvalSession>(`/evaluation/sessions/${id}/ask`, json({ message })),
+  evalRerun: (id: number, itemId: number) => call<EvalSession>(`/evaluation/sessions/${id}/items/${itemId}/rerun`, { method: "POST" }),
+  evalAnnotate: (id: number, itemId: number, body: EvalAnnotation) =>
+    call<EvalSession>(`/evaluation/sessions/${id}/items/${itemId}/annotation`, { ...json(body), method: "PUT" }),
+  evalGenerate: (id: number, mode: "diagnostic" | "formal", includePersonalization: boolean) =>
+    call<EvalReport>(`/evaluation/sessions/${id}/reports`, json({ mode, include_personalization: includePersonalization })),
+  // a download link cannot send the bearer header either: authorized by the access cookie like the media URLs below
+  evalFileUrl: (reportId: number, name: string) => `/api/evaluation/reports/${reportId}/files/${name}`,
   // <img>, <video> and pdf.js cannot send the bearer header: these URLs are authorized by the httpOnly access cookie.
   fileUrl: (sourceId: number) => `/api/sources/${sourceId}/file`,
   imageUrl: (unitId: number) => `/api/units/${unitId}/image`,

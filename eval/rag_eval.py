@@ -239,11 +239,12 @@ def judge_relevance(models, items: list[tuple[str, str]]) -> list[bool]:
     return [got.get(i, False) for i in range(len(items))]        # a missing verdict counts as not relevant
 
 
-def ragas(models, settings, q: dict, ans, retrieval) -> dict:
+def ragas(models, settings, q: dict, ans, retrieval, *, precision_without_gold: bool = False) -> dict:
     """Simplified RAGAS (judge role). faithfulness: share of shown claims the judge finds supported by the whole retrieved
     context; answer relevancy: does the answer address the question (0/1); context precision: average precision over the
     ranked retrieved units by judged relevance; context recall: share of reference-answer sentences the judge finds supported
-    by the retrieved context."""
+    by the retrieved context. `precision_without_gold` (live diagnostic reports only) ranks the retrieved units of a
+    question that has no gold location; the dataset evaluation never sets it."""
     texts, ids = retrieval.texts, [u.unit_id for u in retrieval.units]
     out = {"faithfulness": None, "answer_relevancy": None, "context_precision": None, "context_recall": None}
     shown = [c for c in (ans.claims if not ans.refused else []) if c.kind == "source"]
@@ -251,7 +252,7 @@ def ragas(models, settings, q: dict, ans, retrieval) -> dict:
         verdicts = label_claims(models, settings, [(c.text, ids) for c in shown], texts, "judge")
         out["faithfulness"] = sum(v == "supported" for v in verdicts) / len(verdicts)
         out["answer_relevancy"] = float(judge_relevance(models, [(q["question"], " ".join(c.text for c in shown))])[0])
-    if q["gold"] and ids:
+    if (q["gold"] or precision_without_gold) and ids:
         rel = judge_relevance(models, [(q["question"], texts[u]) for u in ids])
         hits, ap = 0, 0.0
         for k, r in enumerate(rel, 1):
