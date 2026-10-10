@@ -48,7 +48,7 @@ built frontend. It checks `/ready` and the frontend's API proxy. If a service fa
 ```sh
 python scripts/home_gpu.py stop
 python scripts/home_gpu.py start
-curl -fsS http://127.0.0.1:15173/api/courses
+curl -fsS http://127.0.0.1:15173/api/ready
 ```
 
 The app stays bound to loopback. From a Mac, use an SSH tunnel and open `http://127.0.0.1:15174`:

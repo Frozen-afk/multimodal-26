@@ -147,7 +147,7 @@ def start(*, build: bool = True) -> None:
         _spawn("voice-worker", [str(python), "-m", "app.worker", "--queue", "voice"], env=env)
         web = _spawn("web", [str(node), str(vite), "preview", "--host", "127.0.0.1", "--port", str(WEB_PORT),
                              "--strictPort"], cwd=FRONTEND, env=env)
-        _wait(f"http://127.0.0.1:{WEB_PORT}/api/courses", web)
+        _wait(f"http://127.0.0.1:{WEB_PORT}/api/ready", web)
     except Exception:
         stop()
         raise
@@ -161,7 +161,7 @@ def status() -> None:
         print(f"{kind:13} {', '.join(pids) if pids else 'stopped'}")
     for label, url in (("Ollama", "http://127.0.0.1:11434/api/tags"),
                        ("API", f"http://127.0.0.1:{API_PORT}/ready"),
-                       ("web + proxy", f"http://127.0.0.1:{WEB_PORT}/api/courses"),
+                       ("web + proxy", f"http://127.0.0.1:{WEB_PORT}/api/ready"),
                        ("image (optional)", "http://127.0.0.1:8091/health")):
         print(f"{label:16} {'ok' if _http_ok(url) else 'unavailable'}")
 
