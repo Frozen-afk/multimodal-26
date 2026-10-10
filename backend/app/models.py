@@ -491,6 +491,20 @@ class Answer(BaseModel):
     interactive_visuals: bool = False  # the client may ask for an interactive visual of this answer (SPEC §8.3)
 
 
+class ChatSource(BaseModel):
+    id: int
+    filename: str
+
+
+class ChatTurn(BaseModel):
+    """One question of a saved tutor conversation and the answer it got (GET /courses/{id}/chat)."""
+    id: int                                        # the question's chat message id
+    question: str
+    response_mode: Literal["brief", "deep"]
+    sources: list[ChatSource] = []                 # the sources the question was limited to; empty = all of the course
+    answer: Answer | None = None
+
+
 # --- Interactive visuals (SPEC §8.3) -----------------------------------------
 # The model fills typed data for one approved component; it never writes HTML, CSS, script or a URL. `claim_ids` are
 # indexes into Answer.claims (the shown claims), which carry the provenance and the citations. Limits and cross-checks
@@ -915,3 +929,4 @@ class ReviewIn(BaseModel):
 
 
 Answer.model_rebuild()
+ChatTurn.model_rebuild()

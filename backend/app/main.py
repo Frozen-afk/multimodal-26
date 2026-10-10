@@ -48,6 +48,7 @@ from app.models import (
     AssessmentIn,
     AssessmentOut,
     AttemptIn,
+    ChatTurn,
     Citation,
     ConceptUnitOut,
     CourseOut,
@@ -654,6 +655,24 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
             answer.visual_available = bool(settings.image_base_url and settings.image_model)
             answer.interactive_visuals = settings.interactive_visuals and not answer.refused
             return answer
+
+    @app.get("/courses/{course_id}/chat")
+    def chat_history(course_id: int, request: Request) -> list[ChatTurn]:
+        """The caller's saved conversation in this course (the path id is ownership-checked by the auth middleware)."""
+        with request.app.state.pool.connection() as conn:
+            turns = tutor.conversation(conn, auth.current_student_id(conn, request), course_id)
+        settings = request.app.state.settings
+        for t in turns:                                # as POST /chat sets them, from the settings of now
+            if t.answer is not None:
+                t.answer.visual_available = bool(settings.image_base_url and settings.image_model)
+                t.answer.interactive_visuals = settings.interactive_visuals and not t.answer.refused
+        return turns
+
+    @app.delete("/courses/{course_id}/chat", status_code=204)
+    def clear_chat(course_id: int, request: Request) -> Response:
+        with request.app.state.pool.connection() as conn:
+            tutor.clear_conversation(conn, auth.current_student_id(conn, request), course_id)
+        return Response(status_code=204)
 
     # --- voice input (SPEC §10.7) -------------------------------------------------
     @app.get("/voice/config")

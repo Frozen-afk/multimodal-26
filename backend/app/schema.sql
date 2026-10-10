@@ -253,9 +253,17 @@ CREATE TABLE public.chat_messages (
     answer_id integer,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     voice_transcription_id integer,
+    response_mode text,
+    source_ids integer[] DEFAULT '{}'::integer[] NOT NULL,
+    question_id integer,
+    answer jsonb,
+    cleared_at timestamp with time zone,
+    CONSTRAINT chat_messages_answer_check CHECK ((((question_id IS NULL) AND (answer IS NULL)) OR (role = 'assistant'::text))),
     CONSTRAINT chat_messages_check CHECK (((role = 'user'::text) = ((text IS NOT NULL) AND (answer_id IS NULL)))),
     CONSTRAINT chat_messages_check1 CHECK (((role = 'assistant'::text) = ((answer_id IS NOT NULL) AND (text IS NULL)))),
+    CONSTRAINT chat_messages_response_mode_check CHECK ((response_mode = ANY (ARRAY['brief'::text, 'deep'::text]))),
     CONSTRAINT chat_messages_role_check CHECK ((role = ANY (ARRAY['user'::text, 'assistant'::text]))),
+    CONSTRAINT chat_messages_turn_check CHECK ((((response_mode IS NULL) AND (source_ids = '{}'::integer[])) OR (role = 'user'::text))),
     CONSTRAINT chat_messages_voice_check CHECK (((voice_transcription_id IS NULL) OR (role = 'user'::text)))
 );
 
@@ -1237,6 +1245,10 @@ CREATE INDEX attempts_assessment ON public.attempts USING btree (assessment_id, 
 
 CREATE INDEX attempts_student ON public.attempts USING btree (student_id, question_id);
 
+CREATE INDEX chat_messages_conversation ON public.chat_messages USING btree (student_id, course_id, id) WHERE (cleared_at IS NULL);
+
+CREATE INDEX chat_messages_question ON public.chat_messages USING btree (question_id) WHERE (question_id IS NOT NULL);
+
 CREATE INDEX concept_edges_dst ON public.concept_edges USING btree (dst) WHERE (status = 'accepted'::text);
 
 CREATE INDEX concept_edges_src ON public.concept_edges USING btree (src) WHERE (status = 'accepted'::text);
@@ -1372,6 +1384,9 @@ ALTER TABLE ONLY public.chat_messages
 
 ALTER TABLE ONLY public.chat_messages
     ADD CONSTRAINT chat_messages_course_id_fkey FOREIGN KEY (course_id) REFERENCES public.courses(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.chat_messages
+    ADD CONSTRAINT chat_messages_question_id_fkey FOREIGN KEY (question_id) REFERENCES public.chat_messages(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.chat_messages
     ADD CONSTRAINT chat_messages_student_id_fkey FOREIGN KEY (student_id) REFERENCES public.students(id) ON DELETE CASCADE;

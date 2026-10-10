@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { checked, layout, otherDiagrams, sections } from "./answerView";
 import { api, ApiError, type Answer, type Citation, type Claim, type Course, type GeneratedVisual, type VisualOut } from "./api";
+import { activeSources, chatKey, chatStore, EMPTY, pending, scopeLabel, type Conversation, type Mode, type Turn } from "./chatStore";
 import { CitationPanel } from "./CitationPanel";
 import { InteractiveVisual } from "./InteractiveVisual";
 import { Chip, Diagram, LessonView } from "./Lesson";
@@ -8,8 +9,6 @@ import { Markdown } from "./Markdown";
 import { PageHeading } from "./PageHeading";
 import { QuestionCard } from "./QuestionCard";
 import { VoiceInput } from "./VoiceInput";
-
-type Turn = { q: string; mode: "brief" | "deep"; a?: Answer; error?: string };
 
 function PendingAnswer() {
   const [seconds, setSeconds] = useState(0);
@@ -185,51 +184,90 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
   );
 }
 
-export function Chat({ courseId, studentId }: { courseId: number | null; studentId: number | null }) {
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
+/** Which of the course's ready sources a question is asked about. None checked = all of them. */
+function SourcePicker({ course, selected, onChange }: {
+  course: Course | null; selected: { id: number }[]; onChange: (ids: number[]) => void;
+}) {
+  const ready = course?.sources.filter((s) => s.state === "ready") ?? [];
+  if (ready.length < 2) return null;   // one source: "all" and "this one" are the same question
+  const ids = selected.map((s) => s.id);
+  const toggle = (id: number, on: boolean) => {
+    const next = on ? [...ids, id] : ids.filter((x) => x !== id);
+    onChange(next.length === ready.length ? [] : next);   // every source checked is the same as all
+  };
+  return (
+    <details className="source-picker">
+      <summary>Ask about: <strong>{scopeLabel(ready.filter((s) => ids.includes(s.id)))}</strong></summary>
+      <div role="group" aria-label="Sources to ask about">
+        <label><input type="checkbox" checked={ids.length === 0} onChange={() => onChange([])} /> All sources</label>
+        {ready.map((s) => (
+          <label key={s.id}>
+            <input type="checkbox" checked={ids.includes(s.id)} onChange={(e) => toggle(s.id, e.target.checked)} />{" "}
+            <span className="kind">{s.kind.toUpperCase()}</span> {s.filename}
+          </label>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+export function Chat({ userId, courseId, studentId }: { userId: number; courseId: number | null; studentId: number | null }) {
+  const key = courseId == null ? null : chatKey(userId, courseId);
+  // The conversation is kept in chatStore, so it outlives this page: leaving and coming back finds it as it was.
+  const conv = useSyncExternalStore(chatStore.subscribe, () => (key ? chatStore.get(key) : EMPTY));
+  const { turns, draft: text, voiceId, mode } = conv;
+  const busy = conv.status !== "ready" || turns.some(pending);
   const [open, setOpen] = useState<Citation | null>(null);
-  const [voiceId, setVoiceId] = useState<number | null>(null);   // the transcript the current draft started from
-  const [mode, setMode] = useState<"brief" | "deep">("brief");
+  const [clearError, setClearError] = useState("");
   const [course, setCourse] = useState<Course | null>(null);
-  const epoch = useRef(0);
   const input = useRef<HTMLInputElement>(null);
+  const set = useCallback((patch: Partial<Conversation>) => {
+    if (key) chatStore.update(key, (c) => ({ ...c, ...patch }));
+  }, [key]);
   useEffect(() => {
-    epoch.current += 1;
-    setTurns([]); setText(""); setBusy(false); setOpen(null); setVoiceId(null); setCourse(null);
-    if (courseId == null) return;
+    setOpen(null); setCourse(null); setClearError("");
+    if (courseId == null || key == null) return;
+    void chatStore.load(key, courseId);   // the saved conversation, once per page load
     let live = true;
     const refresh = () => void api.getCourse(courseId).then((c) => { if (live) setCourse(c); }).catch(() => {});
     refresh();
     const timer = window.setInterval(refresh, 5000);
     return () => { live = false; window.clearInterval(timer); };
-  }, [courseId]);
+  }, [courseId, key]);
   // A transcript lands in the normal input, after anything already typed. It is never sent from here.
   const onTranscript = useCallback((transcript: string, id: number) => {
-    setText((t) => (t.trim() ? `${t.trimEnd()} ${transcript}` : transcript));
-    setVoiceId(id);
+    if (key) chatStore.update(key, (c) => ({ ...c, draft: c.draft.trim() ? `${c.draft.trimEnd()} ${transcript}` : transcript, voiceId: id }));
     input.current?.focus();
-  }, []);
+  }, [key]);
 
-  if (courseId == null) return <p>Create a course and upload a PDF, slide deck or lecture video first.</p>;
+  if (courseId == null || key == null) return <p>Create a course and upload a PDF, slide deck or lecture video first.</p>;
+  const scope = activeSources(conv.sourceIds, course);
 
-  async function ask(question = text, responseMode = mode, transcriptionId = voiceId) {
-    const q = question.trim();
-    if (!q || busy || courseId == null || !course?.chat_ready) return;
-    const requestEpoch = epoch.current;
-    setText(""); setVoiceId(null); setBusy(true);
-    const idx = turns.length;
-    setTurns((t) => [...t, { q, mode: responseMode }]);
+  /** Ask a question. The answer is written to the store, so it still arrives if this page is left meanwhile. */
+  async function ask(q: string, responseMode: Mode, sources: Turn["sources"], transcriptionId: number | null = null) {
+    q = q.trim();
+    if (!q || busy || courseId == null || key == null || !course?.chat_ready) return;
+    const id = chatStore.start(key, { q, mode: responseMode, sources });
     try {
-      const a = await api.chat(courseId, q, studentId ?? undefined, transcriptionId ?? undefined, responseMode);
-      if (epoch.current !== requestEpoch) return;
-      setTurns((t) => t.map((x, i) => (i === idx ? { ...x, a } : x)));
+      const a = await api.chat(courseId, q, studentId ?? undefined, transcriptionId ?? undefined, responseMode,
+                               sources.map((s) => s.id));
+      chatStore.settle(key, id, { a });
     } catch (e) {
-      if (epoch.current !== requestEpoch) return;
-      const msg = e instanceof ApiError && e.status === 409 ? "This course needs at least one indexed source before you can ask questions." : (e as Error).message;
-      setTurns((t) => t.map((x, i) => (i === idx ? { ...x, error: msg } : x)));
-    } finally { if (epoch.current === requestEpoch) setBusy(false); }
+      const error = e instanceof ApiError && e.status === 409 ? "This course needs at least one indexed source before you can ask questions." : (e as Error).message;
+      chatStore.settle(key, id, { error });
+    }
+  }
+
+  async function clear() {
+    if (courseId == null || key == null) return;
+    setClearError("");
+    try { await chatStore.clear(key, courseId); } catch (e) { setClearError((e as Error).message); }
+  }
+
+  function submit() {
+    if (!text.trim() || busy || !course?.chat_ready) return;
+    set({ draft: "", voiceId: null });
+    void ask(text, mode, scope, voiceId);
   }
 
   return (
@@ -242,34 +280,42 @@ export function Chat({ courseId, studentId }: { courseId: number | null; student
     <div className={`chat ${open ? "with-panel" : "with-hint"}`}>
       <section>
         <div aria-live="polite" className="log">
-          {turns.length === 0 && (
+          {conv.status === "loading" && <p className="muted" role="status">Loading your conversation…</p>}
+          {conv.status === "failed" && <p className="error" role="alert">Your saved conversation could not be loaded.{" "}
+            <button type="button" onClick={() => void chatStore.load(key, courseId)}>Try again</button></p>}
+          {conv.status === "ready" && turns.length === 0 && (
             <div className="empty">
               <span>✧</span>
               <h2>A question is a good place to start.</h2>
               <p className="muted">Ask about a concept from your course.<br />If the material doesn’t cover it, I’ll say so.</p>
             </div>
           )}
-          {turns.map((t, i) => (
-            <div key={i} className="turn">
-              <p className="q">{t.q}</p>
+          {turns.map((t) => (
+            <div key={t.id} className="turn">
+              <p className="q">{t.q}{t.sources.length > 0 && <span className="scope">Asked about {t.sources.map((s) => s.filename).join(", ")}</span>}</p>
               {t.a && <div className="message"><AnswerView a={t.a} onOpen={setOpen} /></div>}
               {t.a && !t.a.refused && <div className="row">
-                {t.mode === "brief" && <button disabled={busy} onClick={() => void ask(t.q, "deep", null)}>Explain deeply</button>}
+                {t.mode === "brief" && <button disabled={busy} onClick={() => void ask(t.q, "deep", t.sources)}>Explain deeply</button>}
                 {t.a.claims.filter((c) => c.section === "next_topics").slice(0, 1).map((c, j) =>
-                  <button key={j} disabled={busy} onClick={() => void ask(`Teach me this related topic: ${c.text}`.slice(0, 4000), "brief", null)}>Study the related topic</button>)}
+                  <button key={j} disabled={busy} onClick={() => void ask(`Teach me this related topic: ${c.text}`.slice(0, 4000), "brief", t.sources)}>Study the related topic</button>)}
               </div>}
               {t.error && <p role="alert" className="error">{t.error}</p>}
-              {!t.a && !t.error && <PendingAnswer />}
+              {pending(t) && <PendingAnswer />}
             </div>
           ))}
+          {turns.length > 0 && !busy && (
+            <div className="row"><button type="button" onClick={() => void clear()}>Clear conversation</button></div>
+          )}
+          {clearError && <p role="alert" className="error">{clearError}</p>}
         </div>
         <VoiceInput key={courseId} courseId={courseId} studentId={studentId} onTranscript={onTranscript} />
-        <form className="composer" onSubmit={(e) => { e.preventDefault(); void ask(); }}>
+        <SourcePicker course={course} selected={scope} onChange={(sourceIds) => set({ sourceIds })} />
+        <form className="composer" onSubmit={(e) => { e.preventDefault(); submit(); }}>
           <label className="sr-only" htmlFor="q">Question</label>
-          <input id="q" ref={input} value={text} placeholder="What would you like to understand?"
-                 onChange={(e) => { setText(e.target.value); if (!e.target.value) setVoiceId(null); }} />
+          <input id="q" ref={input} value={text} placeholder={scope.length > 0 ? `Ask about ${scopeLabel(scope)}…` : "What would you like to understand?"}
+                 onChange={(e) => set(e.target.value ? { draft: e.target.value } : { draft: "", voiceId: null })} />
           <label className="sr-only" htmlFor="response-mode">Explanation length</label>
-          <select id="response-mode" value={mode} onChange={(e) => setMode(e.target.value as "brief" | "deep")}>
+          <select id="response-mode" value={mode} onChange={(e) => set({ mode: e.target.value as Mode })}>
             <option value="brief">Brief</option><option value="deep">Deep</option>
           </select>
           <button disabled={busy || !text.trim() || !course?.chat_ready}>Ask ↗</button>

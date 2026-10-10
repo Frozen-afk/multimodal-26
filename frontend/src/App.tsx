@@ -4,6 +4,7 @@ import { api, type CourseSummary } from "./api";
 import { AuthPage } from "./AuthPage";
 import { safeNext } from "./authLogic";
 import { Chat } from "./Chat";
+import { chatStore } from "./chatStore";
 import { CourseBar } from "./CourseBar";
 import { courseKey, loadCourse, reconcile, saveCourse } from "./courseLogic";
 import { CourseMap } from "./CourseMap";
@@ -35,7 +36,7 @@ function Account({ user }: { user: User }) {
         <span className="avatar" aria-hidden="true">{user.display_name.trim().charAt(0).toUpperCase() || "?"}</span>
         <span><strong>{user.display_name}</strong><small>@{user.username}</small></span>
       </div>
-      <button type="button" disabled={busy} onClick={() => { setBusy(true); void logout(); }}>
+      <button type="button" disabled={busy} onClick={() => { setBusy(true); chatStore.forget(user.id); void logout(); }}>
         {busy ? "Signing out…" : "Sign out"}
       </button>
     </div>
@@ -141,7 +142,7 @@ function Workspace({ user }: { user: User }) {
                                       onCourse={(id) => { choose(id); void refreshCourses(); }}
                                       onDeleted={() => { choose(null); void refreshCourses(); }}
                                       onGone={refreshCourses} onRetry={refreshCourses} />} />
-          <Route path="/chat" element={<Chat courseId={courseId} studentId={studentId} />} />
+          <Route path="/chat" element={<Chat userId={user.id} courseId={courseId} studentId={studentId} />} />
           <Route path="/quiz" element={<Quiz courseId={courseId} studentId={studentId} />} />
           <Route path="/report/:id" element={<Report courseId={courseId} studentId={studentId} />} />
           <Route path="/dashboard" element={<Dashboard courseId={courseId} studentId={studentId} />} />

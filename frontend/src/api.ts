@@ -61,6 +61,10 @@ export interface Answer {
   visual_available?: boolean;
   interactive_visuals?: boolean;   // the server will build an interactive visual for this answer on request
 }
+// A saved tutor conversation turn (models.py: ChatTurn). `sources` empty = asked about all of the course.
+export interface ChatTurn {
+  id: number; question: string; response_mode: "brief" | "deep"; sources: { id: number; filename: string }[]; answer: Answer | null;
+}
 export interface GeneratedVisual {
   answer_id: number; image_url: string; model: string; source_unit_ids: number[]; caption: string;
 }
@@ -230,9 +234,12 @@ export const api = {
   rebuildTaxonomy: (courseId: number) => call<Job>(`/courses/${courseId}/rebuild-taxonomy`, { method: "POST" }),
   retryJob: (id: number) => call<Job>(`/jobs/${id}/retry`, { method: "POST" }),
   chat: (courseId: number, message: string, studentId?: number, voiceTranscriptionId?: number,
-         responseMode: "brief" | "deep" = "brief") =>
+         responseMode: "brief" | "deep" = "brief", sourceIds: number[] = []) =>
     call<Answer>("/chat", json({ course_id: courseId, message, student_id: studentId,
-      voice_transcription_id: voiceTranscriptionId, response_mode: responseMode })),
+      voice_transcription_id: voiceTranscriptionId, response_mode: responseMode,
+      scope: sourceIds.length > 0 ? { source_ids: sourceIds } : {} })),   // no source_ids = all of the course
+  chatHistory: (courseId: number) => call<ChatTurn[]>(`/courses/${courseId}/chat`),
+  clearChat: (courseId: number) => call<void>(`/courses/${courseId}/chat`, { method: "DELETE" }),
   voiceConfig: () => call<VoiceConfig>("/voice/config"),
   voiceUpload: (courseId: number, audio: Blob, language: VoiceLanguage, studentId?: number, signal?: AbortSignal) => {
     const form = new FormData();

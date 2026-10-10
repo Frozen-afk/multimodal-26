@@ -225,3 +225,22 @@ def test_history_carries_source_claims_only(client, ingest):
     prompt = [c for c in s.chat.calls if c["schema"] == "DraftLesson"][-1]["user"]
     assert "user: What is gradient descent?" in prompt and "minimises a loss function" in prompt
     assert "OUTSIDE-SENTINEL" not in prompt
+
+
+def test_conversation_is_saved_with_its_scope_and_can_be_cleared(client, ingest):
+    cid, sid = ingest(CORPUS)
+    scoped = client.post("/chat", json={"course_id": cid, "message": Q, "response_mode": "deep",
+                                        "scope": {"source_ids": [sid]}}).json()
+    plain = client.post("/chat", json={"course_id": cid, "message": "What is the learning rate?"}).json()
+    turns = client.get(f"/courses/{cid}/chat").json()
+    assert [t["question"] for t in turns] == [Q, "What is the learning rate?"]
+    assert turns[0]["response_mode"] == "deep" and [s["id"] for s in turns[0]["sources"]] == [sid]
+    assert turns[0]["sources"][0]["filename"] and turns[1]["sources"] == [] and turns[1]["response_mode"] == "brief"
+    assert turns[0]["answer"]["answer_id"] == scoped["answer_id"] and turns[1]["answer"] == plain   # shown as it was sent
+    assert client.delete(f"/courses/{cid}/chat").status_code == 204
+    assert client.get(f"/courses/{cid}/chat").json() == []
+    client.post("/chat", json={"course_id": cid, "message": "What is a loss function?"})
+    prompt = [c for c in client.stack.chat.calls if c["schema"] == "DraftLesson"][-1]["user"]
+    assert "user: What is gradient descent?" not in prompt                  # a cleared conversation is not history
+    assert [t["question"] for t in client.get(f"/courses/{cid}/chat").json()] == ["What is a loss function?"]
+    assert client.get("/courses/9999/chat").status_code == 404
