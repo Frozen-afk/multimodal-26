@@ -152,6 +152,48 @@ button.imgbtn { padding: 0; display: block; width: 100%; } .imgbtn img { display
 .map { height: 480px; border: 1px solid var(--line); border-radius: 8px; background: #fbfcf7; margin: 12px 0; }
 .warn li { margin: 2px 0; }
 
+/* Sign-in and registration: one centered card on the paper background. */
+.auth-loading { min-height: 100vh; display: grid; place-items: center; color: var(--muted); font-size: 13px; }
+.auth-shell { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+              padding: 40px 16px; background: radial-gradient(circle at 20% 0%, var(--side), transparent 55%), var(--paper); }
+.auth-card { width: min(440px, 100%); padding: 40px 38px 30px; border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+             box-shadow: 0 18px 50px -30px #182c2255; }
+.auth-brand { display: flex; align-items: center; gap: 10px; font-size: 26px; color: var(--green); margin-bottom: 30px; }
+.auth-brand span { font-size: 16px; font-weight: 600; letter-spacing: -.4px; color: var(--ink); }
+.auth-card h1 { font-size: 34px; letter-spacing: -1px; margin: 10px 0 10px; }
+.auth-card > p.muted { margin: 0 0 24px; }
+.auth-form { flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 16px; }
+.auth-form > button { padding: 12px 15px; font-size: 13px; margin-top: 6px; }
+.auth-field { display: flex; flex-direction: column; gap: 6px; }
+.auth-field label { font-size: 12px; font-weight: 600; }
+.auth-field input { width: 100%; padding: 11px 12px; font-size: 14px; }
+.auth-field.invalid input { border-color: var(--bad); }
+.field-msg { margin: 0; font-size: 12px; }
+.password-input { position: relative; display: flex; }
+.password-input input { padding-right: 64px; }
+.password-input .reveal { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); padding: 5px 9px; border: 0;
+                          font-size: 11px; color: var(--muted); }
+.password-input .reveal:hover { color: var(--green); }
+.strength { display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--muted); }
+.strength > span { display: flex; gap: 4px; flex: 1; }
+.strength i { flex: 1; height: 4px; border-radius: 2px; background: var(--line); }
+.strength[data-level="1"] i.on { background: var(--bad); } .strength[data-level="2"] i.on { background: var(--warn); }
+.strength[data-level="3"] i.on, .strength[data-level="4"] i.on { background: var(--ok); }
+.auth-alert { margin: 0; padding: 11px 14px; border-radius: 6px; background: var(--notice); color: var(--bad); font-size: 13px; }
+.auth-switch { margin: 26px 0 0; padding-top: 20px; border-top: 1px solid var(--line); font-size: 13px; text-align: center; color: var(--muted); }
+.auth-foot { margin-top: 22px; font-size: 11px; color: var(--muted); }
+
+/* Signed-in account in the sidebar. */
+.account { display: flex; flex-direction: column; gap: 10px; padding: 14px 0; margin-top: auto; border-top: 1px solid var(--line); }
+.account + .sidebar-bottom { margin-top: 14px; }
+.account-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.account-who > span:last-child { display: flex; flex-direction: column; min-width: 0; font-size: 13px; }
+.account-who strong, .account-who small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-who small { color: var(--muted); font-size: 11px; }
+.avatar { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--green);
+          color: var(--on-green); font-weight: 700; font-size: 13px; }
+.account button { align-self: flex-start; }
+
 @media (max-width: 1000px) {
   .sidebar { width: 200px; padding: 30px 18px; } .page { margin-left: 200px; padding: 0 28px; }
   .chat.with-hint, .chat.with-panel { grid-template-columns: 1fr; } .page-heading h1 { font-size: 39px; }
@@ -160,6 +202,8 @@ button.imgbtn { padding: 0; display: block; width: 100%; } .imgbtn img { display
   .sidebar { position: static; width: 100%; padding: 16px; border-right: 0; border-bottom: 1px solid var(--line); }
   .brand { margin-bottom: 12px; font-size: 27px; } .brand span { font-size: 16px; }
   .sidebar-bottom, .sidebar > .eyebrow { display: none; }
+  .account { flex-direction: row; align-items: center; justify-content: space-between; padding: 10px 0 0; margin-top: 10px; }
+  .auth-card { padding: 30px 22px 24px; } .auth-card h1 { font-size: 29px; }
   .sidebar nav { display: flex; gap: 4px; margin: 0; overflow: auto; } .sidebar nav a { padding: 9px; font-size: 11px; white-space: nowrap; }
   .page { margin: 0; padding: 0 18px; } .topbar { min-height: 75px; } .breadcrumb { display: none; }
   .page-heading { margin-top: 32px; } .page-heading h1 { font-size: 35px; }
