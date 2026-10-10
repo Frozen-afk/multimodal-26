@@ -64,8 +64,9 @@ def test_end_to_end_demo(api, conn):
     assert off["refused"] and off["claims"] == []
 
     # --- a student: diagnostic, quiz with a deliberate distractor, report, no repeats ----------------------------------
-    sid = api.post("/students", json={"name": "Asha", "goals": "pass", "language": "hi",
-                                      "exam_date": (datetime.now(UTC) + timedelta(days=14)).date().isoformat()}).json()["id"]
+    sid = api.act_as(name="Asha")
+    api.patch(f"/students/{sid}", json={"goals": "pass", "language": "hi",
+                                        "exam_date": (datetime.now(UTC) + timedelta(days=14)).date().isoformat()})
     topics = [x["id"] for x in api.get(f"/courses/{cid}/taxonomy").json()["concepts"] if x["kind"] == "topic"]
     assert api.post(f"/students/{sid}/intake", json={"course_id": cid, "self_ratings": {topics[0]: 4}}).status_code == 200
     diag = api.post("/assessments", json={"student_id": sid, "course_id": cid, "kind": "diagnostic", "n": 10}).json()

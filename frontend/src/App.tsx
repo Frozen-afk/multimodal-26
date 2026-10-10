@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
-import { BrowserRouter, NavLink, Route, Routes, useLocation } from "react-router";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useSearchParams } from "react-router";
 import { api, type CourseSummary } from "./api";
+import { AuthPage } from "./AuthPage";
+import { safeNext } from "./authLogic";
 import { Chat } from "./Chat";
 import { CourseBar } from "./CourseBar";
-import { loadCourse, reconcile, saveCourse } from "./courseLogic";
+import { courseKey, loadCourse, reconcile, saveCourse } from "./courseLogic";
 import { CourseMap } from "./CourseMap";
 import { Dashboard } from "./Dashboard";
 import { Flashcards } from "./Flashcards";
 import { Quiz } from "./Quiz";
 import { Report } from "./Report";
+import { logout, refresh, resumeIfStale, session, type User } from "./session";
 import { TaxonomyReview } from "./TaxonomyReview";
 import { Upload } from "./Upload";
 
@@ -24,16 +27,69 @@ function Crumb() {
   return <div className="breadcrumb">YOUR LEARNING SPACE <span>/</span> <span>{label}</span></div>;
 }
 
+function Account({ user }: { user: User }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="account">
+      <div className="account-who">
+        <span className="avatar" aria-hidden="true">{user.display_name.trim().charAt(0).toUpperCase() || "?"}</span>
+        <span><strong>{user.display_name}</strong><small>@{user.username}</small></span>
+      </div>
+      <button type="button" disabled={busy} onClick={() => { setBusy(true); void logout(); }}>
+        {busy ? "Signing out…" : "Sign out"}
+      </button>
+    </div>
+  );
+}
+
+/** Signed-out visitors reach only /login and /register; any other path sends them there and back afterwards. */
+function SignedOut() {
+  const { pathname, search } = useLocation();
+  const next = pathname === "/login" || pathname === "/register" ? "" : `?next=${encodeURIComponent(pathname + search)}`;
+  return (
+    <Routes>
+      <Route path="/login" element={<AuthPage mode="login" />} />
+      <Route path="/register" element={<AuthPage mode="register" />} />
+      <Route path="*" element={<Navigate to={`/login${next}`} replace />} />
+    </Routes>
+  );
+}
+
+/** /login or /register once signed in (just now, or in another tab): on to `?next=` or the library. */
+function AfterSignIn() {
+  const [params] = useSearchParams();
+  return <Navigate to={safeNext(params.get("next"))} replace />;
+}
+
 export function App() {
-  const [courseId, setCourseId] = useState<number | null>(loadCourse);
-  const [studentId, setStudentId] = useState<number | null>(null);
+  const auth = useSyncExternalStore(session.subscribe, session.get);
+  useEffect(() => {
+    void refresh();   // restore the session from the refresh cookie
+    const onVisible = () => { if (document.visibilityState === "visible") resumeIfStale(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+  return (
+    <BrowserRouter>
+      {auth.status === "loading" ? <div className="auth-loading" role="status">Loading your workspace…</div>
+        : auth.status === "anonymous" ? <SignedOut />
+        // keyed by user: a different account never sees the previous one's in-memory state
+        : <Workspace key={auth.user.id} user={auth.user} />}
+    </BrowserRouter>
+  );
+}
+
+function Workspace({ user }: { user: User }) {
+  const key = courseKey(user.id);
+  const [courseId, setCourseId] = useState<number | null>(() => loadCourse(undefined, key));
+  const [studentId, setStudentId] = useState<number | null>(user.student_id);
   const [courses, setCourses] = useState<CourseSummary[] | null>(null);
   const [coursesError, setCoursesError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const choose = useCallback((id: number | null) => {
-    setCourseId(id); saveCourse(id);
+    setCourseId(id); saveCourse(id, undefined, key);
     if (id != null) setNotice(null);
-  }, []);
+  }, [key]);
   // Reload the list and drop a saved id the server no longer has (volume reset, deleted course). An outage keeps the id.
   const refreshCourses = useCallback(async () => {
     try {
@@ -42,32 +98,33 @@ export function App() {
       setCourseId((cur) => {
         const keep = reconcile(cur, list);
         if (cur != null && keep == null) {
-          saveCourse(null);
+          saveCourse(null, undefined, key);
           setStudentId(null);
           setNotice("The saved course no longer exists (the database may have been reset). Choose or create a course.");
         }
         return keep;
       });
     } catch (e) { setCoursesError((e as Error).message); }
-  }, []);
+  }, [key]);
   useEffect(() => { void refreshCourses(); }, [refreshCourses]);
   useEffect(() => {
     if (studentId != null) return;
     let live = true;
-    const load = () => void api.defaultStudent().then((student) => { if (live) setStudentId(student.id); })
+    const load = () => void api.myStudent().then((student) => { if (live) setStudentId(student.id); })
       .catch(() => { /* retry after a temporary outage */ });
     load();
     const timer = setInterval(load, 10000);
     return () => { live = false; clearInterval(timer); };
   }, [studentId]);
   return (
-    <BrowserRouter>
+    <>
       <aside className="sidebar">
         <NavLink className="brand" to="/">◈ <span>Course<br />Companion</span></NavLink>
         <div className="eyebrow">Your workspace</div>
         <nav aria-label="Main navigation">
           {NAV.map(([to, icon, label]) => <NavLink key={to} to={to} end>{icon} &nbsp; {label}</NavLink>)}
         </nav>
+        <Account user={user} />
         <div className="sidebar-bottom">
           <span className="dot" /> Models on your hardware
           <p>Every explanation starts<br />with your course material.</p>
@@ -91,10 +148,13 @@ export function App() {
           <Route path="/flashcards" element={<Flashcards courseId={courseId} studentId={studentId} />} />
           <Route path="/review" element={<TaxonomyReview courseId={courseId} />} />
           <Route path="/map" element={<CourseMap courseId={courseId} studentId={studentId ?? undefined} />} />
+          <Route path="/login" element={<AfterSignIn />} />
+          <Route path="/register" element={<AfterSignIn />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         </main>
         <footer>Built around your material. Shaped by your understanding.</footer>
       </div>
-    </BrowserRouter>
+    </>
   );
 }

@@ -206,6 +206,7 @@ def test_flashcards_scope_order_and_errors(api, bankc, conn):
 # --- Hindi ----------------------------------------------------------------------------------------------------------------------------
 
 def chat(api, bankc, sid, q="What is gradient descent?"):
+    api.act_as(sid)
     r = api.post("/chat", json={"course_id": bankc.cid, "student_id": sid, "message": q})
     assert r.status_code == 200, r.text
     return r.json()
@@ -244,6 +245,7 @@ def test_hindi_translates_after_grounding_and_changes_nothing_else(api, bankc, c
     # answering the Hindi student's micro-check is graded exactly as for the English student
     for s, a in ((en, a_en), (hi, a_hi)):
         mc = a["micro_check"]
+        api.act_as(s)
         g = api.post(f"/attempts/{mc['attempt_id']}", json=body_for(conn, mc["attempt_id"], True)).json()
         assert g["score"] == 1.0 and "हिंदी" not in g["feedback"]
         assert learner.replay_mismatches(conn, s) == []

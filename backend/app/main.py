@@ -8,17 +8,20 @@ with intact checksums and the embedding model is usable (embedding is needed by 
 """
 
 import logging
+import re
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from app import (
+    auth,
     courses,
     dashboard,
     db,
@@ -58,7 +61,6 @@ from app.models import (
     Report,
     ReviewIn,
     SourceOut,
-    StudentIn,
     StudentOut,
     StudentUpdate,
     TaxonomyOut,
@@ -73,11 +75,37 @@ class CreateCourse(BaseModel):
     name: str = Field(min_length=1, max_length=200)
 
 
+class RegisterRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=50, pattern=r"^[a-zA-Z0-9_]+$")
+    password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=1, max_length=128)
+    display_name: str = Field(min_length=1, max_length=100, pattern=r"\S")
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=50)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class UserOut(BaseModel):
+    id: int
+    username: str
+    display_name: str
+    student_id: int | None
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int   # seconds
+    user: UserOut
+
+
 class ChatRequest(BaseModel):
     course_id: int
     message: str = Field(min_length=1, max_length=4000)
     scope: dict = {}
-    student_id: int | None = None   # no auth: a student is picked by the client; omitted = the demo student
+    student_id: int | None = None   # must be the caller's own student; omitted = the caller's student
     voice_transcription_id: int | None = None   # provenance: the transcript this message was edited from (SPEC §10.7)
     response_mode: Literal["brief", "deep"] = "brief"
 
@@ -102,6 +130,9 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         app.state.settings = s
         for w in s.warnings():
             log.warning(w)
+        if s.ephemeral_jwt_secret:
+            log.warning("JWT_SECRET_KEY is not set: using a random per-process secret; sessions end on restart and "
+                        "are not shared between workers. Set it in production.")
         for line in devices.describe(s):   # uvicorn configures only its own loggers
             logging.getLogger("uvicorn.error").info(line)
         voice.sweep_tmp(s)
@@ -215,6 +246,190 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     def _bank(_r, e):
         return JSONResponse({"detail": str(e)}, status_code=409)
 
+    @app.exception_handler(auth.AuthError)
+    def _auth_error(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=401)
+
+    @app.exception_handler(auth.UsernameTaken)
+    def _username_taken(_r, e):
+        return JSONResponse({"detail": str(e)}, status_code=409)
+
+    @app.exception_handler(auth.TooManyAttempts)
+    def _too_many(_r, e: auth.TooManyAttempts):
+        return JSONResponse({"detail": str(e)}, status_code=429, headers={"Retry-After": str(e.retry_after)})
+
+    # --- auth middleware: protect every route except the whitelist ------
+    PUBLIC_PATHS = frozenset({"/health", "/ready", "/auth/register", "/auth/login", "/auth/refresh", "/auth/logout"})
+    # <img>, <video> and the PDF viewer cannot send an Authorization header; these read-only GETs also accept the
+    # SameSite=Strict access-token cookie. Nothing else does, so the cookie cannot be used for cross-site writes.
+    MEDIA_PATH = re.compile(r"^/(sources/\d+/file|units/\d+/image|answers/\d+/visual/image)$")
+    ACCESS_COOKIE, REFRESH_COOKIE = "access_token", "refresh_token"
+
+    def _unauthorized(detail: str) -> JSONResponse:
+        return JSONResponse({"detail": detail}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+
+    @app.middleware("http")
+    async def auth_middleware(request: Request, call_next):
+        path = request.url.path
+        if path in PUBLIC_PATHS:
+            return await call_next(request)
+        authorization = request.headers.get("authorization", "")
+        if authorization.startswith("Bearer "):
+            token = authorization[7:]
+        elif request.method in ("GET", "HEAD") and MEDIA_PATH.match(path) and request.cookies.get(ACCESS_COOKIE):
+            token = request.cookies[ACCESS_COOKIE]
+        else:
+            return _unauthorized("not authenticated")
+        try:
+            payload = auth.decode_token(token, request.app.state.settings.jwt_secret_key, "access")
+        except auth.AuthError as e:
+            return _unauthorized(str(e))
+        version = await run_in_threadpool(auth.token_version, request.app.state.pool, payload["sub"])
+        if version is None or payload.get("ver") != version:   # signed out everywhere, or the user is gone
+            return _unauthorized("session revoked")
+        if missing := await run_in_threadpool(auth.path_access, request.app.state.pool, path, payload["sub"]):
+            return JSONResponse({"detail": missing}, status_code=404)
+        request.state.user_id = payload["sub"]
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        if request.url.path.startswith("/auth/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    # --- auth helpers ---------------------------------------------------
+    def _limiters(request: Request) -> tuple[auth.LoginLimiter, auth.LoginLimiter]:
+        st = request.app.state
+        if not hasattr(st, "login_limiter"):
+            s = st.settings
+            st.login_limiter = auth.LoginLimiter(s.login_max_failures, s.login_window_seconds)
+            # one address may hold many accounts (or sit behind a proxy): a looser per-address bound
+            st.address_limiter = auth.LoginLimiter(s.login_max_failures * 5, s.login_window_seconds)
+        return st.login_limiter, st.address_limiter
+
+    def _client(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def _require_xhr(request: Request) -> None:
+        """Cookie-authenticated POSTs need a header a cross-site form cannot send (forces a CORS preflight)."""
+        if request.headers.get("x-requested-with") != "XMLHttpRequest":
+            raise HTTPException(403, "missing X-Requested-With header")
+
+    def _set_auth_cookies(response: Response, access: str, refresh: str, s: Settings) -> None:
+        response.set_cookie(key=REFRESH_COOKIE, value=refresh, httponly=True, samesite="strict",
+                            secure=s.cookie_secure, path="/auth", max_age=s.jwt_refresh_token_expire_days * 86400)
+        response.set_cookie(key=ACCESS_COOKIE, value=access, httponly=True, samesite="strict",
+                            secure=s.cookie_secure, path="/", max_age=s.jwt_access_token_expire_minutes * 60)
+
+    def _clear_auth_cookies(response: Response, s: Settings) -> None:
+        response.delete_cookie(REFRESH_COOKIE, path="/auth", httponly=True, samesite="strict", secure=s.cookie_secure)
+        response.delete_cookie(ACCESS_COOKIE, path="/", httponly=True, samesite="strict", secure=s.cookie_secure)
+
+    def _user_out(u: dict) -> UserOut:
+        return UserOut(id=u["id"], username=u["username"], display_name=u["display_name"], student_id=u.get("student_id"))
+
+    def _auth_response(response: Response, user: dict, s: Settings) -> AuthResponse:
+        access = auth.create_access_token(user["id"], user["token_version"], s.jwt_secret_key,
+                                          s.jwt_access_token_expire_minutes)
+        refresh = auth.create_refresh_token(user["id"], user["token_version"], s.jwt_secret_key,
+                                            s.jwt_refresh_token_expire_days)
+        _set_auth_cookies(response, access, refresh, s)
+        return AuthResponse(access_token=access, expires_in=s.jwt_access_token_expire_minutes * 60,
+                            user=_user_out(user))
+
+    # --- auth routes ----------------------------------------------------
+    @app.post("/auth/register", status_code=201)
+    def auth_register(body: RegisterRequest, request: Request, response: Response) -> AuthResponse:
+        if body.password != body.confirm_password:
+            raise HTTPException(422, "passwords do not match")
+        if problem := auth.password_problem(body.password):
+            raise HTTPException(422, problem)
+        if body.password.lower() == body.username.lower():
+            raise HTTPException(422, "password must not be the username")
+        _, by_address = _limiters(request)
+        key = f"register:{_client(request)}"
+        by_address.check(key)
+        by_address.fail(key)   # every registration counts: bounds account creation per address
+        with request.app.state.pool.connection() as conn:
+            user = auth.register_user(conn, body.username, body.password, body.display_name)
+        return _auth_response(response, user, request.app.state.settings)
+
+    @app.post("/auth/login")
+    def auth_login(body: LoginRequest, request: Request, response: Response) -> AuthResponse:
+        by_user, by_address = _limiters(request)
+        user_key, address_key = f"user:{body.username.lower()}", f"addr:{_client(request)}"
+        by_user.check(user_key)
+        by_address.check(address_key)
+        with request.app.state.pool.connection() as conn:
+            try:
+                user = auth.authenticate_user(conn, body.username, body.password)
+            except auth.AuthError:
+                by_user.fail(user_key)
+                by_address.fail(address_key)
+                raise
+        by_user.reset(user_key)
+        return _auth_response(response, user, request.app.state.settings)
+
+    @app.post("/auth/refresh")
+    def auth_refresh(request: Request, response: Response) -> AuthResponse:
+        _require_xhr(request)
+        s = request.app.state.settings
+        token = request.cookies.get(REFRESH_COOKIE)
+        if not token:
+            raise HTTPException(401, "no refresh token")
+        try:
+            payload = auth.decode_token(token, s.jwt_secret_key, "refresh")
+            with request.app.state.pool.connection() as conn:
+                user = auth.get_user_by_id(conn, payload["sub"])
+            if payload.get("ver") != user["token_version"]:
+                raise auth.AuthError("session revoked")
+        except auth.AuthError as e:
+            failed = JSONResponse({"detail": str(e)}, status_code=401)
+            _clear_auth_cookies(failed, s)
+            return failed
+        return _auth_response(response, user, s)
+
+    @app.post("/auth/logout")
+    def auth_logout(request: Request, response: Response) -> dict:
+        """Ends every session of the user (all devices), not only this browser's."""
+        _require_xhr(request)
+        s = request.app.state.settings
+        token = request.cookies.get(REFRESH_COOKIE)
+        if token:
+            try:
+                payload = auth.decode_token(token, s.jwt_secret_key, "refresh")
+                with request.app.state.pool.connection() as conn:
+                    auth.revoke_sessions(conn, payload["sub"])
+            except auth.AuthError:
+                pass   # already invalid: nothing to revoke
+        _clear_auth_cookies(response, s)
+        return {"ok": True}
+
+    @app.get("/auth/me")
+    def auth_me(request: Request) -> UserOut:
+        return _user_out(auth.get_current_user(request))
+
+    def _owns_answer(conn, request: Request, answer_id: int) -> bool:
+        return conn.execute("SELECT 1 FROM chat_messages WHERE answer_id = %s AND student_id = %s",
+                            (answer_id, auth.current_student_id(conn, request))).fetchone() is not None
+
+    def _own_course(conn, request: Request, course_id: int) -> None:
+        """For a course named in a body or query (path ids are checked by the auth middleware)."""
+        if not auth.owns_course(conn, auth.current_user_id(request), course_id):
+            raise courses.CourseNotFound(course_id)
+
+    def _own_student(conn, request: Request, student_id: int | None) -> int:
+        """The caller's student id; another learner's id is reported as missing (no existence oracle)."""
+        own = auth.current_student_id(conn, request)
+        if student_id is not None and student_id != own:
+            raise students.StudentNotFound(student_id)
+        return own
+
     @app.get("/health")
     def health() -> dict:
         return {"status": "ok"}
@@ -239,7 +454,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     @app.get("/courses")
     def list_courses(request: Request) -> list[CourseSummary]:
         with request.app.state.pool.connection() as conn:
-            return courses.list_courses(conn)
+            return courses.list_courses(conn, auth.current_user_id(request))
 
     @app.post("/courses", status_code=201)
     def create_course(body: CreateCourse, request: Request) -> CourseOut:
@@ -247,7 +462,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         if not name:
             raise HTTPException(422, "Course name cannot be empty")
         with request.app.state.pool.connection() as conn:
-            row = courses.create_course(conn, name)
+            row = courses.create_course(conn, name, auth.current_user_id(request))
             return courses.course_out(conn, row["id"])
 
     @app.get("/courses/{course_id}")
@@ -338,9 +553,8 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     def get_graph(course_id: int, request: Request, student_id: int | None = None,
                   version: int | None = None) -> GraphOut:
         with request.app.state.pool.connection() as conn:
-            if student_id is not None and not conn.execute(
-                    "SELECT 1 FROM students WHERE id = %s", (student_id,)).fetchone():
-                raise HTTPException(404, "student not found")
+            if student_id is not None:
+                student_id = _own_student(conn, request, student_id)
             return taxonomy_api.graph_out(conn, course_id, student_id, request.app.state.settings.learner_params_version,
                                           version)
 
@@ -431,11 +645,10 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     @app.post("/chat")
     def chat(body: ChatRequest, request: Request) -> Answer:
         with request.app.state.pool.connection() as conn:
-            if body.student_id is not None and not conn.execute(
-                    "SELECT 1 FROM students WHERE id = %s", (body.student_id,)).fetchone():
-                raise HTTPException(404, "student not found")
+            student_id = _own_student(conn, request, body.student_id)
+            _own_course(conn, request, body.course_id)
             answer = tutor.chat_turn(conn, request.app.state.models, request.app.state.settings, body.course_id,
-                                     body.message, body.scope, body.student_id, body.voice_transcription_id,
+                                     body.message, body.scope, student_id, body.voice_transcription_id,
                                      response_mode=body.response_mode)
             settings = request.app.state.settings
             answer.visual_available = bool(settings.image_base_url and settings.image_model)
@@ -456,9 +669,9 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > cap + sources.MB:
             raise sources.UploadError(413, f"file exceeds the {st.settings.voice_max_mb} MB limit")
-        if student_id is None:
-            with st.pool.connection() as conn:
-                student_id = tutor.default_student(conn)
+        with st.pool.connection() as conn:
+            student_id = _own_student(conn, request, student_id)
+            _own_course(conn, request, course_id)
         out, created = voice.create(st.pool, st.settings, course_id, student_id, language, file.content_type, file.file)
         return JSONResponse(out.model_dump(mode="json"), status_code=202 if created else 200)
 
@@ -466,7 +679,9 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     def pending_transcription(course_id: int, request: Request, student_id: int | None = None) -> voice.VoiceOut | None:
         """What a returning client restores: a transcription in flight, finished while it was away, or failed."""
         with request.app.state.pool.connection() as conn:
-            return voice.pending(conn, student_id or tutor.default_student(conn), course_id)
+            sid = _own_student(conn, request, student_id)
+            _own_course(conn, request, course_id)
+            return voice.pending(conn, sid, course_id)
 
     @app.get("/voice/transcriptions/{voice_id}")
     def get_transcription(voice_id: int, request: Request) -> voice.VoiceOut:
@@ -493,6 +708,8 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         if not st.settings.interactive_visuals:
             raise HTTPException(404, "interactive visuals are disabled")
         with st.pool.connection() as conn:
+            if not _owns_answer(conn, request, answer_id):
+                raise HTTPException(404, "answer not found")
             try:
                 return visuals.create(conn, st.models, st.settings, answer_id)
             except visuals.VisualNotFound as e:
@@ -503,6 +720,8 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         """Generate and cache an optional visual from shown, supported claims only."""
         st = request.app.state
         with st.pool.connection() as conn:
+            if not _owns_answer(conn, request, answer_id):
+                raise HTTPException(404, "answer not found")
             try:
                 ctx = imagegen.context(conn, answer_id)
             except imagegen.VisualNotFound as e:
@@ -518,6 +737,8 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     def generated_visual_image(answer_id: int, request: Request):
         st = request.app.state
         with st.pool.connection() as conn:
+            if not _owns_answer(conn, request, answer_id):
+                raise HTTPException(404, "visual not found")
             try:
                 ctx = imagegen.context(conn, answer_id)
             except (imagegen.VisualNotFound, imagegen.VisualNotSupported) as e:
@@ -531,33 +752,30 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                             headers={"X-Content-Type-Options": "nosniff"})
 
     # --- students, assessments, reports ---------------------------------------------------
-    @app.post("/students", status_code=201)
-    def create_student(body: StudentIn, request: Request) -> StudentOut:
-        with request.app.state.pool.connection() as conn:
-            return students.create_student(conn, body)
-
+    # Every learner profile belongs to one user (created at registration); a caller only ever sees its own.
     @app.get("/students")
     def list_students(request: Request) -> list[StudentOut]:
         with request.app.state.pool.connection() as conn:
-            return students.list_students(conn)
+            return [students.get_student(conn, auth.current_student_id(conn, request))]
 
-    @app.post("/students/default")
-    def default_student(request: Request) -> StudentOut:
-        """Keep a single learner profile for the simple UI without discarding quiz/mastery history."""
+    @app.get("/students/me")
+    def my_student(request: Request) -> StudentOut:
         with request.app.state.pool.connection() as conn:
-            return students.get_student(conn, tutor.default_student(conn))
+            return students.get_student(conn, auth.current_student_id(conn, request))
 
     @app.patch("/students/{student_id}")
     def update_student(student_id: int, body: StudentUpdate, request: Request) -> StudentOut:
         with request.app.state.pool.connection() as conn:
-            return students.update_student(conn, student_id, body)
+            return students.update_student(conn, _own_student(conn, request, student_id), body)
 
     @app.get("/students/{student_id}/dashboard")
     def student_dashboard(student_id: int, course_id: int, request: Request,
                           daily_minutes: int = Query(60, ge=dashboard.MIN_MINUTES, le=dashboard.MAX_MINUTES)) -> Dashboard:
         st = request.app.state
         with st.pool.connection() as conn:
-            return dashboard.dashboard(conn, st.settings, student_id, course_id, daily_minutes)
+            sid = _own_student(conn, request, student_id)
+            _own_course(conn, request, course_id)
+            return dashboard.dashboard(conn, st.settings, sid, course_id, daily_minutes)
 
     @app.get("/students/{student_id}/flashcards")
     def student_flashcards(student_id: int, course_id: int, request: Request, concept_ids: list[int] = Query([]),
@@ -565,22 +783,26 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                            ) -> list[Flashcard]:
         st = request.app.state
         with st.pool.connection() as conn:
-            return flashcards.flashcards(conn, st.settings, student_id, course_id,
+            sid = _own_student(conn, request, student_id)
+            _own_course(conn, request, course_id)
+            return flashcards.flashcards(conn, st.settings, sid, course_id,
                                          {k: v for k, v in (("concept_ids", concept_ids), ("topic_ids", topic_ids)) if v}, limit)
 
     @app.post("/students/{student_id}/intake")
     def student_intake(student_id: int, body: IntakeIn, request: Request) -> dict:
         st = request.app.state
         with st.pool.connection() as conn:
-            n = students.intake(conn, st.settings, student_id, body.course_id, body.self_ratings)
+            sid = _own_student(conn, request, student_id)
+            _own_course(conn, request, body.course_id)
+            n = students.intake(conn, st.settings, sid, body.course_id, body.self_ratings)
         return {"ok": True, "concepts_rated": n}
 
     @app.post("/assessments", status_code=201)
     def create_assessment(body: AssessmentIn, request: Request) -> AssessmentOut:
         st = request.app.state
         with st.pool.connection() as conn:
-            students.get_student(conn, body.student_id)
-            courses.get_course(conn, body.course_id)
+            _own_student(conn, request, body.student_id)
+            _own_course(conn, request, body.course_id)
             aid, attempts = selection.create_assessment(conn, st.models, st.settings, body.student_id, body.course_id,
                                                         body.kind, body.scope, body.n, body.types)
             version = conn.execute(
@@ -593,12 +815,18 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     def answer_attempt(attempt_id: int, body: AttemptIn, request: Request) -> Graded:
         st = request.app.state
         with st.pool.connection() as conn:
+            owner = conn.execute("SELECT student_id FROM attempts WHERE id = %s", (attempt_id,)).fetchone()
+            if owner is None or owner["student_id"] != auth.current_student_id(conn, request):
+                raise grading.AttemptNotFound(attempt_id)
             return grading.grade_attempt(conn, st.models, st.settings, attempt_id, body)
 
     @app.get("/assessments/{assessment_id}/report")
     def assessment_report(assessment_id: int, request: Request) -> Report:
         st = request.app.state
         with st.pool.connection() as conn:
+            owner = conn.execute("SELECT student_id FROM assessments WHERE id = %s", (assessment_id,)).fetchone()
+            if owner is None or owner["student_id"] != auth.current_student_id(conn, request):
+                raise report.AssessmentNotFound(assessment_id)
             return report.build_report(conn, st.settings, assessment_id)
 
     @app.get("/units/{unit_id}")

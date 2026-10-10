@@ -1,4 +1,7 @@
 // Types mirror backend/app/models.py (CourseOut, Answer, Citation). The dev proxy maps /api to the backend.
+// Every call carries the session's bearer token; a 401 renews it once from the refresh cookie and retries.
+
+import { refresh, session } from "./session";
 
 export type CourseState =
   | "created" | "ingesting" | "building_taxonomy" | "filling_bank" | "ready" | "updating" | "failed" | "archived";
@@ -168,8 +171,16 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
+function send(path: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  const token = session.token();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  return fetch(`/api${path}`, { ...init, headers, credentials: "same-origin" });
+}
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api${path}`, init);
+  let res = await send(path, init);
+  if (res.status === 401 && await refresh()) res = await send(path, init);   // expired token: renew once
   if (!res.ok) {
     let detail = res.statusText;
     try {
@@ -198,7 +209,7 @@ export const api = {
     call<Course>(`/courses/${courseId}/sources/${sourceId}`, { method: "DELETE" }),
   restoreSource: (courseId: number, sourceId: number) =>
     call<Course>(`/courses/${courseId}/sources/${sourceId}/restore`, { method: "POST" }),
-  defaultStudent: () => call<Student>("/students/default", { method: "POST" }),
+  myStudent: () => call<Student>("/students/me"),
   upload: (courseId: number, file: File) => {
     const form = new FormData();
     form.append("file", file);
@@ -240,9 +251,6 @@ export const api = {
     call<VisualOut>(`/answers/${answerId}/interactive-visual`, { method: "POST", signal }),
   generateVisual: (answerId: number) =>
     call<GeneratedVisual>(`/answers/${answerId}/visual`, { method: "POST" }),
-  students: () => call<Student[]>("/students"),
-  createStudent: (body: { name: string; goals: string; exam_date?: string; language: "en" | "hi" }) =>
-    call<Student>("/students", json(body)),
   updateStudent: (studentId: number, body: { goals?: string; exam_date?: string | null; language?: "en" | "hi" }) =>
     call<Student>(`/students/${studentId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   dashboard: (studentId: number, courseId: number, dailyMinutes = 60) =>
@@ -255,6 +263,7 @@ export const api = {
     call<AssessmentOut>("/assessments", json(body)),
   answer: (attemptId: number, body: AttemptBody) => call<Graded>(`/attempts/${attemptId}`, json(body)),
   report: (assessmentId: number) => call<Report>(`/assessments/${assessmentId}/report`),
+  // <img>, <video> and pdf.js cannot send the bearer header: these URLs are authorized by the httpOnly access cookie.
   fileUrl: (sourceId: number) => `/api/sources/${sourceId}/file`,
   imageUrl: (unitId: number) => `/api/units/${unitId}/image`,
   unit: (unitId: number, courseId?: number) => call<Citation>(`/units/${unitId}${courseId ? `?course_id=${courseId}` : ""}`),
