@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { api, type AssessmentOut, type Citation, type Course, type Graded, type QType, type Question, type Taxonomy } from "./api";
 import { CitationPanel } from "./CitationPanel";
-import { PageHeading } from "./PageHeading";
+import { NoCourse, PageHeading } from "./PageHeading";
 import { QuestionCard } from "./QuestionCard";
 import { buildScope, type ScopeMode, toggle, typeMix } from "./quizLogic";
 
@@ -45,8 +45,8 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
     return () => { live = false; clearInterval(timer); };
   }, [courseId]);
 
-  if (courseId == null) return <p>Create a course and upload a PDF first.</p>;
-  if (studentId == null) return <p>Preparing your practice profile…</p>;
+  if (courseId == null) return <NoCourse what="Practice" />;
+  if (studentId == null) return <p className="hint" role="status">Preparing your practice profile…</p>;
 
   async function begin() {
     if (courseId == null || studentId == null) return;
@@ -76,7 +76,7 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
     return (
       <div className={`chat ${open ? "with-panel" : ""}`}>
         <section>
-          <h1>{run.kind === "diagnostic" ? "Diagnostic" : run.kind === "exam" ? "Exam" : "Quiz"} <span className="muted">· taxonomy v{run.taxonomy_version}</span></h1>
+          <h1 className="run-title">{run.kind === "diagnostic" ? "Diagnostic" : run.kind === "exam" ? "Exam" : "Quiz"}</h1>
           {current && <p className="muted" aria-live="polite">Question {count}{run.kind === "diagnostic" ? "" : ` of ${run.questions.length}`}</p>}
           {current && !done && <QuestionCard key={current.attempt_id} q={current} onGraded={onGraded} onOpen={setOpen} />}
           {current && done && <QuestionCard key={current.attempt_id} q={current} onOpen={setOpen} />}
@@ -97,18 +97,18 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
   const ready = course?.practice_ready ?? false;
   return (
     <section>
-      <PageHeading eyebrow="Turn understanding into confidence" title={<>A little practice.<br /><em>A useful next step.</em></>}>
-        Verified questions, source-backed feedback and practice that adapts.
+      <PageHeading title="Practice">
+        Questions checked against your material, with feedback that points back to the page.
       </PageHeading>
       {!ready && course && <p className="warn" role="status">The course is {course.state.replace("_", " ")}
         {course.state === "filling_bank" ? ` (${Math.round(course.progress * 100)}%).` : "."} Quizzes open when preparation finishes.</p>}
       <div className="practice-layout">
-      <form onSubmit={(e) => { e.preventDefault(); void begin(); }} className="stack card">
+      <form onSubmit={(e) => { e.preventDefault(); void begin(); }} className="stack sheet">
         <h2>Set your focus</h2>
         <fieldset>
-          <legend>Kind</legend>
+          <legend>Type</legend>
           {(Object.keys(KIND_HELP) as Kind[]).map((k) => (
-            <label key={k} className="option"><input type="radio" name="kind" checked={kind === k} onChange={() => setKind(k)} /> <strong>{k}</strong> <span className="muted">{KIND_HELP[k]}</span></label>
+            <label key={k} className="option"><input type="radio" name="kind" checked={kind === k} onChange={() => setKind(k)} /> <strong>{k === "diagnostic" ? "Diagnostic" : k === "quiz" ? "Quiz" : "Exam"}</strong> <span className="muted">{KIND_HELP[k]}</span></label>
           ))}
         </fieldset>
         {kind !== "diagnostic" && (
@@ -116,7 +116,7 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
             <fieldset>
               <legend>Scope</legend>
               {(["course", "topics", "concepts", "sources"] as ScopeMode[]).map((m) => (
-                <label key={m} className="option"><input type="radio" name="scope" checked={mode === m} onChange={() => { setMode(m); setIds([]); }} /> {m === "course" ? "Whole course" : m}</label>
+                <label key={m} className="option"><input type="radio" name="scope" checked={mode === m} onChange={() => { setMode(m); setIds([]); }} /> {m === "course" ? "Whole course" : m === "topics" ? "Chosen topics" : m === "concepts" ? "Chosen concepts" : "Chosen files"}</label>
               ))}
               {mode !== "course" && (
                 <ul className="pick">
@@ -136,15 +136,13 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
           </>
         )}
         <label>Questions <input type="number" min={1} max={kind === "diagnostic" ? 10 : 30} value={n} onChange={(e) => setN(Number(e.target.value))} /></label>
-        <div><button disabled={busy || !ready}>{busy ? "Choosing questions…" : "Start"}</button></div>
+        <div><button disabled={busy || !ready}>{busy ? "Choosing questions…" : "Start practice"}</button></div>
         {error && <p role="alert" className="error">{error}</p>}
       </form>
-      <div className="card">
-        <div className="empty">
-          <span>◎</span>
-          <h2>Practice with purpose.</h2>
-          <p className="muted">Set your scope to get started.<br />A first diagnostic helps establish a starting point.</p>
-        </div>
+      <div className="practice-aside">
+        <h2>Not sure where to start?</h2>
+        <p>Take the diagnostic first. It starts with the basics and adapts to your answers, so later quizzes know what to focus on.</p>
+        <p>After each quiz, the report shows your weak concepts and what to study next.</p>
       </div>
       </div>
     </section>

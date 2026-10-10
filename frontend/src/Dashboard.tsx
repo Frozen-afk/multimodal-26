@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api, ApiError, type Dashboard as Data } from "./api";
 import { CourseMap } from "./CourseMap";
-import { PageHeading } from "./PageHeading";
+import { NoCourse, PageHeading } from "./PageHeading";
 import { dueLabel, groupByDay, planMessage, STATUS_TEXT } from "./dashboardLogic";
 import { percent } from "./quizLogic";
 
@@ -30,8 +30,8 @@ export function Dashboard({ courseId, studentId, onChanged }: {
   }, [courseId, studentId, minutes]);
   useEffect(() => { void load(); }, [load]);
 
-  if (courseId === null) return <p className="muted">Create a course in the Course library first.</p>;
-  if (studentId === null) return <p className="muted">Preparing your progress…</p>;
+  if (courseId === null) return <NoCourse what="Progress" />;
+  if (studentId === null) return <p className="hint" role="status">Preparing your progress…</p>;
 
   async function savePlan(patch: { exam_date?: string | null; language?: "en" | "hi"; goals?: string }) {
     try {
@@ -44,16 +44,16 @@ export function Dashboard({ courseId, studentId, onChanged }: {
   const now = new Date();
   return (
     <section>
-      <PageHeading eyebrow="See what’s taking shape" title={<>Small steps.<br /><em>Visible progress.</em></>}>
-        Mastery estimates follow graded evidence, with room for uncertainty.
+      <PageHeading title="Your progress">
+        {data ? `How well you know each topic in ${data.course_name}, and what to revise next.` : "How well you know each topic, and what to revise next."}
       </PageHeading>
       {error && <p role="alert" className="error">{error}</p>}
       {data && (
         <>
-          <p className="muted">{data.student.name} · {data.course_name}, taxonomy version {data.taxonomy_version}. Viewing this page changes nothing in your learner model.</p>
+          <p className="hint">Mastery comes from your graded answers; confidence says how sure that estimate is. Looking at this page changes nothing.</p>
 
-          <fieldset>
-            <legend>Plan and language</legend>
+          <fieldset className="sheet plan">
+            <legend>Study plan</legend>
             <div className="stack">
               <label>Study goal <input value={goals} maxLength={300} placeholder="e.g. understand the derivations before my exam"
                 onChange={(e) => setGoals(e.target.value)} /></label>
@@ -68,7 +68,7 @@ export function Dashboard({ courseId, studentId, onChanged }: {
                 </select>
               </label>
               <div>
-                <button onClick={() => void savePlan({ exam_date: exam || null, goals: goals.trim() })}>Save study plan</button>{" "}
+                <button className="primary" onClick={() => void savePlan({ exam_date: exam || null, goals: goals.trim() })}>Save study plan</button>{" "}
                 {saved && <span role="status" className="muted">{saved}</span>}
               </div>
             </div>
@@ -117,7 +117,7 @@ export function Dashboard({ courseId, studentId, onChanged }: {
           )}
         </>
       )}
-      <CourseMap courseId={courseId} studentId={studentId} />
+      <CourseMap courseId={courseId} studentId={studentId} embedded />
     </section>
   );
 }

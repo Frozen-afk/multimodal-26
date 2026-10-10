@@ -30,8 +30,8 @@ export function Report({ courseId, studentId }: { courseId: number | null; stude
   if (!r) return <p className="muted">Loading the report…</p>;
   return (
     <section>
-      <h1>Report <span className="muted">· {r.kind}, taxonomy v{r.taxonomy_version}</span></h1>
-      <p>Score <strong>{percent(r.score)}</strong> <span className="muted">({r.answered} of {r.total} answered)</span></p>
+      <h1 className="run-title">{r.kind === "diagnostic" ? "Diagnostic" : r.kind === "exam" ? "Exam" : "Quiz"} report</h1>
+      <div className="score"><strong>{percent(r.score)}</strong><span>{r.answered} of {r.total} questions answered</span></div>
 
       <h2>Weak concepts</h2>
       {r.weak_topics.length === 0 ? <p className="muted">Nothing below 50% mastery in this assessment's scope.</p> : (
@@ -51,7 +51,7 @@ export function Report({ courseId, studentId }: { courseId: number | null; stude
 
       <h2>Study next</h2>
       <ol>{r.next_concepts.map((c) => <li key={c.concept_id}><strong>{c.name}</strong> <span className="muted">· {c.reason}</span></li>)}</ol>
-      <button onClick={() => void practice()} disabled={busy || r.next_concepts.length === 0}>{busy ? "Choosing questions…" : "Practice these"}</button>
+      <button className="primary" onClick={() => void practice()} disabled={busy || r.next_concepts.length === 0}>{busy ? "Choosing questions…" : "Practice these concepts"}</button>
 
       <details>
         <summary>Questions in this assessment ({r.items.length})</summary>

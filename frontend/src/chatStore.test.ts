@@ -94,8 +94,8 @@ describe("source scope", () => {
   });
 
   it("labels the scope", () => {
-    expect(scopeLabel([])).toBe("All sources");
+    expect(scopeLabel([])).toBe("Whole course");
     expect(scopeLabel([{ filename: "a.pdf" }])).toBe("a.pdf");
-    expect(scopeLabel([{ filename: "a.pdf" }, { filename: "b.pdf" }])).toBe("2 sources");
+    expect(scopeLabel([{ filename: "a.pdf" }, { filename: "b.pdf" }])).toBe("2 materials");
   });
 });

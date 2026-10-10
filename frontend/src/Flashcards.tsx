@@ -3,6 +3,7 @@ import { api, type Citation, type Concept, type Flashcard } from "./api";
 import { aiLabel, locationLabel } from "./citation";
 import { CitationPanel } from "./CitationPanel";
 import { cardPosition } from "./dashboardLogic";
+import { NoCourse, PageHeading } from "./PageHeading";
 import { levelLabel } from "./quizLogic";
 
 /** Flashcards come only from verified, source-backed quiz questions (no model writes them). Flipping a card is not an
@@ -28,15 +29,15 @@ export function Flashcards({ courseId, studentId }: { courseId: number | null; s
       .catch((e: Error) => { setCards([]); setError(e.message); });
   }, [courseId, studentId, topic]);
 
-  if (courseId === null) return <p className="muted">Create a course in the Course library first.</p>;
-  if (studentId === null) return <p className="muted">Preparing your practice profile…</p>;
+  if (courseId === null) return <NoCourse what="Flashcards" />;
+  if (studentId === null) return <p className="hint" role="status">Preparing your practice profile…</p>;
   const card = cards[index];
   const go = (d: number) => { setIndex((i) => Math.min(cards.length - 1, Math.max(0, i + d))); setShown(false); };
 
   return (
     <div className={`chat ${open ? "with-panel" : ""}`}>
       <section>
-        <h1>Flashcards</h1>
+        <PageHeading title="Flashcards">Made from checked practice questions, weakest topics first. Flipping a card does not change your progress.</PageHeading>
         <label>Topic{" "}
           <select value={topic ?? ""} onChange={(e) => setTopic(e.target.value ? Number(e.target.value) : undefined)}>
             <option value="">All topics, weakest first</option>
@@ -44,9 +45,9 @@ export function Flashcards({ courseId, studentId }: { courseId: number | null; s
           </select>
         </label>
         {error && <p role="alert" className="error">{error}</p>}
-        {!error && cards.length === 0 && <p className="muted">No verified questions to make cards from yet.</p>}
+        {!error && cards.length === 0 && <div className="empty-state"><h2>No cards yet</h2><p>Cards are made from practice questions once the course has finished processing.</p></div>}
         {card && (
-          <article className="qcard" aria-label="Flashcard">
+          <article className="qcard flashcard" aria-label="Flashcard">
             <header className="qhead">
               <span className="badge">{card.concept}</span><span className="badge">{card.difficulty}</span>
               <span className="badge ready">{levelLabel(card.verification_level)}</span>
@@ -64,9 +65,9 @@ export function Flashcards({ courseId, studentId }: { courseId: number | null; s
                   </button>
                 ))}
               </div>
-            ) : <button onClick={() => setShown(true)}>Show answer</button>}
-            <p>
-              <button onClick={() => go(-1)} disabled={index === 0}>Previous</button>{" "}
+            ) : <button className="primary" onClick={() => setShown(true)}>Show answer</button>}
+            <p className="row">
+              <button onClick={() => go(-1)} disabled={index === 0}>Previous</button>
               <button onClick={() => go(1)} disabled={index >= cards.length - 1}>Next</button>
             </p>
           </article>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type Concept, type ConceptUnit, type ReviewEdit, type Taxonomy } from "./api";
 import { addEdit, describeEdit, MIGRATION_TEXT, mergeProblem, removeEdit, splitProblem } from "./reviewLogic";
+import { NoCourse, PageHeading } from "./PageHeading";
 
 type Editor =
   | { kind: "rename"; id: number; name: string }
@@ -47,7 +48,7 @@ export function TaxonomyReview({ courseId }: { courseId: number | null }) {
   }, [courseId]);
   useEffect(() => { void load(); }, [load]);
 
-  if (courseId === null) return <p className="muted">Create a course in the Course library first.</p>;
+  if (courseId === null) return <NoCourse what="Topic review" />;
   const names = new Map((tax?.concepts ?? []).map((c) => [c.id, c.name]));
   const locked = candidate !== null || (tax?.pending_version ?? null) !== null;
   const topics = (tax?.concepts ?? []).filter((c) => c.kind === "topic");
@@ -101,7 +102,7 @@ export function TaxonomyReview({ courseId }: { courseId: number | null }) {
 
   return (
     <section>
-      <h1>Taxonomy review</h1>
+      <PageHeading title="Review topics">Rename, merge or split the topics found in the course, then activate the reviewed version.</PageHeading>
       {error && <p role="alert" className="error">{error}</p>}
       {msg && <p role="status" className="muted">{msg}</p>}
       {tax && (

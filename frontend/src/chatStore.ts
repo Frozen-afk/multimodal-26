@@ -42,7 +42,7 @@ export function activeSources(sourceIds: number[], course: Course | null): { id:
 }
 
 export function scopeLabel(sources: { filename: string }[]): string {
-  return sources.length === 0 ? "All sources" : sources.length === 1 ? sources[0].filename : `${sources.length} sources`;
+  return sources.length === 0 ? "Whole course" : sources.length === 1 ? sources[0].filename : `${sources.length} materials`;
 }
 
 const cache = new Map<string, Conversation>();

@@ -148,9 +148,8 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
   return (
     <div className="auth-shell">
       <section className="auth-card" aria-labelledby="auth-title">
-        <div className="auth-brand">◈ <span>Course Companion</span></div>
-        <div className="eyebrow">{mode === "login" ? "Welcome back" : "Get started"}</div>
-        <h1 id="auth-title">{mode === "login" ? <>Sign in to <em>continue</em></> : <>Create your <em>account</em></>}</h1>
+        <div className="auth-brand"><span className="brand-mark" aria-hidden="true" />Course Companion</div>
+        <h1 id="auth-title">{mode === "login" ? "Welcome back" : "Create your account"}</h1>
         <p className="muted">
           {mode === "login"
             ? "Pick up where you left off: your progress, quizzes and flashcards are saved to your account."
@@ -163,7 +162,7 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
             : <>Already have an account? <Link to={`/login${carry}`}>Sign in</Link></>}
         </p>
       </section>
-      <p className="auth-foot">Every explanation starts with your course material.</p>
+      <p className="auth-foot">Ask doubts about your own lecture notes. Every answer shows the page it came from.</p>
     </div>
   );
 }

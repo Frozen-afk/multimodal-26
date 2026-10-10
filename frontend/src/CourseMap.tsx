@@ -2,10 +2,11 @@ import cytoscape from "cytoscape";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type Graph, type Taxonomy } from "./api";
 import { masteryColor, nodeStatus, STATUS_LABEL } from "./mapStyle";
+import { NoCourse, PageHeading } from "./PageHeading";
 
 // Course map: topics as groups, concepts as nodes, accepted prerequisite edges as arrows (prerequisite -> dependent).
 // Warnings, review counts and the migration table come from GET /courses/{id}/taxonomy.
-export function CourseMap({ courseId, studentId }: { courseId: number | null; studentId?: number }) {
+export function CourseMap({ courseId, studentId, embedded = false }: { courseId: number | null; studentId?: number; embedded?: boolean }) {
   const [tax, setTax] = useState<Taxonomy | null>(null);
   const [graph, setGraph] = useState<Graph | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -20,7 +21,7 @@ export function CourseMap({ courseId, studentId }: { courseId: number | null; st
       setTax(t); setGraph(g); setError(null);
     } catch (e) {
       setTax(null); setGraph(null);
-      setError(e instanceof ApiError && e.status === 404 ? "No taxonomy yet: upload a source and wait for the build." : String(e));
+      setError(e instanceof ApiError && e.status === 404 ? "No map yet. It is built once the course’s files have been processed." : String(e));
     }
   }, [courseId, studentId]);
 
@@ -57,12 +58,12 @@ export function CourseMap({ courseId, studentId }: { courseId: number | null; st
     finally { setBusy(false); }
   };
 
-  if (courseId === null) return <p className="muted">Create a course in the Course library first.</p>;
+  if (courseId === null) return <NoCourse what="The course map" />;
   const picked = tax?.concepts.find((c) => c.id === selected);
   const s = tax?.stats;
   return (
     <section>
-      <h1>Course map</h1>
+      {embedded ? <h2>Course map</h2> : <PageHeading title="Course map">Topics as groups, concepts as dots. Arrows run from what to learn first to what builds on it.</PageHeading>}
       {error && <p className="error" role="alert">{error}</p>}
       {tax && s && (
         <>
@@ -79,7 +80,7 @@ export function CourseMap({ courseId, studentId }: { courseId: number | null; st
           {tax.warnings.length > 0 && (
             <ul className="warn" aria-label="Taxonomy warnings">{tax.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
           )}
-          <button onClick={rebuild} disabled={busy}>Rebuild taxonomy</button>
+          <button onClick={rebuild} disabled={busy}>Rebuild the map</button>
           <p className="muted">
             Outline: orange = tags waiting for review, dashed red = no accepted tags{studentId ? "; fill = mastery" : ""}. Arrows point from prerequisite to dependent.
           </p>
