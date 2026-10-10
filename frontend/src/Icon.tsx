@@ -7,6 +7,7 @@ const PATHS = {
   progress: "M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6",
   map: "M6 6m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0M18 6m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0M12 18m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7.5 7.5l3.5 8.5M16.5 7.5L13 16",
   review: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
+  evaluate: "M9 4h6v3H9zM6 6H5v15h14V6h-1M9 13l2 2 4-4",
   plus: "M12 5v14M5 12h14",
   upload: "M12 16V4M7 9l5-5 5 5M4 16v4h16v-4",
   back: "M15 5l-7 7 7 7",

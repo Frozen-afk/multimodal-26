@@ -108,7 +108,8 @@ dialog p { color: var(--ink-2); }
 .notice { background: var(--warn-soft); color: var(--ink); border-radius: var(--r-s); padding: 10px 14px; font-size: 15px; margin: 12px 0; }
 details.notice summary { font-size: 15px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
-.sheet { background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--r-m); padding: 24px; }
+.sheet, .card { background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--r-m); padding: 24px; }
+.card + .card { margin-top: 18px; }
 .count { display: inline-block; min-width: 24px; padding: 0 7px; margin-left: 6px; border-radius: 999px; background: var(--sunk);
          color: var(--muted); font: 600 13px/22px var(--ui); text-align: center; vertical-align: 3px; letter-spacing: 0; }
 
@@ -358,6 +359,7 @@ button.chip.derived { background: var(--outside-soft); color: var(--outside); } 
 .refusal p { margin: 4px 0; }
 .outside { border-left: 4px solid var(--outside); padding: 8px 14px; margin-top: 10px; background: var(--outside-soft); border-radius: 0 var(--r-s) var(--r-s) 0; }
 .pdf-wrap { width: 100%; } .pdf-page { position: relative; margin: 0 auto; }
+.pdf-page.draw { cursor: crosshair; touch-action: none; user-select: none; }
 .pdf-page canvas { display: block; background: #fff; }
 .bbox { position: absolute; border: 2px solid #d4a50a; background: rgb(255 225 77 / .32); mix-blend-mode: multiply; pointer-events: none; border-radius: 2px; }
 .video-wrap video { width: 100%; max-height: 60vh; background: #000; border-radius: var(--r-s); }
@@ -449,6 +451,12 @@ button.imgbtn { padding: 0; display: block; width: 100%; min-height: 0; backgrou
 .plan .stack { width: 100%; } .plan .stack label input:not([type="number"]) { min-width: min(360px, 70vw); }
 .map { height: 500px; border: 1px solid var(--rule); border-radius: var(--r-m); background: #fbfcfe; margin: 12px 0; }
 .warn li { margin: 2px 0; }
+
+/* System evaluation */
+.eval-annotate { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+.eval-annotate video { width: 100%; } .eval-annotate input[type=number] { width: 90px; }
+.eval-report { border-top: 1px solid var(--rule); padding: 14px 0; } .eval-report ul { margin: 6px 0; padding-left: 18px; font-size: 14px; }
+@media (max-width: 900px) { .eval-annotate { grid-template-columns: 1fr; } }
 
 /* ---------- Sign-in and registration ---------- */
 .auth-loading { min-height: 100vh; display: grid; place-items: center; color: var(--muted); font-size: 15px; }

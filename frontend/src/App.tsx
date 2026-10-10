@@ -24,7 +24,7 @@ const NAV: { group: string; items: [string, IconName, string][] }[] = [
   { group: "Study", items: [["/", "library", "My courses"], ["/chat", "doubt", "Ask a doubt"], ["/quiz", "practice", "Practice"],
                             ["/flashcards", "cards", "Flashcards"]] },
   { group: "Track", items: [["/dashboard", "progress", "Progress"], ["/map", "map", "Course map"]] },
-  { group: "Course tools", items: [["/review", "review", "Review topics"]] },
+  { group: "Course tools", items: [["/review", "review", "Review topics"], ["/evaluation", "evaluate", "Evaluate the tutor"]] },
 ];
 
 /** The library link stays marked inside a course and its reader: they are part of "My courses". */

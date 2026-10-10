@@ -222,7 +222,7 @@ export function Evaluation({ courseId, reviewer }: { courseId: number | null; re
 
   return (
     <section>
-      <PageHeading eyebrow="System evaluation" title={<>Evaluate the tutor on <em>your course</em></>}>
+      <PageHeading title="Evaluate the tutor">
         Ask the tutor as usual, select completed answers, optionally annotate what a correct answer and its sources are,
         then generate a report. The tutor is not rerun unless you ask for it.
       </PageHeading>
