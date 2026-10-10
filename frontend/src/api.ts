@@ -55,9 +55,16 @@ export interface Answer {
   citations: Citation[]; nearest: Citation[]; diagrams: Citation[]; lesson: Lesson | null;
   translated_to: "hi" | null; translation_failed: boolean; micro_check: Question | null;
   visual_available?: boolean;
+  interactive_visuals?: boolean;   // the server will build an interactive visual for this answer on request
 }
 export interface GeneratedVisual {
   answer_id: number; image_url: string; model: string; source_unit_ids: number[]; caption: string;
+}
+
+// models.py VisualOut. `spec` is typed unknown on purpose: the renderer validates it itself before use (visualSpec.ts).
+export interface VisualOut {
+  answer_id: number; status: "ready" | "none" | "static_fallback" | "failed"; reason: string; spec: unknown;
+  generator_run_id: number | null; verification_id: number | null; verification_level: number;
 }
 
 // Voice input (mirrors voice.py: VoiceConfig, VoiceOut). `failed` = the transcription job is dead.
@@ -226,6 +233,8 @@ export const api = {
   voiceGet: (id: number) => call<VoiceJob>(`/voice/transcriptions/${id}`),
   voiceRetry: (id: number) => call<VoiceJob>(`/voice/transcriptions/${id}/retry`, { method: "POST" }),
   voiceClose: (id: number) => call<VoiceJob>(`/voice/transcriptions/${id}`, { method: "DELETE" }),
+  interactiveVisual: (answerId: number, signal?: AbortSignal) =>
+    call<VisualOut>(`/answers/${answerId}/interactive-visual`, { method: "POST", signal }),
   generateVisual: (answerId: number) =>
     call<GeneratedVisual>(`/answers/${answerId}/visual`, { method: "POST" }),
   students: () => call<Student[]>("/students"),

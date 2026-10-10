@@ -117,6 +117,10 @@ unauthenticated development stack directly to the internet.
 
 ## Generated learning visuals
 
+Interactive visuals (SPEC §8.3) are the normal visual explanation in chat and need no image model. The static illustration
+described here is their fallback: the “Generate visual” button appears only when the tutor decides that a picture would help
+but no interactive component can show it, or when `INTERACTIVE_VISUALS=false`.
+
 The tutor can generate an illustration from **shown, verified course claims** when the learner presses “Generate visual.”
 The illustration is cached per answer, labelled AI-generated, and linked to the original cited passages. It is never
 used as retrieval evidence or treated as a verified source. Figures cropped from uploaded PDFs remain available too.

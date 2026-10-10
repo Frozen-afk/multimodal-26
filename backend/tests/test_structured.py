@@ -51,6 +51,10 @@ SAMPLES = {
     "verify_enrichment": {"verdicts": [{"idx": 0, "verdict": "supported"}]},
     "repair_lesson": {"parts": [{"idx": 0, "text": "t"}]},
     "repair_equation": {"latex": "x^2"},
+    "interactive_visual": {"decision": "interactive", "type": "flowchart", "title": "t", "objective": "o", "alt": "a",
+                           "fallback_text": "f", "claim_ids": [0],
+                           "items": [{"title": "a", "text": "x"}, {"title": "b", "text": "y"}]},
+    "verify_visual": {"verdict": "supported", "reason": "r"},
 }
 # The audit's verdict per prompt: strict unless the schema has a free-form object or an oversized bound.
 JSON_ONLY = {"gen_question", "describe_figure"}

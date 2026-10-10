@@ -19,7 +19,40 @@ All remaining work (real models/tools, calibration, human labels, browser, deplo
 - **Enriched tutor** (query categories, knowledge-enriched chat answers, Markdown + LaTeX, course diagrams; strict path kept): implemented and tested with fakes, uncommitted; then hardened (verified general knowledge, strict fallback on classification failure, LaTeX-safe JSON, generic exact-term protection, `tutor_answer.v2`). Real-model and browser validation **PENDING** (NEEDED I6, D4, L5).
 - **Tutor lessons** (typed lesson model for enriched answers: optional parts, claim-level verification under section-level prose, post-verification repair, typed math blocks with KaTeX validation, diagram walkthroughs; SPEC §8.2): implemented and tested with fakes, uncommitted. Real-model and browser validation **PENDING** (NEEDED I6, D4, K5, L5, P20–P24).
 - **Voice input for tutor chat** (2026-10-09, SPEC §10.7): implemented, uncommitted. Static checks only (compile, import, Ruff, typecheck, build, migration applied to an empty database). **No test was added or run, no microphone, browser or Whisper model was used**; that validation is PENDING (NEEDED L6, C5, M7).
+- **Interactive visuals in chat** (2026-10-10, SPEC §8.3): implemented, uncommitted. Static checks only (compile, import, Ruff, typecheck, build, migrations applied in order to an empty database, a self-check with synthetic drafts, one scratch run with a fake provider). **No test was added or run, no real model and no browser was used**; that validation is PENDING (NEEDED I7, D5, L7, M8, P26).
+- **Inference optimization** (2026-10-09): **planned, not implemented.** The plan is in [`INFERENCE.md`](INFERENCE.md). No code changed and nothing was benchmarked for it; its only measured numbers come from `taxonomy-diagnostics-20261005_190017/`.
 - **Stack task** (Ollama test stack, structured-output capability handling, smoke command, bge-m3 readiness, pinned Python + lock, provisional-threshold default off): implemented and tested with fakes. **No real model was run**; real-stack validation is PENDING (`NEEDED.md`).
+
+## Interactive visuals in chat (2026-10-10, uncommitted)
+
+- What it does: after a chat answer is shown, the client asks for one optional interactive visual of that answer. The generator fills a typed specification for one of 13 approved components (or answers "none" / "static image only"); code validates it; a second model checks it against the answer's verified claims; the frontend renders it with a fixed component set. The static image path stays as a fallback only.
+- Components: `labelled_diagram`, `flowchart`, `state_diagram`, `comparison_table`, `timeline`, `plot`, `truth_table`, `graph` (also circuits), `slider_demo`, `step_simulation` (play/pause), `toggle_comparison`, `expandable`, `source_figure`.
+- Files:
+  - new `backend/app/visuals.py` (limits, text and id checks, the expression compiler and evaluator, `build`, `as_text`, `create`, self-check), `backend/app/migrations/0010_interactive_visuals.sql` (`answer_visuals`, `verifications.target_kind = 'interactive_visual'`), `backend/app/prompts/interactive_visual.v1.txt`, `backend/app/prompts/verify_visual.v1.txt`, `frontend/src/visualSpec.ts` (browser-side validation, fixed expression interpreter), `frontend/src/InteractiveVisual.tsx` (the renderer);
+  - `backend/app/models.py`: `DraftVisual` and its parts, `VisualVerdict`, `VisualSpec`, `VisualOut`, `Answer.interactive_visuals`; `backend/app/main.py`: `POST /answers/{id}/interactive-visual`, the flag on the chat answer; `backend/app/config.py`: `INTERACTIVE_VISUALS`, the two prompt names; `backend/app/registry.py`, `backend/app/structured.py`: the two prompts and their schemas (both pass the strict structured-output audit);
+  - `backend/app/schema.sql` regenerated with `pg_dump` from a migrated empty database (the diff is `answer_visuals` and the changed CHECK only); `backend/tests/test_structured.py`: a sample for each new prompt, so the existing prompt/schema consistency tests still describe every prompt (not run);
+  - `frontend/src/Chat.tsx` (`AnswerVisual`: request after render, static fallback only for `static_fallback`), `frontend/src/api.ts`, `frontend/src/styles.css`; `.env.example`, `.env.gpu.example`, `config/kaggle.env.example` (`PROMPT_VERSIONS`, `INTERACTIVE_VISUALS`); `SPEC.md` §8.3, `README.md`, `NEEDED.md`, `docs/gpu-deployment.md`.
+- Security boundary: the model output is data only. Closed Pydantic contract (extra properties and unknown types are invalid output); limits on every count, length, number and the total size; text with a tag, a script scheme or a URL is rejected; expressions are parsed (never executed) into a tree of approved operators that the server evaluates and the browser evaluates with a fixed interpreter (no `eval`, no `Function`); truth tables and plot ranges are computed by code; formulas go through KaTeX with `trust` off; the browser re-validates the whole spec and renders only through the approved component map, with text nodes, fixed class names, native controls, local state only and an error boundary. A visual that fails anywhere is not shown, or shown as its plain text version.
+- Grounding: built only from shown `source` claims and `outside` claims that passed the enrichment check; `claim_ids` index `Answer.claims`; course-backed elements keep their citation chips, general knowledge is tagged and uncited; a trusted course figure is chosen by id from the answer's cited figure units and built into a `Citation` by code. One `verifications` row per checked visual; shown only when `supported` at `VERIFY_MIN_LEVEL`.
+- Isolation: `visuals.py` writes `answer_visuals`, `model_runs` and `verifications`. No learner event, attempt, question or assessment is written or read; chat (`tutor.py`, `grounding.py`), retrieval and assessment code are unchanged.
+
+### Checks (2026-10-10, this environment: a scratch Python 3.11 venv with the light dependencies only, PostgreSQL via pgserver, Node, no real model, no browser)
+
+- `python -m compileall` on the changed backend modules: ok. `import app.main, app.visuals`: ok. `ruff check` on the changed backend files: clean.
+- `python -m app.structured`: `interactive_visual` (`DraftVisual`) and `verify_visual` (`VisualVerdict`) are both `strict`.
+- `python -m app.visuals`: 13 synthetic drafts build, 14 malformed ones are rejected.
+- Migrations 1-10 apply in order to an empty database (`db.migrate` on pgserver); `schema.sql` regenerated from that database.
+- Scratch run with a fake chat provider (script not in the repository): `visuals.create` returns and stores `ready` (verification level 3), `failed` for an unsupported verdict and for markup in a title, `none`, `static_fallback`; invalid JSON and an unknown component are not stored; a second call returns the stored row; no `learner_events` row is written.
+- Frontend: `tsc -b` ok, `npm run build` ok.
+- Not run: `pytest`, `vitest`, any real model, any browser.
+
+### Limits and honest notes
+
+- Nothing here has run against a real model or in a browser. Whether qwen3 fills the specification usefully, how often it answers "none", and how reliable the verifier's judgement of a visual is are unknown (NEEDED I7, D5).
+- Identical question, claims and figures reuse the stored generator run (SPEC §2.1 reuse), so two answers with the same claims get the same draft.
+- Each answered chat question now costs up to two more model calls after the answer is shown (P26).
+- The visual is English also for a Hindi answer; the graph layout is a fixed ring; `source_figure` lists parts beside the image, it does not draw regions on it.
+- A browser reload does not restore earlier chat turns, so a stored visual is re-served only when the same answer is requested again.
 
 ## Voice input for tutor chat (2026-10-09, uncommitted)
 

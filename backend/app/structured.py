@@ -25,7 +25,8 @@ PROMPT_SCHEMAS: dict[str, type[BaseModel]] = {
     "blind_answer": m.BlindAnswer, "mark_keypoints": m.KeyPointMarks, "pick_misconception": m.MisconceptionPick,
     "describe_figure": m.FigureDescription, "translate": m.TranslatedClaims, "judge_relevance": m.RelevanceVerdicts,
     "classify_query": m.QueryClass, "tutor_answer": m.DraftLesson, "verify_enrichment": m.FactVerdicts,
-    "repair_lesson": m.RepairedLesson, "repair_equation": m.RepairedMath}
+    "repair_lesson": m.RepairedLesson, "repair_equation": m.RepairedMath,
+    "interactive_visual": m.DraftVisual, "verify_visual": m.VisualVerdict}
 
 # Keywords the grammar converter handles. Anything else (prefixItems, oneOf, allOf, pattern, format, uniqueItems,
 # patternProperties, if/then, ...) puts the schema in JSON mode. minimum/maximum are advisory for floats: Pydantic

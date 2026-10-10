@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { checked, layout, otherDiagrams, sections } from "./answerView";
-import { api, ApiError, type Answer, type Citation, type Claim, type GeneratedVisual } from "./api";
+import { api, ApiError, type Answer, type Citation, type Claim, type GeneratedVisual, type VisualOut } from "./api";
 import { CitationPanel } from "./CitationPanel";
+import { InteractiveVisual } from "./InteractiveVisual";
 import { Chip, Diagram, LessonView } from "./Lesson";
 import { Markdown } from "./Markdown";
 import { PageHeading } from "./PageHeading";
@@ -64,6 +65,26 @@ export function VisualGenerator({ a, onOpen }: { a: Answer; onOpen: (c: Citation
       )}
     </section>
   );
+}
+
+/** The optional visual of an answer. It is asked for only after the verified answer is on screen, in its own request,
+ *  so it never delays the text. An interactive visual is shown when the server built and verified one; the static
+ *  image is offered only when the server found that no approved interactive component can show the idea (or when
+ *  interactive visuals are switched off). Any failure leaves the answer as it is. */
+export function AnswerVisual({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void }) {
+  const [out, setOut] = useState<VisualOut | null>(null);
+  const [busy, setBusy] = useState(false);
+  const id = a.interactive_visuals && !a.refused && a.claims.length > 0 ? a.answer_id : null;
+  useEffect(() => {
+    if (id == null) return;
+    const stop = new AbortController();
+    setBusy(true);
+    api.interactiveVisual(id, stop.signal).then(setOut).catch(() => {}).finally(() => { if (!stop.signal.aborted) setBusy(false); });
+    return () => stop.abort();
+  }, [id]);
+  if (id == null || out?.status === "static_fallback") return <VisualGenerator a={a} onOpen={onOpen} />;
+  if (busy) return <p className="muted" role="status">Preparing an interactive visual…</p>;
+  return out?.status === "ready" ? <InteractiveVisual a={a} raw={out.spec} level={out.verification_level} onOpen={onOpen} /> : null;
 }
 
 function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void }) {
@@ -141,7 +162,7 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
           {blocks(view.beyond)}
         </section>
       )}
-      <VisualGenerator a={a} onOpen={onOpen} />
+      <AnswerVisual a={a} onOpen={onOpen} />
       {(a.diagrams.length > 0 || a.citations.length > 0) && (
         <section className="block" aria-label="Course diagrams and citations">
           <h2>Course diagrams and citations</h2>

@@ -66,6 +66,7 @@ flashcards, Hindi fallback guards, evaluation plumbing (calibrate, rag_eval, sim
 
 Every path that touches a real model or tool: `OpenAIChat` (JSON-schema decoding of all 15 prompts), `BgeM3Embedder`, `BgeReranker`, Docling parser,
 `soffice`, `ffprobe`/`ffmpeg`, faster-whisper, PySceneDetect, VLM figure/keyframe descriptions, all six thresholds (provisional values only),
+interactive visuals in chat (real generator and verifier output, every component in a browser; I7, D5, L7, M8),
 voice input in chat (microphone capture in a browser, `ffprobe` on a MediaRecorder file, faster-whisper on a spoken English and Hindi question; L6, C5, M7),
 question quality and blind-verification agreement, Hindi quality, every UI screen in a real browser since Slice 1, deployment on a fresh machine.
 
@@ -292,6 +293,11 @@ Listed in Phase R. None is required for release.
 - *Procedure:* 30 real chat answers that need equations (fractions, Greek letters, matrices, `\nabla`, `\neq`, an aligned derivation); read the raw `model_runs.output` and the rendered answer. From `answers.lesson` count the `status` of every math block (`valid`, `repaired`, `fallback`, `unchecked`), formulas left inside point texts, and visibly broken formulas.
 - *Done when:* the fallback rate and the broken-formula rate are recorded and accepted, or the handling / prompt (`tutor_answer.v4`, `repair_equation.v2`) is changed with a test. `unchecked` must be 0 on the demo machine (node and `frontend/node_modules/katex` present).
 
+**D5 — Interactive visual prompts with real models** · required · infra + human · unvalidated (2026-10-10: static checks and a fake provider only)
+- *Why:* `interactive_visual` asks for one large object (`DraftVisual`, sent as a strict JSON schema: an `anyOf` for the nullable parts, 13 enum values). Whether Ollama's grammar accepts it, how long it takes, and whether qwen3 keeps to the approved operators and ids is unknown.
+- *Procedure:* `python -m app.structured` (both prompts `strict`); then 30 real chat answers of mixed kinds. From `model_runs` count for `interactive_visual`: invalid output after the retry, `decision` values, component types; from `answer_visuals`: `status` and `reason`.
+- *Done when:* the invalid-output rate, the code-rejection reasons and the latency are recorded and accepted, or the prompt is changed (`interactive_visual.v2`) or `STRUCTURED_OUTPUT=json` is needed for it and noted.
+
 ## Phase E — Real ingestion
 
 Prepare one real course: a textbook/lecture-notes PDF (≥ 50 pages, with figures and tables), a PPTX deck (≥ 20 slides, with diagrams), a lecture video
@@ -419,6 +425,11 @@ Current calibration files are synthetic (C5). The calibrate tool and splits are 
 - *Evidence:* the labelled file (frozen like other gold), the confusion matrices, the reviewer's sheet.
 - *Done when:* off-topic recall and `course_related`-vs-`course_mentioned` accuracy recorded; no general-knowledge block shown as course material in the sample; wrong `outside` blocks counted and the rate accepted or the prompt bumped. The rate of wrong general-knowledge blocks that passed `verify_enrichment` is recorded and accepted, or the prompt is bumped.
 
+**I7 — Interactive visual validation** · required · human + infra · missing
+- *Why:* a visual is shown when code validates it and the verifier calls it `supported`. Neither says that it is useful or right; the verifier's check is a model's judgement.
+- *Procedure:* on the real course, >= 40 answered questions (narrow facts, processes, comparisons, formulas with a parameter, state machines, questions with a course figure). A subject reviewer marks each shown visual: every label, relation, value and formula correct and present in the answer; the component fits; it adds something the text does not; course parts carry the right chips and general knowledge is tagged; the text version says the same. Record: visuals shown for questions that did not need one, `none` for questions that did, `static_fallback` decisions that an approved component could have shown, a trusted course figure ignored in favour of a new drawing, and the `verify_visual` confusion matrix (wrong visuals shown, right ones rejected) from `verifications` with `target_kind = 'interactive_visual'`.
+- *Done when:* the rates are recorded and accepted, or the prompts or rules are changed.
+
 ## Phase J — Learner model and adaptive policy
 
 **J1 — Simulation on the real bank** · blocker · infra · missing
@@ -480,6 +491,11 @@ Last browser run was Slice 1 only. Screens since then were checked by typecheck,
 - *Evidence:* per browser, the recorded container (`voice_transcriptions.mime`), measured duration against a stopwatch, screenshots of each state, console free of errors.
 - *Done when:* all nine steps pass in Chrome and Firefox; Safari passes or is listed in Phase P.
 
+**L7 — Interactive visuals in a browser** · required · infra + human · unvalidated (2026-10-10: typecheck and build only; no test exists)
+- *Why:* `InteractiveVisual.tsx` has never been rendered. Layout, SVG sizing, focus order and live-region announcements can only be checked in a browser.
+- *Procedure:* in Chrome and Firefox, one stored visual of each of the 13 types (real answers, or rows inserted into `answer_visuals` from `python -m app.visuals` examples). Check: the answer text appears first and "Preparing an interactive visual…" after it; every control with the mouse and with the keyboard only (Tab, Space, arrow keys on sliders and radio buttons); a screen reader names every control and announces changed readouts and steps; Play stops at the last step and Pause works; sliders move the curve and the readouts; the truth-table row follows the toggles; a transition button changes the state; "Text version" opens; chips open the citation panel; the course figure opens its page; 360 px width (tables scroll in their box, no sideways page scroll); dark mode contrast. Then a tampered spec (unknown `type`, an extra property, `"ast": ["constructor"]`, a `<script>` in a label): only the text version, or nothing, is shown and the chat keeps working. With `status = static_fallback` and an image model configured, "Generate visual" appears; otherwise it does not.
+- *Done when:* screenshots per type, console free of errors.
+
 **L2 — Automated browser smoke test** · required · code · missing
 - *Procedure:* add a playwright script (not CI-blocking if no browser) covering upload → chat → chip → quiz.
 - *Done when:* script runs green against the demo stack.
@@ -514,6 +530,11 @@ Last browser run was Slice 1 only. Screens since then were checked by typecheck,
 - *Tests to add:* upload checks (type allow-list, magic bytes, size, video track, duration bounds, missing `ffprobe`), duplicate bytes and second recording while one is active, pending/restore, retry of a dead job, cancel while queued and while running (worker writes nothing), audio deletion on and off, chat provenance column, no `learner_events` row, a voice job does not appear in `CourseOut.jobs` or block source removal. `tests/fakes.py` needs a transcriber that accepts `language` and `progress`; run `tests/test_schema.py` against the regenerated `schema.sql`.
 - *Recovery:* `kill -9` the worker during a real transcription: the lease expires, the job is retried once, the transcript arrives. Queue a voice job behind a running video ingest: priority 10 claims it next, but one worker still finishes its current job first (record the wait; a second worker removes it).
 - *Security (with M5):* a renamed non-audio file, a video file, an oversized body, a truncated file and a crafted container are rejected with no file left under `DATA_DIR`; raw audio is not served by any route; there is no rate limit on uploads and no ownership check on `/voice/transcriptions/{id}` (no auth, SPEC §15).
+
+**M8 — Interactive visuals: automated tests** · required · code · missing (2026-10-10: no test was written, by instruction)
+- *Why:* the validation rules have only the `python -m app.visuals` self-check; `visuals.create`, the route and the renderer have no test.
+- *Procedure:* add `test_visuals.py` with fakes (each status; fail closed on unsupported, contradicted, invalid and timed-out verdicts and on a level below `VERIFY_MIN_LEVEL`; unusable unchecked outside claims; trusted-figure rule; one row per answer under concurrent requests; no learner, question or assessment row changes) and a vitest file for `validateVisual` / `evalAst` (every limit, unknown keys, operator names such as `constructor`, parity of `evalAst` with `visuals.evaluate` on sample trees) and for the fallback rendering.
+- *Done when:* the tests pass in Phase B.
 
 **M6 — Backup and data reset** · optional · infra · open (`pg_dump` + `data/` copy; reset script for demo rehearsals).
 
@@ -613,6 +634,8 @@ Each needs a decision (fix with code + test, or accept and document in README "L
 | P24 | A lesson can add generator and verifier calls to a chat turn: one `repair_equation` per invalid formula, one `repair_lesson` plus up to two re-checks when a claim was rejected. Latency unmeasured (M4); with P17 | required | infra |
 
 | P25 | Voice input: one recording per student and course at a time; at most `VOICE_MAX_SECONDS` (180 s); the transcriber is the video one, so word timestamps are computed and thrown away; a `.en` Whisper model cannot do Hindi; with one worker a recording waits for the job that is running; a crash between the commit and the audio delete leaves one orphan file until the course is deleted; UI strings are English only. Unvalidated (L6, C5, M7) | required | infra / human |
+
+| P26 | Interactive visuals (SPEC §8.3): up to one generator and one verifier call per answered chat question, after the answer is shown, holding one database connection for that time; latency unmeasured (M4). English only. Fixed ring layout for graphs. `source_figure` lists parts beside the image and draws no regions. The check that a visual follows from the answer is the verifier model's judgement (I7). Text containing any URL is rejected, so an answer about URLs gets no visual. Unvalidated (I7, D5, L7, M8) | required | infra / human |
 
 ## Phase Q — Final release and acceptance criteria
 

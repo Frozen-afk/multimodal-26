@@ -23,7 +23,7 @@ PROMPT_NAMES = (
     "verify_prereqs", "answer", "verify_claims", "sufficiency", "gen_question",
     "blind_answer", "mark_keypoints", "pick_misconception", "describe_figure",
     "translate", "judge_relevance", "classify_query", "tutor_answer", "verify_enrichment",
-    "repair_lesson", "repair_equation",
+    "repair_lesson", "repair_equation", "interactive_visual", "verify_visual",
 )
 # Pinned version per prompt unless PROMPT_VERSIONS says otherwise. A template edit is a new file and a bump here.
 DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 3}
@@ -132,6 +132,11 @@ class Settings(BaseSettings):
     # Typed math blocks of a tutor lesson are validated with KaTeX through `node` (app/mathcheck.py). If node or the
     # package is missing the formulas are sent unchecked and the browser validates them.
     katex_dir: str = DEFAULT_KATEX_DIR
+
+    # Interactive visuals (SPEC §8.3): after a chat answer is shown, the client asks for one optional typed visual built
+    # from its verified claims (one generator and one verifier call). false = never generated; the static image path
+    # (IMAGE_*) is then offered as before.
+    interactive_visuals: bool = True
 
     # Thresholds: use provisional values only when no calibrated row exists and
     # this flag is on. Every use records the threshold row id (SPEC §2.3).

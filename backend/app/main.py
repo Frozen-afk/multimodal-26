@@ -33,6 +33,7 @@ from app import (
     taxonomy_api,
     taxonomy_review,
     tutor,
+    visuals,
     voice,
 )
 from app.assessment import bank, grading, report, selection
@@ -60,6 +61,7 @@ from app.models import (
     StudentOut,
     StudentUpdate,
     TaxonomyOut,
+    VisualOut,
 )
 
 log = logging.getLogger("api")
@@ -434,6 +436,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                                      body.message, body.scope, body.student_id, body.voice_transcription_id)
             settings = request.app.state.settings
             answer.visual_available = bool(settings.image_base_url and settings.image_model)
+            answer.interactive_visuals = settings.interactive_visuals and not answer.refused
             return answer
 
     # --- voice input (SPEC §10.7) -------------------------------------------------
@@ -478,6 +481,19 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         st = request.app.state
         with st.pool.connection() as conn:
             return voice.close(conn, st.settings, voice_id)
+
+    @app.post("/answers/{answer_id}/interactive-visual")
+    def interactive_visual(answer_id: int, request: Request) -> VisualOut:
+        """The optional interactive visual of an answer (SPEC §8.3), asked for after the answer is shown. Generated,
+        validated and verified once, then served from `answer_visuals`."""
+        st = request.app.state
+        if not st.settings.interactive_visuals:
+            raise HTTPException(404, "interactive visuals are disabled")
+        with st.pool.connection() as conn:
+            try:
+                return visuals.create(conn, st.models, st.settings, answer_id)
+            except visuals.VisualNotFound as e:
+                raise HTTPException(404, "answer not found") from e
 
     @app.post("/answers/{answer_id}/visual")
     def generate_visual(answer_id: int, request: Request) -> imagegen.GeneratedVisual:

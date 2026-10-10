@@ -149,6 +149,19 @@ CREATE TABLE public.answer_claims (
     CONSTRAINT answer_claims_verdict_check CHECK ((verdict = ANY (ARRAY['supported'::text, 'partial'::text, 'unsupported'::text, 'contradicted'::text])))
 );
 
+CREATE TABLE public.answer_visuals (
+    answer_id integer NOT NULL,
+    status text NOT NULL,
+    reason text,
+    spec jsonb,
+    generator_run_id bigint NOT NULL,
+    verification_id integer,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT answer_visuals_check CHECK (((status = 'ready'::text) = (spec IS NOT NULL))),
+    CONSTRAINT answer_visuals_check1 CHECK (((status <> 'ready'::text) OR (verification_id IS NOT NULL))),
+    CONSTRAINT answer_visuals_status_check CHECK ((status = ANY (ARRAY['ready'::text, 'none'::text, 'static_fallback'::text, 'failed'::text])))
+);
+
 CREATE TABLE public.answers (
     id integer NOT NULL,
     retrieval_id bigint NOT NULL,
@@ -928,7 +941,7 @@ END) STORED,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT verifications_check CHECK ((generator_run_id IS DISTINCT FROM verifier_run_id)),
     CONSTRAINT verifications_check1 CHECK ((num_nulls(generator_run_id, generator_model_id, generator_family) = ANY (ARRAY[0, 3]))),
-    CONSTRAINT verifications_target_kind_check CHECK ((target_kind = ANY (ARRAY['question'::text, 'answer_claims'::text, 'prereq_edges'::text, 'enriched_claims'::text])))
+    CONSTRAINT verifications_target_kind_check CHECK ((target_kind = ANY (ARRAY['question'::text, 'answer_claims'::text, 'prereq_edges'::text, 'enriched_claims'::text, 'interactive_visual'::text])))
 );
 
 CREATE SEQUENCE public.verifications_id_seq
@@ -1025,6 +1038,9 @@ ALTER TABLE ONLY public.voice_transcriptions ALTER COLUMN id SET DEFAULT nextval
 
 ALTER TABLE ONLY public.answer_claims
     ADD CONSTRAINT answer_claims_pkey PRIMARY KEY (answer_id, idx);
+
+ALTER TABLE ONLY public.answer_visuals
+    ADD CONSTRAINT answer_visuals_pkey PRIMARY KEY (answer_id);
 
 ALTER TABLE ONLY public.answers
     ADD CONSTRAINT answers_pkey PRIMARY KEY (id);
@@ -1232,6 +1248,8 @@ CREATE INDEX voice_transcriptions_owner ON public.voice_transcriptions USING btr
 
 CREATE TRIGGER answer_claims_append_only BEFORE UPDATE ON public.answer_claims FOR EACH ROW EXECUTE FUNCTION public.forbid_update();
 
+CREATE TRIGGER answer_visuals_append_only BEFORE UPDATE ON public.answer_visuals FOR EACH ROW EXECUTE FUNCTION public.forbid_update();
+
 CREATE TRIGGER claim_citations_append_only BEFORE UPDATE ON public.claim_citations FOR EACH ROW EXECUTE FUNCTION public.forbid_update();
 
 CREATE TRIGGER concept_edges_acyclic BEFORE INSERT OR UPDATE OF status ON public.concept_edges FOR EACH ROW EXECUTE FUNCTION public.forbid_prereq_cycle();
@@ -1265,6 +1283,15 @@ ALTER TABLE ONLY public.answer_claims
 
 ALTER TABLE ONLY public.answer_claims
     ADD CONSTRAINT answer_claims_enrichment_verification_id_fkey FOREIGN KEY (enrichment_verification_id) REFERENCES public.verifications(id);
+
+ALTER TABLE ONLY public.answer_visuals
+    ADD CONSTRAINT answer_visuals_answer_id_fkey FOREIGN KEY (answer_id) REFERENCES public.answers(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.answer_visuals
+    ADD CONSTRAINT answer_visuals_generator_run_id_fkey FOREIGN KEY (generator_run_id) REFERENCES public.model_runs(id);
+
+ALTER TABLE ONLY public.answer_visuals
+    ADD CONSTRAINT answer_visuals_verification_id_fkey FOREIGN KEY (verification_id) REFERENCES public.verifications(id);
 
 ALTER TABLE ONLY public.answers
     ADD CONSTRAINT answers_generator_run_id_fkey FOREIGN KEY (generator_run_id) REFERENCES public.model_runs(id);
