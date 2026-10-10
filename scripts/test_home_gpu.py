@@ -16,3 +16,9 @@ def test_process_classifier_limits_actions_to_this_checkout():
 def test_preview_proxies_the_same_api_path_as_development():
     config = (home_gpu.FRONTEND / "vite.config.ts").read_text()
     assert "server: { proxy }" in config and "preview: { proxy }" in config
+
+
+def test_restart_preflight_refuses_unknown_port_before_stopping(monkeypatch):
+    monkeypatch.setattr(home_gpu, "owned_processes", lambda: {123: "api"})
+    monkeypatch.setattr(home_gpu, "_port_open", lambda port: True)
+    assert home_gpu.unmanaged_ports() == [home_gpu.WEB_PORT]

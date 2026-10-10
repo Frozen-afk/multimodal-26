@@ -85,6 +85,13 @@ def _port_open(port: int) -> bool:
         return sock.connect_ex(("127.0.0.1", port)) == 0
 
 
+def unmanaged_ports() -> list[int]:
+    """Refuse a restart before stopping anything if a port belongs to an unknown process."""
+    roles = set(owned_processes().values())
+    return [port for port, role in ((API_PORT, "api"), (WEB_PORT, "web"))
+            if _port_open(port) and role not in roles]
+
+
 def _http_ok(url: str) -> bool:
     try:
         with urlopen(url, timeout=2) as response:
@@ -177,6 +184,8 @@ def main() -> None:
             raise RuntimeError(f"missing {start_prereq}")
         env = {**os.environ, "PATH": f"{RUNTIME / 'bin'}:{os.environ.get('PATH', '')}"}
         subprocess.run([str(start_prereq), "run", "build"], cwd=FRONTEND, env=env, check=True)
+        if ports := unmanaged_ports():
+            raise RuntimeError(f"ports {ports} are used by processes outside this app checkout; stopped nothing")
         stop()
         start(build=False)
     else:
