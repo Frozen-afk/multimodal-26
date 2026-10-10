@@ -133,7 +133,7 @@ Definitions that differ from the dataset evaluation:
   In formal mode it is the dataset definition (questions with a gold location).
 - **Citation validity** is the share of citations that point at a located unit (page or time) of a current, non-retired source of the same course. It says the citation can be
   opened, not that it is correct. Correctness is the formal citation precision.
-- **Latency** is the wall time of the chat turn (`answers.latency_ms`), recorded for chat answers since migration 0014. Older answers have none and are left out of the latency rows; the report states how many answers are covered.
+- **Latency** is the wall time of the chat turn (`answers.latency_ms`), recorded for chat answers since migration 0016. Older answers have none and are left out of the latency rows; the report states how many answers are covered.
 - **First citation** (location accuracy) is the lowest unit id cited by the first shown course claim, because chat does not store citation order.
 - Only course claims are judged. General-knowledge blocks of an enriched tutor answer are not scored by any metric here.
 

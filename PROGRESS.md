@@ -5,7 +5,7 @@
 Upload → ask the tutor normally → select completed answers → optionally annotate → generate a downloadable system-evaluation report. The dataset evaluation,
 `eval/run_all.py` and its command line are unchanged.
 
-- Migration `0014_live_evaluation.sql`: `answers.latency_ms`, `evaluation_sessions`, `evaluation_items`, `evaluation_reports`. `schema.sql` regenerated with `pg_dump` (122 added lines, none removed).
+- Migration `0016_live_evaluation.sql`: `answers.latency_ms`, `evaluation_sessions`, `evaluation_items`, `evaluation_reports`. `schema.sql` regenerated with `pg_dump` (122 added lines, none removed).
 - `backend/app/evaluation.py`: sessions, candidate answers, add / remove / ask / explicit rerun, annotation validation (evidence must be a source of the same course and fit its kind),
   snapshot and freeze at the first report, report generation in a thread with progress in `evaluation_reports`, stale `running` reports failed at startup.
 - `backend/app/main.py`: 12 routes under `/courses/{id}/evaluation/...` and `/evaluation/...`; ownership through `auth.OWNED_PATHS`; report files are downloadable with the access cookie.
