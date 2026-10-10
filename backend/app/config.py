@@ -26,7 +26,7 @@ PROMPT_NAMES = (
     "repair_lesson", "repair_equation", "interactive_visual", "verify_visual",
 )
 # Pinned version per prompt unless PROMPT_VERSIONS says otherwise. A template edit is a new file and a bump here.
-DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 3}
+DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 4}
 # Where `node_modules/katex` lives: the frontend's own copy, so the server and the browser parse with one KaTeX.
 DEFAULT_KATEX_DIR = str(Path(__file__).resolve().parents[2] / "frontend")
 
@@ -206,6 +206,9 @@ class Settings(BaseSettings):
         missing = set(PROMPT_NAMES) - set(self.prompt_versions)
         if missing:
             raise ValueError(f"PROMPT_VERSIONS missing: {sorted(missing)}")
+        if self.tutor_enrichment and self.prompt_versions["tutor_answer"] < 4:
+            raise ValueError("learner-aware brief/deep tutoring requires tutor_answer v4; "
+                             "run python scripts/upgrade_tutor_config.py before restarting")
         same_model = (self.gen.name, self.gen.version) == (self.verify.name, self.verify.version)
         if self.verify_min_level >= VerificationLevel.CROSS_MODEL and same_model:
             raise ValueError("VERIFY is the same model as GEN but VERIFY_MIN_LEVEL requires cross_model")

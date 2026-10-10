@@ -30,7 +30,14 @@ does not stop Ollama, PostgreSQL, the image server or another user's GPU job.
 cd ~/Multimodal-2026
 git pull --ff-only origin main
 export PATH="$HOME/.local/share/multimodal-runtime/bin:$PATH"
+python scripts/upgrade_tutor_config.py
 python scripts/home_gpu.py restart
+```
+
+For the learner-aware brief/deep tutor release, run `python scripts/upgrade_tutor_config.py` before restarting. It
+updates only prompt pins (including missing visual pins), retains a backup of `.env`, and preserves model settings.
+
+```sh
 python scripts/home_gpu.py status
 ```
 

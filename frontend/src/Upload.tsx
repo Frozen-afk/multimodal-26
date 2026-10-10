@@ -170,6 +170,7 @@ export function Upload({ courseId, courses, error: listError, notice, onCourse, 
           ? "Processing new material or filling questions" : STATE_LABEL[course.state]}</span>
         {course.jobs.filter((j) => j.status === "queued" || j.status === "running").map((j) =>
           <span key={j.id} className="muted">{j.kind.replaceAll("_", " ")}: {j.status}</span>)}
+        <span className="muted">Tutor: {course.chat_ready ? "ready" : "preparing"} · Practice: {course.practice_ready ? "ready" : "preparing"} · Map: {course.map_ready ? "ready" : "preparing"}</span>
       </div>}
       <div
         className="drop" role="button" tabIndex={0} aria-label="Upload course material"

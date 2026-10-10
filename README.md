@@ -12,7 +12,9 @@ For the shared RTX PRO 5000 Blackwell machine without sudo, follow the
 active `backend/` and `frontend/` application after merging `frozen`.
 
 **Status.** All six slices are implemented. The shared GPU's model smoke checks and initial PDF/chat flow have run;
-quality evaluation and threshold calibration remain open. Older sections below still mark the original laptop/Kaggle
+quality evaluation and threshold calibration remain open. The tutor reads relevant learner evidence, defaults to brief
+answers with a deep option, and opens once a source is indexed. See [the Track D release runbook](docs/track-d-release.md)
+for real-course evaluation and the demo requirements. Older sections below still mark the original laptop/Kaggle
 validation plan as pending. Design: [SPEC.md](SPEC.md). Progress and verification record: [PROGRESS.md](PROGRESS.md).
 Everything still required for a validated release: [NEEDED.md](NEEDED.md). Internals, evaluation methods, demo script: [docs/](docs/)
 ([development.md](docs/development.md), [evaluation.md](docs/evaluation.md), [demo.md](docs/demo.md)).
@@ -226,7 +228,7 @@ named judge; otherwise it is marked `PENDING real-model evaluation` and must not
 | An equation block shows only its explanation, no formula | the LaTeX could not be parsed by KaTeX, also after one repair (`answers.lesson` → the block's `status` is `fallback`), or the browser rejected an `unchecked` one. See NEEDED D4 |
 | API log `equations not validated (the browser validates them)` | `node` or `KATEX_DIR/node_modules/katex` is missing: run `npm ci` in `frontend/` or set `KATEX_DIR`. Check with `python -m app.mathcheck '\frac{a}{b}'` (from `backend/`) |
 | A sentence shows raw `$...$` text or red LaTeX source | the model wrote a formula inside a sentence instead of an equation block; KaTeX could not parse it and shows its source on purpose. See NEEDED D4 |
-| `PROMPT_VERSIONS missing: [...]` | an older `.env`: `PROMPT_VERSIONS` must name every prompt. Since the lesson model: `"tutor_answer":3,"repair_lesson":1,"repair_equation":1` (see `.env.example`) |
+| `PROMPT_VERSIONS missing: [...]` or old tutor pin | run `python scripts/upgrade_tutor_config.py`, then restart; the learner-aware tutor uses `tutor_answer` v4 |
 | The "Additional explanation" box is missing from an answer | every general-knowledge block is checked by the verifier and dropped unless it is confirmed; the reason is in `answer_claims.enrichment_verdict`. If the verifier call itself failed, the API log says `enrichment check failed` |
 | Chat answers are course-only although `TUTOR_ENRICHMENT=true` | the question classification failed (log: `query classification failed`; `retrievals.evidence.classification = 'failed'`), so that question was answered in strict mode |
 | `output invalid after retry` | the model broke the JSON schema twice; that item fails closed (refused or dropped, never accepted) or its job retries. Try `STRUCTURED_OUTPUT=json` or a larger model |

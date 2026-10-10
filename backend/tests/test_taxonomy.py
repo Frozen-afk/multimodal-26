@@ -556,11 +556,11 @@ def test_rebuild_after_a_new_source_creates_version_2_and_carries_the_student(tx
     new = [pad("Regularization adds a penalty on large weights so that overfitting is reduced."),
            pad("Gradient descent repeats small steps downhill until the loss stops falling.")]
     _, sid2, _ = seed(new, course_id=cid)
-    assert conn.execute("SELECT state FROM courses WHERE id = %s", (cid,)).fetchone()["state"] == "ready"
+    assert conn.execute("SELECT state FROM courses WHERE id = %s", (cid,)).fetchone()["state"] == "updating"
     assert client.get(f"/courses/{cid}/taxonomy").json()["version"] == 1
 
     r = client.post(f"/courses/{cid}/rebuild-taxonomy")
-    assert r.status_code == 200 and r.json()["kind"] == "build_taxonomy"
+    assert r.status_code == 409  # source arrival automatically scheduled the build
     assert client.get(f"/courses/{cid}").json()["state"] == "updating"
     assert client.post(f"/courses/{cid}/rebuild-taxonomy").status_code == 409        # not ready
     # while it builds, version 1 keeps serving chat and the graph
@@ -676,7 +676,8 @@ def test_first_build_failure_fails_the_course_and_retry_resumes(stack, seed, cli
     assert job["status"] == "dead"
     version = conn.execute("SELECT * FROM taxonomy_versions WHERE course_id = %s", (cid,)).fetchone()
     assert version["status"] == "building"                                   # kept: the retry resumes this version
-    assert client.post("/chat", json={"course_id": cid, "message": "What is gradient descent?"}).status_code == 409
+    # A taxonomy failure does not make successfully indexed source evidence unusable.
+    assert client.post("/chat", json={"course_id": cid, "message": "What is gradient descent?"}).status_code == 200
     stack.chat.extract_hook = None
     assert client.post(f"/jobs/{job['id']}/retry").status_code == 200
     assert client.get(f"/courses/{cid}").json()["state"] == "building_taxonomy"

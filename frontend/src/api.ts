@@ -13,6 +13,7 @@ export interface Source {
 }
 export interface Course {
   id: number; name: string; state: CourseState; progress: number; taxonomy_warnings: string[]; sources: Source[]; jobs: Job[];
+  chat_ready: boolean; practice_ready: boolean; map_ready: boolean;
 }
 export interface CourseSummary { id: number; name: string; state: CourseState }
 export interface Citation {
@@ -217,8 +218,10 @@ export const api = {
     call<Taxonomy>(`/courses/${courseId}/taxonomy/${version}/reject`, { method: "POST" }),
   rebuildTaxonomy: (courseId: number) => call<Job>(`/courses/${courseId}/rebuild-taxonomy`, { method: "POST" }),
   retryJob: (id: number) => call<Job>(`/jobs/${id}/retry`, { method: "POST" }),
-  chat: (courseId: number, message: string, studentId?: number, voiceTranscriptionId?: number) =>
-    call<Answer>("/chat", json({ course_id: courseId, message, student_id: studentId, voice_transcription_id: voiceTranscriptionId })),
+  chat: (courseId: number, message: string, studentId?: number, voiceTranscriptionId?: number,
+         responseMode: "brief" | "deep" = "brief") =>
+    call<Answer>("/chat", json({ course_id: courseId, message, student_id: studentId,
+      voice_transcription_id: voiceTranscriptionId, response_mode: responseMode })),
   voiceConfig: () => call<VoiceConfig>("/voice/config"),
   voiceUpload: (courseId: number, audio: Blob, language: VoiceLanguage, studentId?: number, signal?: AbortSignal) => {
     const form = new FormData();

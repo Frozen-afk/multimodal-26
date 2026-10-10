@@ -1,5 +1,14 @@
 # NEEDED — remaining work to a validated, reproducible, demo-ready release
 
+## Track D release update — 2026-10-10
+
+The visualizer commit `c9b33d5` is integrated. Learner-aware tutoring, brief/deep response modes, independent course readiness flags, study-goal editing, and evaluation-only real RAGAS adapters are implemented. The 30-case benchmark supports drafting, mandatory human-labelled freezing, source-hash checks, and a separate 20-answer human review. Simulation reports actual served counts and bank exhaustion. Existing learner, verification, assessment and visual pipelines are retained.
+
+Frontend typecheck, 71 tests and production build pass. Python 3.11 regressions use an isolated disposable PostgreSQL database; macOS cannot validate the Linux numerical sandbox or `/proc` deployment checks. Linux CI runs those checks without GPU models. Fake-provider tests establish integration and output shape, not real-model quality.
+
+Still required on the GPU: one coherent PDF/PPTX/video course, exact-location browser checks, weak/strong explanation comparison, an actual generated visual, timing measurements, frozen real-course benchmark and human review, simulated-policy results, and the 3–10 minute YouTube demo. No measured quality or adaptive superiority is claimed. Provisional thresholds remain disclosed. Accounts, cloud hosting and distributed inference remain post-demo work. See [release runbook](docs/track-d-release.md) and [system design](docs/system-design.md). Earlier sections below are historical records and may describe older commit states.
+
+
 Single source of truth for everything still required after Slices 1–6. Written 2026-10-01 from an audit of `plan.md`, `SPEC.md`,
 `PROGRESS.md`, `README.md`, `docs/`, the code, tests, migrations, prompts, `eval/` and git history (HEAD `78978b4`, "slice 6").
 **Updated 2026-10-01 (uncommitted, on top of `78978b4`) for the Ollama test stack** ("Stack task" below): the old 48 GB VRAM plan is gone, repository issues fixed by that task are marked **FIXED**.

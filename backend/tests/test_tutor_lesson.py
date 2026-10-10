@@ -155,7 +155,7 @@ def test_parts_with_nothing_shown_are_left_out_and_empty_lessons_are_refused(api
 
 
 def test_tutor_prompt_teaches_beginners_and_sets_no_fixed_shape(bankc):
-    assert bankc.settings.prompt_versions["tutor_answer"] == 3
+    assert bankc.settings.prompt_versions["tutor_answer"] == 4
     system = bankc.models.registry.prompts["tutor_answer"][1].split("===USER===")[0]
     for rule in ("Every part is optional", "Never fill a part to make the lesson look complete", "Depth follows the question",
                  "A narrow question", "from first principles", "define every term before you use it", "No filler",

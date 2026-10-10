@@ -70,6 +70,9 @@ class CourseOut(BaseModel):
     name: str
     state: CourseState
     progress: float = 0.0       # entire ingest -> taxonomy -> bank pipeline; 1 only when all current work is done
+    chat_ready: bool = False
+    practice_ready: bool = False
+    map_ready: bool = False
     active_taxonomy_version: int | None = None
     taxonomy_warnings: list[str] = []  # advisory, e.g. concept count outside range
     sources: list[SourceOut] = []

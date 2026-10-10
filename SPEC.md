@@ -1,7 +1,9 @@
 # Implementation Specification — Track D Study Companion
 
 Architecture source: [`plan.md`](plan.md) (approved). Problem statement: `Track D.pdf`.
-This file turns the plan into build instructions: layout, data model, algorithms with constants, API, screens, evaluation, and a definition of done per slice. Nothing is implemented yet; modules are stubs whose docstrings point back to the sections below.
+This file documents the implemented prototype: layout, data model, algorithms, API, screens and evaluation contracts.
+The current release adds learner-aware brief/deep tutoring and capability readiness; target-machine validation is
+tracked separately in `docs/track-d-release.md` and `NEEDED.md`.
 
 These files are already concrete because every other part depends on them:
 
@@ -92,7 +94,7 @@ Each role (`gen`, `verify`, `vlm`, `judge`, `embed`, `rerank`, `asr`, `parser`) 
 
 ### 2.2 Prompt versions
 
-Templates live in `backend/app/prompts/{name}.v{N}.txt`. `PROMPT_VERSIONS` pins one version per prompt name. `config.PROMPT_NAMES` lists every name, and startup fails if one is missing. At startup, each pinned template is hashed and upserted into `prompts`. If `(name, version)` already exists with a different hash, startup fails, because the template was edited without a version bump. Without `PROMPT_VERSIONS` the pins are `config.DEFAULT_PROMPT_VERSIONS`: version 1 of every prompt except `tutor_answer`, which is at 3. Interactive visuals (§8.3) added `interactive_visual` and `verify_visual`; a `PROMPT_VERSIONS` value in `.env` must list them.
+Templates live in `backend/app/prompts/{name}.v{N}.txt`. `PROMPT_VERSIONS` pins one version per prompt name. `config.PROMPT_NAMES` lists every name, and startup fails if one is missing. At startup, each pinned template is hashed and upserted into `prompts`. If `(name, version)` already exists with a different hash, startup fails, because the template was edited without a version bump. Without `PROMPT_VERSIONS` the pins are `config.DEFAULT_PROMPT_VERSIONS`: version 1 of every prompt except `tutor_answer`, which is at 4. Interactive visuals (§8.3) added `interactive_visual` and `verify_visual`; a `PROMPT_VERSIONS` value in `.env` must list them.
 
 ### 2.3 Thresholds calibrated per model
 
@@ -132,13 +134,17 @@ States (`course_state`):
 | State | Meaning | Chat | Assessments |
 |---|---|---|---|
 | `created` | course exists, no ingestion started | no | no |
-| `ingesting` | at least one source ingest job is pending/running | no | no |
-| `building_taxonomy` | first taxonomy version being built | no | no |
+| `ingesting` | at least one source ingest job is pending/running | if a complete source is indexed | no |
+| `building_taxonomy` | first taxonomy version being built | if a complete source is indexed | no |
 | `filling_bank` | taxonomy active, question bank filling | yes | no |
 | `ready` | serving | yes | yes |
 | `updating` | new version being built; the active version keeps serving | yes | yes |
-| `failed` | a first-build stage exhausted its retries; nothing to serve | no | no |
+| `failed` | a first-build stage exhausted its retries | if a complete source is indexed | no |
 | `archived` | read-only, terminal | no | no |
+
+`CourseOut.chat_ready`, `practice_ready` and `map_ready` are serving capabilities separate from lifecycle/progress.
+Chat uses only ready, non-retired sources with active embedded units. Without an active taxonomy, concept scopes and
+learner updates are unavailable. A failed taxonomy/bank stage does not invalidate successfully indexed source evidence.
 
 Allowed transitions (seeded in `course_state_transitions`):
 
@@ -386,7 +392,7 @@ A retrieval made with `enrich=True` carries a category (§7.1), and `answer` fol
 | `course_related` | No passage is shown to the generator. The whole answer is general knowledge (`outside` blocks, no citations) and is labelled as beyond the uploaded material |
 | `off_topic` | Refused (`refusal_reason='insufficient_evidence'`, `category='off_topic'`), nothing generated, no "nearest material" |
 
-- **Prompt** `tutor_answer` (v3): the answer is a typed lesson (`DraftLesson`, §8.2). Every point and equation has a `kind` and `citation_ids`; a "block" below is one such claim. The per-category instruction is added by code (`grounding.POLICY`) and names no subject. `tutor_answer.v1` / `.v2` (a flat list of Markdown blocks with free headings and `$...$` formulas) stay on disk and are no longer pinned.
+- **Prompt** `tutor_answer` (v4): the answer is a typed lesson (`DraftLesson`, §8.2). Every point and equation has a `kind` and `citation_ids`; a "block" below is one such claim. The per-category instruction is added by code (`grounding.POLICY`) and names no subject. `tutor_answer.v1` / `.v2` (a flat list of Markdown blocks with free headings and `$...$` formulas) stay on disk and are no longer pinned.
 - **Answer quality, mathematics, figures:** §8.2. Code removes an `outside` block that repeats a shown block word for word (normalised); a paraphrase is the prompt's job.
 - **LaTeX through the whole path:** (typed math blocks: §8.2; the same pass also covers them) backslashes are made safe once, before JSON parsing (`llm._json_text`), and nothing rewrites the text afterwards. Inside `$...$` / `$$...$$` of a raw JSON string, a single backslash followed by exactly a LaTeX command name that starts with `b`, `f`, `n`, `r` or `t` (the letters JSON reads as escapes) is doubled, so `\nabla`, `\neq`, `\nu`, `\theta`, `\rho`, `\frac`, `\beta` keep their backslash, while `\n` before anything else stays a line break. Anywhere, a backslash that starts no JSON escape (`\alpha`, `\sum`) is doubled. Text outside math and already-correct JSON are unchanged; inline math follows the pandoc delimiter rule, so a price (`$5`) is not math and does not shift the pairing. The same protection applies to the whole string of a typed math field (`"latex"`, `"symbol"`), which is raw LaTeX with no `$` around it. The parsed string is stored (`answer_claims.text`, `answers.lesson`, `model_runs.output`), serialised by the API and handed to the renderer as is. The frontend rewrites nothing: KaTeX shows a formula it cannot parse as its source text (`.katex-error`), and a rendering failure shows the whole block as plain text.
 - **Course-claim verification is unchanged** (steps 3–5): every `source` block is checked by the verifier against only its own cited passages, one verdict per index, fail closed. `supported` → `source`; `contradicted` → `dropped`; everything else is a general-knowledge candidate.
@@ -397,9 +403,11 @@ A retrieval made with `enrich=True` carries a category (§7.1), and `answer` fol
 
 ### 8.2 Tutor lessons (every enriched answer)
 
+`POST /chat` accepts `response_mode: brief | deep` (default `brief`). Prompt v4 receives a bounded, read-only learner context: relevant mastery with observation counts, weak direct prerequisites, recorded misconceptions, goals and exam date. Brief mode requests a concise explanation, one useful example and at most one related-topic suggestion; deep mode uses the fuller lesson rules below. Source and enrichment verification are unchanged. Receiving an explanation remains exposure; it does not become a scored mastery observation. Before an active taxonomy exists, source-backed chat is permitted but concept-scoped learning updates are withheld.
+
 The generator returns a `DraftLesson` (§4): thirteen optional parts in a fixed reading order. Query classification (§7.1), the category policy, course-claim verification, enriched-claim verification, the final category and the isolation rules of §8.1 are unchanged: the lesson only changes what the generator writes and how the verified claims are shown.
 
-- **Adaptive parts (prompt rules, `tutor_answer.v3`):** every part is optional and an unused part is an empty list; a part is never filled to make the lesson look complete. A narrow question (a fact, a definition, a value, a yes/no) gets a short `direct_answer` and another part only if the answer cannot be understood without it. A broad question (explain, how, why, derive, compare) gets a lesson from first principles for a student new to the topic: every term defined before use, simple before full, no missing step. No target length, no required number of parts or points, no filler. The points of a part are full sentences that read as one connected explanation when placed one after another.
+- **Adaptive parts (prompt rules, `tutor_answer.v4`):** every part is optional and an unused part is an empty list; a part is never filled to make the lesson look complete. A narrow question (a fact, a definition, a value, a yes/no) gets a short `direct_answer` and another part only if the answer cannot be understood without it. A broad question (explain, how, why, derive, compare) gets a lesson from first principles for a student new to the topic: every term defined before use, simple before full, no missing step. No target length, no required number of parts or points, no filler. The points of a part are full sentences that read as one connected explanation when placed one after another.
 - **Claim-level inside, section-level outside:** code flattens the lesson in reading order into claims: each point, each equation and each walkthrough is one claim with an index. Verification (§8 steps 3–5, §8.1) runs on these claims exactly as before. The shown structure groups consecutive shown claims of one provenance inside a part into a `LessonBlock`; the frontend joins a block's claim texts into one paragraph (a numbered list for `working_steps`). `Answer.claims` stays the flat list of shown claims, so citations, verification levels, history and translation are per claim. A part with nothing shown is absent.
 - **Provenance:** a `source` block is made of verified course claims and carries their citations; an `outside` block is made of claims that passed the enriched-claim check and is uncited. The two never share a block, and the frontend shows `outside` blocks in their own labelled box (§11.2).
 - **Post-verification repair:** when a prose part lost a claim (any dropped claim in it) and still shows one, a single `gen` run (`repair_lesson`, recorded in `model_runs`, id in `answers.repair_run_id` and `Lesson.repair_run_id`) receives only the accepted claims of the damaged parts, as `[idx] text` under `Part: <type> (n removed)`. No rejected text, passage or question is sent. It returns one text per accepted claim (`RepairedLesson`). Code accepts the output only if it has exactly one text for each of those indexes; a changed text must be non-empty, contain no passage label, and keep the claim's numbers and its LaTeX tokens. Each changed text is then checked again as output of the repair run: a course claim by `verify_claims` against that claim's supporting units, a general-knowledge claim by `verify_enrichment` (fresh runs, `verifications.generator_run_id` = the repair run, level ≥ `VERIFY_MIN_LEVEL`). An accepted rewording is shown and stored in `answer_claims.shown_text`; `answer_claims.text` keeps the generated text; the part is marked `repaired`. A text that fails any rule, an invalid output or a failed call leaves the accepted claim as written. The repair never adds, merges or drops a claim.

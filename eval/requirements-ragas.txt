@@ -1,0 +1,7 @@
+# Evaluation only; install in a separate environment, never the deployed API.
+ragas==0.2.15
+# RAGAS 0.2.x imports integrations removed by LangChain 1.x; pin the compatible family.
+langchain==0.3.22
+langchain-core==0.3.51
+langchain-community==0.3.20
+langchain-openai==0.3.12

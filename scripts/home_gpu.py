@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
@@ -60,19 +61,15 @@ def stop() -> None:
     found = owned_processes()
     for pid, kind in found.items():
         print(f"Stopping {kind} ({pid})", flush=True)
-        try:
+        with suppress(ProcessLookupError):
             os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline and owned_processes():
         time.sleep(0.25)
     for pid, kind in owned_processes().items():
         print(f"Finishing {kind} ({pid})", flush=True)
-        try:
+        with suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
     if owned_processes():
         raise RuntimeError("an app process is still running; stopped before touching another service")
     for kind in SERVICES:
@@ -179,6 +176,8 @@ def main() -> None:
         stop()
     elif args.command == "restart":
         # A failed build must not interrupt the running app.
+        from app.config import Settings
+        Settings()  # reject invalid settings before stopping the running services
         start_prereq = RUNTIME / "bin/npm"
         if not start_prereq.exists():
             raise RuntimeError(f"missing {start_prereq}")

@@ -275,7 +275,8 @@ def run_question(pool, models, settings, course_id: int, q: dict, mode: str, lab
         thr = conn.execute("SELECT sufficiency_threshold_id AS t FROM retrievals WHERE id = %s", (ret.id,)).fetchone()["t"]
     cits = [c.model_dump() for c in ans.citations]
     shown = [c for c in ans.claims if c.kind == "source"]
-    rec = {"id": q["id"], "type": q["type"], "question": q["question"], "refused": ans.refused,
+    rec = {"id": q["id"], "retrieval_id": ret.id, "answer_id": ans.answer_id,
+           "type": q["type"], "question": q["question"], "refused": ans.refused,
            "refusal_reason": ans.refusal_reason, "sufficient": ret.sufficient, "top_rerank_score": ret.top_rerank_score,
            "threshold_id": thr, "verification_level": int(ans.verification_level),
            "citations": [{k: c.get(k) for k in ("unit_id", "filename", "page", "bbox", "t_start", "t_end", "modality")} for c in cits],
@@ -306,9 +307,8 @@ def taxonomy_metrics(pool, models, settings, course_id: int, *, heldout_dir: Pat
     """Heldout taxonomy numbers: synonym pair F1 of the real clustering, tag-match precision/recall at the calibrated
     threshold, prerequisite-edge precision/recall against prereqs.jsonl and against the gold corpus' own prerequisite
     table (the built graph), untagged / needs-review fractions and the size warnings."""
-    from calibrate import cos, verdicts_for
-
     from app import retrieval, taxonomy, taxonomy_api
+    from calibrate import cos, verdicts_for
     heldout = heldout_dir or (common.GOLD / "heldout")
     gold = common.gold_build()
     syn = common.read_jsonl(heldout / "synonyms.jsonl")

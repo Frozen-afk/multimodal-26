@@ -11,6 +11,7 @@ import logging
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -78,6 +79,7 @@ class ChatRequest(BaseModel):
     scope: dict = {}
     student_id: int | None = None   # no auth: a student is picked by the client; omitted = the demo student
     voice_transcription_id: int | None = None   # provenance: the transcript this message was edited from (SPEC §10.7)
+    response_mode: Literal["brief", "deep"] = "brief"
 
 
 class UploadOut(BaseModel):
@@ -433,7 +435,8 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                     "SELECT 1 FROM students WHERE id = %s", (body.student_id,)).fetchone():
                 raise HTTPException(404, "student not found")
             answer = tutor.chat_turn(conn, request.app.state.models, request.app.state.settings, body.course_id,
-                                     body.message, body.scope, body.student_id, body.voice_transcription_id)
+                                     body.message, body.scope, body.student_id, body.voice_transcription_id,
+                                     response_mode=body.response_mode)
             settings = request.app.state.settings
             answer.visual_available = bool(settings.image_base_url and settings.image_model)
             answer.interactive_visuals = settings.interactive_visuals and not answer.refused

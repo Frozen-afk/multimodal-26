@@ -94,7 +94,7 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
     );
   }
 
-  const ready = course?.state === "ready" || course?.state === "updating";
+  const ready = course?.practice_ready ?? false;
   return (
     <section>
       <PageHeading eyebrow="Turn understanding into confidence" title={<>A little practice.<br /><em>A useful next step.</em></>}>

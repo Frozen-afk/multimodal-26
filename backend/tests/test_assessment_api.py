@@ -288,7 +288,7 @@ def test_taxonomy_version_change_keeps_assessment_and_learner_records_apart(api,
 
     seed([pad("Regularization adds a penalty on large weights so that overfitting is reduced."),
           pad("Gradient descent repeats small steps downhill until the loss stops falling.")], course_id=bankc.cid)
-    assert api.post(f"/courses/{bankc.cid}/rebuild-taxonomy").status_code == 200
+    assert api.post(f"/courses/{bankc.cid}/rebuild-taxonomy").status_code == 409  # source arrival already queued the update
     run_pipeline(bankc)
     course = api.get(f"/courses/{bankc.cid}").json()
     assert course["state"] == "ready" and course["active_taxonomy_version"] == 2
@@ -337,7 +337,7 @@ def test_misconception_of_a_carried_question_resolves_to_the_new_versions_copy(a
     sid = student(api)
     gd1 = concept_id(conn, bankc.cid, "gradient descent")
     seed([pad("Regularization adds a penalty on large weights so that overfitting is reduced.")], course_id=bankc.cid)
-    assert api.post(f"/courses/{bankc.cid}/rebuild-taxonomy").status_code == 200
+    assert api.post(f"/courses/{bankc.cid}/rebuild-taxonomy").status_code == 409  # source arrival already queued the update
     run_pipeline(bankc)
     gd2 = concept_id(conn, bankc.cid, "gradient descent")
     carried = conn.execute(
