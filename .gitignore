@@ -8,6 +8,7 @@ __pycache__/
 .venv/
 node_modules/
 frontend/dist/
+*.tsbuildinfo
 Track D.pdf
 plan.md
 static/

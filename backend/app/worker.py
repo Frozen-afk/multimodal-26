@@ -5,6 +5,7 @@ Handlers are registered by job kind with `@handler("kind")` and take one
 argument, a JobContext. A worker only claims kinds it has handlers for.
 """
 
+import argparse
 import logging
 import os
 import signal
@@ -175,7 +176,22 @@ class Worker:
                 log.exception("job %s: heartbeat error", ctx.id)
 
 
-def main() -> None:
+def select_handlers(handlers: dict[str, Handler], queue: str) -> dict[str, Handler]:
+    """Keep latency-sensitive voice transcription off the bulk ingestion/bank worker."""
+    if queue == "all":
+        return handlers
+    if queue == "voice":
+        return {kind: fn for kind, fn in handlers.items() if kind == "transcribe_voice"}
+    if queue == "bulk":
+        return {kind: fn for kind, fn in handlers.items() if kind != "transcribe_voice"}
+    raise ValueError(f"unknown worker queue {queue!r}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Run the course companion job worker")
+    parser.add_argument("--queue", choices=("all", "bulk", "voice"), default="all",
+                        help="serve all jobs (default), bulk course jobs, or voice transcription only")
+    args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = Settings()
     for w in settings.warnings():
@@ -196,7 +212,7 @@ def main() -> None:
     from app.voice import make_transcribe_voice
 
     models = Models(settings, pool)  # registry sync: fails startup on a model/prompt mismatch
-    if why := models.embedding_status():
+    if args.queue != "voice" and (why := models.embedding_status()):
         log.error("embedding unavailable, ingestion jobs will fail and retry: %s", why)
     handlers = {**HANDLERS, "ingest_source": make_ingest_source(settings, models),
                 "crosslink": make_crosslink(settings, models),
@@ -205,7 +221,7 @@ def main() -> None:
                 "fill_bank": make_fill_bank(settings, models),
                 "transcribe_voice": make_transcribe_voice(settings, models)}
     try:
-        Worker(pool, settings, handlers=handlers).run(stop)
+        Worker(pool, settings, handlers=select_handlers(handlers, args.queue)).run(stop)
     finally:
         db.close_pool()
 

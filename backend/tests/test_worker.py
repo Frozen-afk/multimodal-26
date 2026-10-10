@@ -4,9 +4,19 @@ import time
 import pytest
 
 from app import courses, jobs
-from app.worker import HANDLERS, Worker, handler
+from app.worker import HANDLERS, Worker, handler, select_handlers
 
 pytestmark = pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+
+
+def test_voice_and_bulk_workers_claim_disjoint_kinds():
+    handlers = {"transcribe_voice": lambda ctx: None, "fill_bank": lambda ctx: None,
+                "ingest_source": lambda ctx: None}
+    assert set(select_handlers(handlers, "voice")) == {"transcribe_voice"}
+    assert set(select_handlers(handlers, "bulk")) == {"fill_bank", "ingest_source"}
+    assert select_handlers(handlers, "all") == handlers
+    with pytest.raises(ValueError, match="unknown worker queue"):
+        select_handlers(handlers, "other")
 
 
 def enq(conn, course, key="k", kind="build_taxonomy", **kw):

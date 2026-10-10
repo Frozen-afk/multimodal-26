@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     # Ollama context window and output cap in tokens; a role overrides them with GEN__NUM_CTX, GEN__NUM_PREDICT, ...
     llm_num_ctx: int = 8192
     llm_num_predict: int = 4096
+    # Ollama request-level residency (for example "5m"). Unset preserves the server policy; tune after measuring VRAM.
+    llm_keep_alive: str | None = None
 
     # Optional local image server; scripts/image_server.py exposes an OpenAI-compatible image endpoint.
     # Generated visuals are separate illustrations; they never become citations or retrieval evidence.

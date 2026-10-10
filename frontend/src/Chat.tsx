@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { checked, layout, otherDiagrams, sections } from "./answerView";
 import { api, ApiError, type Answer, type Citation, type Claim, type GeneratedVisual } from "./api";
 import { CitationPanel } from "./CitationPanel";
@@ -9,6 +9,20 @@ import { QuestionCard } from "./QuestionCard";
 import { VoiceInput } from "./VoiceInput";
 
 type Turn = { q: string; a?: Answer; error?: string };
+
+function PendingAnswer() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <div className="pending-answer" role="status">
+    <strong>Preparing your explanation</strong>
+    <p className="muted">Finding relevant course material and checking the answer against it.</p>
+    <span className="muted">{seconds}s elapsed{seconds >= 30 ? " · Local models may take longer while course processing is active." : ""}</span>
+  </div>;
+}
 
 export function VisualGenerator({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void }) {
   const [visual, setVisual] = useState<GeneratedVisual | null>(null);
@@ -135,7 +149,11 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
           <div>{a.citations.map((c, i) => <Chip key={c.unit_id} c={c} n={i + 1} onOpen={onOpen} />)}</div>
         </section>
       )}
-      {view.course.length > 0 && <p className="muted">Verification level {a.verification_level}</p>}
+      {view.course.length > 0 && <details className="verification-note">
+        <summary>How this answer was checked</summary>
+        <p className="muted">The cited course claims were checked against their source passages.
+          Verification level: {a.verification_level}.</p>
+      </details>}
       {a.micro_check && (
         <div className="microcheck">
           <strong>Quick check</strong>
@@ -197,7 +215,7 @@ export function Chat({ courseId, studentId }: { courseId: number | null; student
               <p className="q">{t.q}</p>
               {t.a && <div className="message"><AnswerView a={t.a} onOpen={setOpen} /></div>}
               {t.error && <p role="alert" className="error">{t.error}</p>}
-              {!t.a && !t.error && <p className="muted">Thinking…</p>}
+              {!t.a && !t.error && <PendingAnswer />}
             </div>
           ))}
         </div>

@@ -13,6 +13,7 @@ update, so translation cannot change retrieval, citations, grading or learner st
 knowledge never feeds back into answers."""
 
 import logging
+import time
 from datetime import UTC, datetime
 
 import psycopg
@@ -58,6 +59,7 @@ def _history(conn: psycopg.Connection, student_id: int, course_id: int) -> list[
 def chat_turn(conn: psycopg.Connection, models: Models, settings: Settings, course_id: int, message: str,
               scope: dict | None = None, student_id: int | None = None,
               voice_transcription_id: int | None = None) -> Answer:
+    started = time.monotonic()
     course = courses.get_course(conn, course_id)
     if not can_chat(conn, course):
         raise ChatNotAllowed(f"course is {course['state']}; chat needs an active taxonomy")
@@ -70,13 +72,22 @@ def chat_turn(conn: psycopg.Connection, models: Models, settings: Settings, cour
                                          WHERE id = %s AND student_id = %s AND course_id = %s))""",
         (student_id, course_id, message, voice_transcription_id, student_id, course_id))
     found = retrieval.search(conn, models, settings, message, course_id, scope, enrich=settings.tutor_enrichment)
+    retrieved = time.monotonic()
     ans = grounding.answer(conn, models, settings, message, found, hist)
+    grounded = time.monotonic()
     conn.execute("INSERT INTO chat_messages (student_id, course_id, role, answer_id) VALUES (%s, %s, 'assistant', %s)",
                  (student_id, course_id, ans.answer_id))
     if not ans.refused:
         _learn(conn, models, settings, course, student_id, ans)
+        learned = time.monotonic()
         if students.get_student(conn, student_id).language == "hi":
             translate.translate_answer(conn, models, ans)
+    else:
+        learned = grounded
+    ended = time.monotonic()
+    log.info("chat_timing course=%s retrieval_ms=%d grounding_ms=%d learning_ms=%d translation_ms=%d total_ms=%d",
+             course_id, round((retrieved - started) * 1000), round((grounded - retrieved) * 1000),
+             round((learned - grounded) * 1000), round((ended - learned) * 1000), round((ended - started) * 1000))
     return ans
 
 

@@ -93,6 +93,9 @@ dialog::backdrop { background: #182c2266; } dialog h2 { font: 400 27px Georgia, 
 .log { min-height: 200px; } .turn { margin-bottom: 20px; }
 .q { background: var(--soft); padding: 16px; border-radius: 7px; margin: 12px 0 12px 25px; font-size: 13px; font-weight: 600; }
 .message { padding: 16px; border-radius: 7px; background: var(--white); border: 1px solid var(--line); font-size: 14px; }
+.pending-answer { border: 1px solid var(--line); border-radius: 7px; background: var(--card); padding: 16px; }
+.pending-answer p { margin: 5px 0; }
+.verification-note { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 6px; }
 .composer { border: 1px solid var(--line); border-radius: 6px; background: var(--white); padding: 12px; flex-wrap: nowrap; }
 .composer input { border: 0; background: transparent; }
 .voice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; }

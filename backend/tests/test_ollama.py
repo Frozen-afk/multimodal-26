@@ -58,6 +58,42 @@ def test_native_structured_call(ollama):
     assert req["messages"][-1]["role"] == "user"
 
 
+def test_ollama_reply_keeps_provider_timings(make_settings):
+    reply = {**OK, "total_duration": 2_000_000_000, "load_duration": 400_000_000,
+             "prompt_eval_duration": 300_000_000, "eval_duration": 1_200_000_000, "done_reason": "stop"}
+    srv = Server(replies=[reply])
+    chat = OllamaChat(make_settings(), httpx.Client(base_url="http://x", transport=httpx.MockTransport(srv)))
+    got = chat.chat(model="gemma", messages=[{"role": "user", "content": "hello"}],
+                    response_format=None, temperature=0, seed=0)
+    assert got.timing == {key: reply[key] for key in (
+        "total_duration", "load_duration", "prompt_eval_duration", "eval_duration", "done_reason")}
+
+
+def test_optional_keep_alive_does_not_change_default_request(make_settings):
+    srv = Server()
+    settings = make_settings()
+    chat = OllamaChat(settings, httpx.Client(base_url="http://x", transport=httpx.MockTransport(srv)))
+    chat.chat(model="gemma", messages=[{"role": "user", "content": "hello"}],
+              response_format=None, temperature=0, seed=0)
+    assert "keep_alive" not in srv.chats[-1]
+    settings.llm_keep_alive = "5m"
+    chat.chat(model="gemma", messages=[{"role": "user", "content": "hello"}],
+              response_format=None, temperature=0, seed=0)
+    assert srv.chats[-1]["keep_alive"] == "5m"
+
+
+def test_provider_timings_are_recorded_without_changing_reuse_key(ollama, conn):
+    srv = Server(replies=[{**OK, "load_duration": 700_000_000, "total_duration": 1_000_000_000,
+                           "done_reason": "stop"}])
+    models = ollama(srv)
+    first = models.complete("verify", "sufficiency", VARS, SufficiencyCheck)
+    again = models.complete("verify", "sufficiency", VARS, SufficiencyCheck)
+    row = conn.execute("SELECT params, input_sha256 FROM model_runs WHERE id = %s", (first.run_id,)).fetchone()
+    assert row["params"]["timing"]["load_duration"] == 700_000_000
+    assert row["params"]["timing"]["done_reason"] == "stop"
+    assert again.reused and again.run_id == first.run_id and len(srv.chats) == 1
+
+
 def test_json_mode_sends_format_json(ollama, stack):
     stack.settings.structured_output = "json"
     srv = Server()
