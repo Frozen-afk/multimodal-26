@@ -10,6 +10,7 @@ import { CoursePage } from "./CoursePage";
 import { reconcile } from "./courseLogic";
 import { CourseMap } from "./CourseMap";
 import { Dashboard } from "./Dashboard";
+import { Evaluation } from "./Evaluation";
 import { Flashcards } from "./Flashcards";
 import { Icon, type IconName } from "./Icon";
 import { Library } from "./Library";
@@ -165,6 +166,7 @@ function Workspace({ user }: { user: User }) {
           <Route path="/dashboard" element={<Dashboard courseId={courseId} studentId={studentId} />} />
           <Route path="/flashcards" element={<Flashcards courseId={courseId} studentId={studentId} />} />
           <Route path="/review" element={<TaxonomyReview courseId={courseId} />} />
+          <Route path="/evaluation" element={<Evaluation courseId={courseId} reviewer={user.display_name} />} />
           <Route path="/map" element={<CourseMap courseId={courseId} studentId={studentId ?? undefined} />} />
           <Route path="/login" element={<AfterSignIn />} />
           <Route path="/register" element={<AfterSignIn />} />

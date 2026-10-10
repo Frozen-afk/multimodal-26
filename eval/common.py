@@ -116,9 +116,11 @@ def git_info() -> dict:
     return {"commit": run("rev-parse", "HEAD"), "dirty": bool(run("status", "--porcelain", "--", "backend", "eval", "frontend"))}
 
 
-def provenance(conn, settings, *, provider: str, seeds: dict, threshold_ids: list[int] | None = None) -> dict:
+def provenance(conn, settings, *, provider: str, seeds: dict, threshold_ids: list[int] | None = None,
+               manifest: dict[str, str] | None = None) -> dict:
     """Everything a reader needs to reproduce or distrust a result: commit, manifest hashes, models, prompts, thresholds
-    (provisional ones flagged), learner params version, seeds."""
+    (provisional ones flagged), learner params version, seeds. `manifest` replaces the gold manifest for a result that
+    is not about eval/gold (live_report.py: the frozen session)."""
     roles = {r: getattr(settings, r).model_dump() for r in ("gen", "verify", "vlm", "judge", "embed", "rerank")
              if getattr(settings, r) is not None}
     prompts = {}
@@ -134,7 +136,7 @@ def provenance(conn, settings, *, provider: str, seeds: dict, threshold_ids: lis
     lp = conn.execute("SELECT sha256 FROM learner_params WHERE version = %s", (settings.learner_params_version,)).fetchone()
     judge = settings.judge
     return {
-        "git": git_info(), "manifest_sha256": check_gold(), "provider": provider, "models": roles, "prompts": prompts,
+        "git": git_info(), "manifest_sha256": check_gold() if manifest is None else manifest, "provider": provider, "models": roles, "prompts": prompts,
         "thresholds": thresholds, "provisional_thresholds_in_use": sorted({t["name"] for t in thresholds if t["provisional"]}),
         "learner_params": {"version": settings.learner_params_version, "sha256": lp["sha256"] if lp else None},
         "seeds": seeds,
@@ -160,8 +162,9 @@ def status(prov: dict, *, heldout: bool = True) -> dict:
 
 def prior_heldout(out_dir: Path, kind: str) -> list[dict]:
     """Earlier heldout result files of this kind (name, commit): a change after seeing them must be reported (SPEC §12.1)."""
-    found = []
-    for p in sorted(Path(out_dir).glob(f"{kind}_*.json")):
+    found, out_dir, pattern = [], Path(out_dir), f"{kind}_*.json"
+    # flat result files, and run directories next to this one (run_all writes one directory per run)
+    for p in sorted({*out_dir.glob(pattern), *out_dir.parent.glob(pattern), *out_dir.parent.glob(f"*/{pattern}")}):
         try:
             d = json.loads(p.read_text())
         except (OSError, json.JSONDecodeError):

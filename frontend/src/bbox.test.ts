@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bboxToRect, fitScale, progressPercent } from "./bbox";
+import { bboxToRect, dragToBbox, fitScale, progressPercent } from "./bbox";
 
 describe("bboxToRect", () => {
   it("scales PDF points to CSS pixels from the top-left", () => {
@@ -7,6 +7,13 @@ describe("bboxToRect", () => {
   });
   it("is the identity at scale 1", () => {
     expect(bboxToRect([10, 20, 30, 60], 1)).toEqual({ left: 10, top: 20, width: 20, height: 40 });
+  });
+});
+
+describe("dragToBbox", () => {
+  it("orders the corners and undoes the scale, whatever the drag direction", () => {
+    expect(dragToBbox(450, 300, 150, 90, 1.5)).toEqual([100, 60, 300, 200]);
+    expect(bboxToRect(dragToBbox(150, 90, 450, 300, 1.5), 1.5)).toEqual({ left: 150, top: 90, width: 300, height: 210 });
   });
 });
 

@@ -380,6 +380,9 @@ def policy_summary(results: list[dict], sessions: int, n_boot: int, seed: int) -
             return auc([p for p, _ in flat], [y for _, y in flat])
         by_session.append({"session": s + 1, "auc": common.with_ci(students, stat, n_boot, seed)})
     out["auc_by_session"] = by_session
+    out["gain_by_session"] = [{"session": s + 1, "gain": mean_ci(
+        [r["snapshots"][s]["true_after"] - r["snapshots"][s]["true_before"] for r in results if len(r["snapshots"]) > s], n_boot, seed)}
+        for s in range(sessions)]
     out["n_students"] = len(results)
     out["n_attempts"] = len(pooled_p)
     return out

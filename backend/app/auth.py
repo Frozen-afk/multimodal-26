@@ -206,6 +206,11 @@ OWNED_PATHS: list[tuple[re.Pattern, str, str]] = [
     (re.compile(r"^/voice/transcriptions/(\d+)(?:/|$)"), "transcription not found",
      "SELECT s.user_id AS owner_user_id FROM voice_transcriptions v JOIN students s ON s.id = v.student_id"
      " WHERE v.id = %s"),
+    (re.compile(r"^/evaluation/sessions/(\d+)(?:/|$)"), "evaluation session not found",
+     "SELECT user_id AS owner_user_id FROM evaluation_sessions WHERE id = %s"),
+    (re.compile(r"^/evaluation/reports/(\d+)(?:/|$)"), "evaluation report not found",
+     "SELECT s.user_id AS owner_user_id FROM evaluation_reports r JOIN evaluation_sessions s ON s.id = r.session_id"
+     " WHERE r.id = %s"),
 ]
 
 

@@ -175,9 +175,11 @@ CREATE TABLE public.answers (
     category text,
     lesson jsonb,
     repair_run_id bigint,
+    latency_ms integer,
     CONSTRAINT answers_category_check CHECK ((category = ANY (ARRAY['course_supported'::text, 'course_mentioned'::text, 'course_related'::text, 'off_topic'::text]))),
     CONSTRAINT answers_check CHECK ((refused = (refusal_reason IS NOT NULL))),
     CONSTRAINT answers_check1 CHECK (((generator_run_id IS NULL) OR (refusal_reason IS DISTINCT FROM 'insufficient_evidence'::text))),
+    CONSTRAINT answers_latency_ms_check CHECK ((latency_ms >= 0)),
     CONSTRAINT answers_refusal_reason_check CHECK ((refusal_reason = ANY (ARRAY['insufficient_evidence'::text, 'no_supported_claims'::text])))
 );
 
@@ -457,6 +459,86 @@ CREATE SEQUENCE public.courses_id_seq
     CACHE 1;
 
 ALTER SEQUENCE public.courses_id_seq OWNED BY public.courses.id;
+
+CREATE TABLE public.evaluation_items (
+    id integer NOT NULL,
+    session_id integer NOT NULL,
+    answer_id integer NOT NULL,
+    snapshot jsonb,
+    expected text,
+    category text,
+    reference_answer text,
+    gold jsonb DEFAULT '[]'::jsonb NOT NULL,
+    human_reviewed boolean DEFAULT false NOT NULL,
+    reviewed_by text,
+    reviewed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT evaluation_items_category_check CHECK ((category = ANY (ARRAY['direct'::text, 'multi_source'::text, 'diagram'::text, 'prerequisite'::text, 'numerical'::text, 'ambiguous'::text, 'off_material'::text]))),
+    CONSTRAINT evaluation_items_check CHECK (((expected = 'off_material'::text) = (category = 'off_material'::text))),
+    CONSTRAINT evaluation_items_check1 CHECK (((NOT human_reviewed) OR ((reviewed_by IS NOT NULL) AND (reviewed_by <> ''::text) AND (reviewed_at IS NOT NULL)))),
+    CONSTRAINT evaluation_items_expected_check CHECK ((expected = ANY (ARRAY['answerable'::text, 'off_material'::text])))
+);
+
+CREATE SEQUENCE public.evaluation_items_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.evaluation_items_id_seq OWNED BY public.evaluation_items.id;
+
+CREATE TABLE public.evaluation_reports (
+    id integer NOT NULL,
+    session_id integer NOT NULL,
+    mode text NOT NULL,
+    include_personalization boolean DEFAULT false NOT NULL,
+    status text DEFAULT 'running'::text NOT NULL,
+    progress real DEFAULT 0 NOT NULL,
+    error text,
+    run_dir text,
+    final boolean,
+    summary jsonb,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    finished_at timestamp with time zone,
+    CONSTRAINT evaluation_reports_check CHECK (((status = 'done'::text) = ((final IS NOT NULL) AND (summary IS NOT NULL) AND (run_dir IS NOT NULL)))),
+    CONSTRAINT evaluation_reports_mode_check CHECK ((mode = ANY (ARRAY['diagnostic'::text, 'formal'::text]))),
+    CONSTRAINT evaluation_reports_progress_check CHECK (((progress >= (0)::double precision) AND (progress <= (1)::double precision))),
+    CONSTRAINT evaluation_reports_status_check CHECK ((status = ANY (ARRAY['running'::text, 'done'::text, 'failed'::text])))
+);
+
+CREATE SEQUENCE public.evaluation_reports_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.evaluation_reports_id_seq OWNED BY public.evaluation_reports.id;
+
+CREATE TABLE public.evaluation_sessions (
+    id integer NOT NULL,
+    course_id integer NOT NULL,
+    user_id integer NOT NULL,
+    name text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    frozen_at timestamp with time zone,
+    dataset_sha256 text,
+    CONSTRAINT evaluation_sessions_check CHECK (((frozen_at IS NULL) = (dataset_sha256 IS NULL))),
+    CONSTRAINT evaluation_sessions_name_check CHECK ((name <> ''::text))
+);
+
+CREATE SEQUENCE public.evaluation_sessions_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.evaluation_sessions_id_seq OWNED BY public.evaluation_sessions.id;
 
 CREATE TABLE public.job_attempts (
     job_id bigint NOT NULL,
@@ -1039,6 +1121,12 @@ ALTER TABLE ONLY public.course_events ALTER COLUMN id SET DEFAULT nextval('publi
 
 ALTER TABLE ONLY public.courses ALTER COLUMN id SET DEFAULT nextval('public.courses_id_seq'::regclass);
 
+ALTER TABLE ONLY public.evaluation_items ALTER COLUMN id SET DEFAULT nextval('public.evaluation_items_id_seq'::regclass);
+
+ALTER TABLE ONLY public.evaluation_reports ALTER COLUMN id SET DEFAULT nextval('public.evaluation_reports_id_seq'::regclass);
+
+ALTER TABLE ONLY public.evaluation_sessions ALTER COLUMN id SET DEFAULT nextval('public.evaluation_sessions_id_seq'::regclass);
+
 ALTER TABLE ONLY public.jobs ALTER COLUMN id SET DEFAULT nextval('public.jobs_id_seq'::regclass);
 
 ALTER TABLE ONLY public.learner_events ALTER COLUMN id SET DEFAULT nextval('public.learner_events_id_seq'::regclass);
@@ -1130,6 +1218,21 @@ ALTER TABLE ONLY public.course_state_transitions
 
 ALTER TABLE ONLY public.courses
     ADD CONSTRAINT courses_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.evaluation_items
+    ADD CONSTRAINT evaluation_items_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.evaluation_items
+    ADD CONSTRAINT evaluation_items_session_id_answer_id_key UNIQUE (session_id, answer_id);
+
+ALTER TABLE ONLY public.evaluation_reports
+    ADD CONSTRAINT evaluation_reports_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.evaluation_reports
+    ADD CONSTRAINT evaluation_reports_run_dir_key UNIQUE (run_dir);
+
+ALTER TABLE ONLY public.evaluation_sessions
+    ADD CONSTRAINT evaluation_sessions_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY public.job_attempts
     ADD CONSTRAINT job_attempts_pkey PRIMARY KEY (job_id, attempt);
@@ -1264,6 +1367,10 @@ CREATE INDEX content_units_source ON public.content_units USING btree (source_id
 CREATE INDEX content_units_tsv ON public.content_units USING gin (tsv);
 
 CREATE INDEX idx_courses_owner ON public.courses USING btree (owner_user_id);
+
+CREATE INDEX idx_evaluation_reports_session ON public.evaluation_reports USING btree (session_id);
+
+CREATE INDEX idx_evaluation_sessions_course ON public.evaluation_sessions USING btree (course_id, user_id);
 
 CREATE UNIQUE INDEX idx_students_user ON public.students USING btree (user_id) WHERE (user_id IS NOT NULL);
 
@@ -1475,6 +1582,21 @@ ALTER TABLE ONLY public.courses
 
 ALTER TABLE ONLY public.courses
     ADD CONSTRAINT courses_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.evaluation_items
+    ADD CONSTRAINT evaluation_items_answer_id_fkey FOREIGN KEY (answer_id) REFERENCES public.answers(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.evaluation_items
+    ADD CONSTRAINT evaluation_items_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.evaluation_sessions(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.evaluation_reports
+    ADD CONSTRAINT evaluation_reports_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.evaluation_sessions(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.evaluation_sessions
+    ADD CONSTRAINT evaluation_sessions_course_id_fkey FOREIGN KEY (course_id) REFERENCES public.courses(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.evaluation_sessions
+    ADD CONSTRAINT evaluation_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.job_attempts
     ADD CONSTRAINT job_attempts_job_id_fkey FOREIGN KEY (job_id) REFERENCES public.jobs(id) ON DELETE CASCADE;
