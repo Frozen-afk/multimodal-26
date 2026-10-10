@@ -1,7 +1,7 @@
 // Types mirror backend/app/models.py (CourseOut, Answer, Citation). The dev proxy maps /api to the backend.
 // Every call carries the session's bearer token; a 401 renews it once from the refresh cookie and retries.
 
-import { refresh, session } from "./session";
+import { refresh, session, type User } from "./session";
 
 export type CourseState =
   | "created" | "ingesting" | "building_taxonomy" | "filling_bank" | "ready" | "updating" | "failed" | "archived";
@@ -62,8 +62,10 @@ export interface Answer {
   interactive_visuals?: boolean;   // the server will build an interactive visual for this answer on request
 }
 // A saved tutor conversation turn (models.py: ChatTurn). `sources` empty = asked about all of the course.
+// `status` pending = the server is still preparing the answer (e.g. asked just before a reload); failed carries `error`.
 export interface ChatTurn {
-  id: number; question: string; response_mode: "brief" | "deep"; sources: { id: number; filename: string }[]; answer: Answer | null;
+  id: number; question: string; response_mode: "brief" | "deep"; sources: { id: number; filename: string }[];
+  status: "pending" | "answered" | "failed"; answer: Answer | null; error: string | null;
 }
 export interface GeneratedVisual {
   answer_id: number; image_url: string; model: string; source_unit_ids: number[]; caption: string;
@@ -213,6 +215,9 @@ export const api = {
     call<Course>(`/courses/${courseId}/sources/${sourceId}`, { method: "DELETE" }),
   restoreSource: (courseId: number, sourceId: number) =>
     call<Course>(`/courses/${courseId}/sources/${sourceId}/restore`, { method: "POST" }),
+  // Workspace preferences live with the account: a field left out is unchanged, `course_id: null` forgets the course.
+  updateMe: (body: { course_id?: number | null; voice_language?: VoiceLanguage }) =>
+    call<User>("/auth/me", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   myStudent: () => call<Student>("/students/me"),
   upload: (courseId: number, file: File) => {
     const form = new FormData();

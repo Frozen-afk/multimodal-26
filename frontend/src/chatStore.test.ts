@@ -1,17 +1,37 @@
 import { describe, expect, it } from "vitest";
 import type { Answer, ChatTurn, Course, Source } from "./api";
-import { activeSources, chatKey, chatStore, fromServer, scopeLabel, UNAVAILABLE } from "./chatStore";
+import { activeSources, chatKey, chatStore, fromServer, scopeLabel, waitingOnServer } from "./chatStore";
 
 const answer = { refused: false, claims: [], citations: [] } as unknown as Answer;
 const src = (id: number, state: Source["state"] = "ready"): Source => ({ id, kind: "pdf", filename: `s${id}.pdf`, state, job: null });
 const course = (sources: Source[]) => ({ id: 1, sources }) as unknown as Course;
-const saved = (id: number, a: Answer | null = answer): ChatTurn =>
-  ({ id, question: `q${id}`, response_mode: "deep", sources: [{ id: 2, filename: "s2.pdf" }], answer: a });
+const saved = (id: number, status: ChatTurn["status"] = "answered", error: string | null = null): ChatTurn =>
+  ({ id, question: `q${id}`, response_mode: "deep", sources: [{ id: 2, filename: "s2.pdf" }], status,
+     answer: status === "answered" ? answer : null, error });
 
 describe("the saved conversation", () => {
   it("is shown as the server kept it", () => {
-    expect(fromServer(saved(5))).toEqual({ id: 5, q: "q5", mode: "deep", sources: [{ id: 2, filename: "s2.pdf" }], a: answer });
-    expect(fromServer(saved(6, null)).error).toBe(UNAVAILABLE);
+    expect(fromServer(saved(5))).toEqual({ id: 5, q: "q5", mode: "deep", sources: [{ id: 2, filename: "s2.pdf" }], a: answer, saved: true });
+    expect(fromServer(saved(6, "failed", "interrupted")).error).toBe("interrupted");
+    const p = fromServer(saved(7, "pending"));
+    expect(p.a ?? p.error).toBeUndefined();
+  });
+
+  it("restores the sources the last question was asked about", async () => {
+    const key = chatKey(9, 1);
+    await chatStore.load(key, 1, async () => [saved(1)]);
+    expect(chatStore.get(key).sourceIds).toEqual([2]);
+  });
+
+  it("shows a question asked before a reload as pending until the server has answered it", async () => {
+    const key = chatKey(9, 2);
+    await chatStore.load(key, 2, async () => [saved(1), saved(2, "pending")]);
+    expect(waitingOnServer(chatStore.get(key))).toBe(true);
+    await chatStore.refresh(key, 2, async () => { throw new Error("down"); });   // an outage keeps waiting
+    expect(waitingOnServer(chatStore.get(key))).toBe(true);
+    await chatStore.refresh(key, 2, async () => [saved(1), saved(2)]);
+    expect(waitingOnServer(chatStore.get(key))).toBe(false);
+    expect(chatStore.get(key).turns[1].a).toBe(answer);
   });
 
   it("is fetched once per page load, and again after a failure", async () => {

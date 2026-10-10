@@ -1,8 +1,10 @@
+from pathlib import Path
+
 import pytest
 from conftest import CORPUS
 from fastapi.testclient import TestClient
 
-from app import grounding, retrieval
+from app import db, grounding, retrieval, tutor
 from app.llm import Models
 from app.main import create_app
 from app.models import VerificationLevel
@@ -244,3 +246,39 @@ def test_conversation_is_saved_with_its_scope_and_can_be_cleared(client, ingest)
     assert "user: What is gradient descent?" not in prompt                  # a cleared conversation is not history
     assert [t["question"] for t in client.get(f"/courses/{cid}/chat").json()] == ["What is a loss function?"]
     assert client.get("/courses/9999/chat").status_code == 404
+
+
+def test_a_question_is_shown_while_it_is_answered_and_a_failure_is_kept(client, ingest, conn):
+    cid, _ = ingest(CORPUS)
+    sid = conn.execute("SELECT id FROM students").fetchone()["id"]
+    assert client.post("/chat", json={"course_id": cid, "message": Q, "scope": {"source_ids": [999]}}).status_code == 422
+    for minutes in (1, tutor.PENDING_MINUTES + 1):                            # in flight, and left by a stopped server
+        conn.execute("""INSERT INTO chat_messages (student_id, course_id, role, text, response_mode, created_at)
+                        VALUES (%s, %s, 'user', %s, 'brief', now() - make_interval(mins => %s))""",
+                     (sid, cid, f"asked {minutes} min ago", minutes))
+    conn.commit()
+    turns = client.get(f"/courses/{cid}/chat").json()
+    assert [(t["status"], t["answer"]) for t in turns] == [("failed", None), ("pending", None), ("failed", None)]
+    assert "source" in turns[0]["error"] and turns[2]["error"] == tutor.ANSWER_INTERRUPTED and turns[1]["error"] is None
+
+
+def test_answers_saved_before_whole_answers_were_kept_are_rebuilt(client, ingest, conn):
+    cid, _ = ingest(CORPUS)
+    first = client.post("/chat", json={"course_id": cid, "message": Q}).json()
+    second = client.post("/chat", json={"course_id": cid, "message": "What is the speed of light in a vacuum?"}).json()
+    # as 0015 found them: answers not linked to their questions and not saved whole
+    conn.execute("UPDATE chat_messages SET question_id = NULL, answer = NULL WHERE role = 'assistant'")
+    sql = (Path(db.MIGRATIONS_DIR) / "0015_chat_pending_and_preferences.sql").read_text()
+    conn.execute(sql[sql.index("WITH nearest"):sql.index(";", sql.index("WITH nearest"))])
+    conn.commit()
+    turns = client.get(f"/courses/{cid}/chat").json()
+    assert [t["status"] for t in turns] == ["answered", "answered"]
+    for saved, sent in zip(turns, (first, second), strict=True):
+        a = saved["answer"]
+        assert a["answer_id"] == sent["answer_id"] and a["refused"] == sent["refused"]
+        assert [(c["text"], c["kind"], c["citation_ids"]) for c in a["claims"]] == \
+            [(c["text"], c["kind"], sorted(c["citation_ids"])) for c in sent["claims"]]
+        assert {c["unit_id"] for c in a["citations"]} == {c["unit_id"] for c in sent["citations"]}
+        assert [c["unit_id"] for c in a["nearest"]] == [c["unit_id"] for c in sent["nearest"]]
+        assert a["lesson"] == sent["lesson"]
+    assert conn.execute("SELECT count(*) AS n FROM chat_messages WHERE answer IS NULL AND role = 'assistant'").fetchone()["n"] == 0

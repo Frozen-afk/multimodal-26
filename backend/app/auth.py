@@ -142,7 +142,8 @@ class LoginLimiter:
 
 # --- User operations ----------------------------------------------------------
 
-_USER_COLUMNS = "u.id, u.username, u.display_name, u.token_version, s.id AS student_id"
+_USER_COLUMNS = ("u.id, u.username, u.display_name, u.token_version, u.active_course_id, u.voice_language,"
+                 " s.id AS student_id")
 
 
 def register_user(conn: psycopg.Connection, username: str, password: str, display_name: str) -> dict:
@@ -154,7 +155,7 @@ def register_user(conn: psycopg.Connection, username: str, password: str, displa
         with conn.transaction():
             user = conn.execute(
                 "INSERT INTO users (username, password_hash, display_name) VALUES (%s, %s, %s)"
-                " RETURNING id, username, display_name, token_version",
+                " RETURNING id, username, display_name, token_version, active_course_id, voice_language",
                 (username, hash_password(password), display_name.strip() or username),
             ).fetchone()
     except psycopg.errors.UniqueViolation:   # a concurrent registration won the race

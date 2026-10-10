@@ -93,6 +93,14 @@ class UserOut(BaseModel):
     username: str
     display_name: str
     student_id: int | None
+    course_id: int | None = None                          # the course last worked on (kept with the account)
+    voice_language: Literal["auto", "en", "hi"] = "auto"  # the voice input language last chosen
+
+
+class PreferencesIn(BaseModel):
+    """Workspace preferences kept with the account; a field left out is unchanged, `course_id: null` forgets it."""
+    course_id: int | None = None
+    voice_language: Literal["auto", "en", "hi"] | None = None
 
 
 class AuthResponse(BaseModel):
@@ -332,7 +340,8 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         response.delete_cookie(ACCESS_COOKIE, path="/", httponly=True, samesite="strict", secure=s.cookie_secure)
 
     def _user_out(u: dict) -> UserOut:
-        return UserOut(id=u["id"], username=u["username"], display_name=u["display_name"], student_id=u.get("student_id"))
+        return UserOut(id=u["id"], username=u["username"], display_name=u["display_name"], student_id=u.get("student_id"),
+                       course_id=u.get("active_course_id"), voice_language=u.get("voice_language") or "auto")
 
     def _auth_response(response: Response, user: dict, s: Settings) -> AuthResponse:
         access = auth.create_access_token(user["id"], user["token_version"], s.jwt_secret_key,
@@ -413,6 +422,18 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
 
     @app.get("/auth/me")
     def auth_me(request: Request) -> UserOut:
+        return _user_out(auth.get_current_user(request))
+
+    @app.patch("/auth/me")
+    def update_me(body: PreferencesIn, request: Request) -> UserOut:
+        user_id = auth.current_user_id(request)
+        with request.app.state.pool.connection() as conn:
+            if "course_id" in body.model_fields_set:
+                if body.course_id is not None and not auth.owns_course(conn, user_id, body.course_id):
+                    raise courses.CourseNotFound(body.course_id)
+                conn.execute("UPDATE users SET active_course_id = %s WHERE id = %s", (body.course_id, user_id))
+            if body.voice_language is not None:
+                conn.execute("UPDATE users SET voice_language = %s WHERE id = %s", (body.voice_language, user_id))
         return _user_out(auth.get_current_user(request))
 
     def _owns_answer(conn, request: Request, answer_id: int) -> bool:

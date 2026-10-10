@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { checked, layout, otherDiagrams, sections } from "./answerView";
 import { api, ApiError, type Answer, type Citation, type Claim, type Course, type GeneratedVisual, type VisualOut } from "./api";
-import { activeSources, chatKey, chatStore, EMPTY, pending, scopeLabel, type Conversation, type Mode, type Turn } from "./chatStore";
+import { activeSources, chatKey, chatStore, EMPTY, pending, scopeLabel, waitingOnServer, type Conversation, type Mode, type Turn } from "./chatStore";
 import { CitationPanel } from "./CitationPanel";
 import { InteractiveVisual } from "./InteractiveVisual";
 import { Chip, Diagram, LessonView } from "./Lesson";
@@ -234,6 +234,13 @@ export function Chat({ userId, courseId, studentId }: { userId: number; courseId
     const timer = window.setInterval(refresh, 5000);
     return () => { live = false; window.clearInterval(timer); };
   }, [courseId, key]);
+  // A question the server is still answering (asked before a reload, or in another tab): look again until it is done.
+  const waiting = waitingOnServer(conv);
+  useEffect(() => {
+    if (!waiting || key == null || courseId == null) return;
+    const timer = window.setInterval(() => void chatStore.refresh(key, courseId), 4000);
+    return () => window.clearInterval(timer);
+  }, [waiting, key, courseId]);
   // A transcript lands in the normal input, after anything already typed. It is never sent from here.
   const onTranscript = useCallback((transcript: string, id: number) => {
     if (key) chatStore.update(key, (c) => ({ ...c, draft: c.draft.trim() ? `${c.draft.trimEnd()} ${transcript}` : transcript, voiceId: id }));

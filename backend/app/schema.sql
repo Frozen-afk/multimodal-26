@@ -258,12 +258,13 @@ CREATE TABLE public.chat_messages (
     question_id integer,
     answer jsonb,
     cleared_at timestamp with time zone,
+    error text,
     CONSTRAINT chat_messages_answer_check CHECK ((((question_id IS NULL) AND (answer IS NULL)) OR (role = 'assistant'::text))),
     CONSTRAINT chat_messages_check CHECK (((role = 'user'::text) = ((text IS NOT NULL) AND (answer_id IS NULL)))),
     CONSTRAINT chat_messages_check1 CHECK (((role = 'assistant'::text) = ((answer_id IS NOT NULL) AND (text IS NULL)))),
     CONSTRAINT chat_messages_response_mode_check CHECK ((response_mode = ANY (ARRAY['brief'::text, 'deep'::text]))),
     CONSTRAINT chat_messages_role_check CHECK ((role = ANY (ARRAY['user'::text, 'assistant'::text]))),
-    CONSTRAINT chat_messages_turn_check CHECK ((((response_mode IS NULL) AND (source_ids = '{}'::integer[])) OR (role = 'user'::text))),
+    CONSTRAINT chat_messages_turn_check CHECK ((((response_mode IS NULL) AND (source_ids = '{}'::integer[]) AND (error IS NULL)) OR (role = 'user'::text))),
     CONSTRAINT chat_messages_voice_check CHECK (((voice_transcription_id IS NULL) OR (role = 'user'::text)))
 );
 
@@ -936,7 +937,10 @@ CREATE TABLE public.users (
     password_hash text NOT NULL,
     display_name text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    token_version integer DEFAULT 0 NOT NULL
+    token_version integer DEFAULT 0 NOT NULL,
+    active_course_id integer,
+    voice_language text DEFAULT 'auto'::text NOT NULL,
+    CONSTRAINT users_voice_language_check CHECK ((voice_language = ANY (ARRAY['auto'::text, 'en'::text, 'hi'::text])))
 );
 
 CREATE SEQUENCE public.users_id_seq
@@ -1247,7 +1251,7 @@ CREATE INDEX attempts_student ON public.attempts USING btree (student_id, questi
 
 CREATE INDEX chat_messages_conversation ON public.chat_messages USING btree (student_id, course_id, id) WHERE (cleared_at IS NULL);
 
-CREATE INDEX chat_messages_question ON public.chat_messages USING btree (question_id) WHERE (question_id IS NOT NULL);
+CREATE UNIQUE INDEX chat_messages_question ON public.chat_messages USING btree (question_id) WHERE (question_id IS NOT NULL);
 
 CREATE INDEX concept_edges_dst ON public.concept_edges USING btree (dst) WHERE (status = 'accepted'::text);
 
@@ -1633,6 +1637,9 @@ ALTER TABLE ONLY public.unit_tagging
 
 ALTER TABLE ONLY public.unit_tagging
     ADD CONSTRAINT unit_tagging_unit_id_fkey FOREIGN KEY (unit_id) REFERENCES public.content_units(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT users_active_course_id_fkey FOREIGN KEY (active_course_id) REFERENCES public.courses(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.verifications
     ADD CONSTRAINT verifications_generator_model_id_generator_family_fkey FOREIGN KEY (generator_model_id, generator_family) REFERENCES public.model_configs(id, family);

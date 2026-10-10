@@ -502,7 +502,9 @@ class ChatTurn(BaseModel):
     question: str
     response_mode: Literal["brief", "deep"]
     sources: list[ChatSource] = []                 # the sources the question was limited to; empty = all of the course
+    status: Literal["pending", "answered", "failed"] = "pending"   # pending = the answer is still being prepared
     answer: Answer | None = None
+    error: str | None = None                       # why there is no answer (failed)
 
 
 # --- Interactive visuals (SPEC §8.3) -----------------------------------------

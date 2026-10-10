@@ -6,13 +6,13 @@ import { safeNext } from "./authLogic";
 import { Chat } from "./Chat";
 import { chatStore } from "./chatStore";
 import { CourseBar } from "./CourseBar";
-import { courseKey, loadCourse, reconcile, saveCourse } from "./courseLogic";
+import { reconcile } from "./courseLogic";
 import { CourseMap } from "./CourseMap";
 import { Dashboard } from "./Dashboard";
 import { Flashcards } from "./Flashcards";
 import { Quiz } from "./Quiz";
 import { Report } from "./Report";
-import { logout, refresh, resumeIfStale, session, type User } from "./session";
+import { logout, refresh, resumeIfStale, session, updateUser, type User } from "./session";
 import { TaxonomyReview } from "./TaxonomyReview";
 import { Upload } from "./Upload";
 
@@ -80,17 +80,22 @@ export function App() {
   );
 }
 
+/** Remember the active course on the server. A failed save keeps the choice for this page load only. */
+function saveCourse(id: number | null): void {
+  void api.updateMe({ course_id: id }).then(updateUser).catch(() => {});
+}
+
 function Workspace({ user }: { user: User }) {
-  const key = courseKey(user.id);
-  const [courseId, setCourseId] = useState<number | null>(() => loadCourse(undefined, key));
+  // The course last worked on is kept with the account, so it is the same after a reload and on another device.
+  const [courseId, setCourseId] = useState<number | null>(user.course_id);
   const [studentId, setStudentId] = useState<number | null>(user.student_id);
   const [courses, setCourses] = useState<CourseSummary[] | null>(null);
   const [coursesError, setCoursesError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const choose = useCallback((id: number | null) => {
-    setCourseId(id); saveCourse(id, undefined, key);
+    setCourseId(id); saveCourse(id);
     if (id != null) setNotice(null);
-  }, [key]);
+  }, []);
   // Reload the list and drop a saved id the server no longer has (volume reset, deleted course). An outage keeps the id.
   const refreshCourses = useCallback(async () => {
     try {
@@ -99,14 +104,14 @@ function Workspace({ user }: { user: User }) {
       setCourseId((cur) => {
         const keep = reconcile(cur, list);
         if (cur != null && keep == null) {
-          saveCourse(null, undefined, key);
+          saveCourse(null);
           setStudentId(null);
           setNotice("The saved course no longer exists (the database may have been reset). Choose or create a course.");
         }
         return keep;
       });
     } catch (e) { setCoursesError((e as Error).message); }
-  }, [key]);
+  }, []);
   useEffect(() => { void refreshCourses(); }, [refreshCourses]);
   useEffect(() => {
     if (studentId != null) return;

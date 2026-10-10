@@ -177,3 +177,21 @@ def test_first_account_inherits_courses_made_before_accounts(anon, conn):
     assert [c["id"] for c in anon.get("/courses", headers=bearer(first)).json()] == [legacy]
     second = register(anon, "second")
     assert anon.get("/courses", headers=bearer(second)).json() == []
+
+
+def test_workspace_preferences_are_kept_with_the_account(anon):
+    a, b = register(anon, "alice"), register(anon, "bobby")
+    ha, hb = bearer(a), bearer(b)
+    assert a.json()["user"]["course_id"] is None and a.json()["user"]["voice_language"] == "auto"
+    mine = anon.post("/courses", json={"name": "c"}, headers=ha).json()["id"]
+    theirs = anon.post("/courses", json={"name": "d"}, headers=hb).json()["id"]
+    me = anon.patch("/auth/me", json={"course_id": mine, "voice_language": "hi"}, headers=ha).json()
+    assert me["course_id"] == mine and me["voice_language"] == "hi"
+    assert anon.get("/auth/me", headers=ha).json() == me                      # another device sees the same choice
+    assert anon.patch("/auth/me", json={"voice_language": "en"}, headers=ha).json()["course_id"] == mine   # left out = unchanged
+    assert anon.patch("/auth/me", json={"course_id": theirs}, headers=ha).status_code == 404
+    assert anon.patch("/auth/me", json={"voice_language": "fr"}, headers=ha).status_code == 422
+    assert anon.get(f"/courses/{theirs}/chat", headers=ha).status_code == 404   # nor another user's conversation
+    assert anon.delete(f"/courses/{mine}", headers=ha).status_code == 204
+    assert anon.get("/auth/me", headers=ha).json()["course_id"] is None          # a deleted course clears the choice
+    assert anon.patch("/auth/me", json={"course_id": None}, headers=hb).json()["course_id"] is None

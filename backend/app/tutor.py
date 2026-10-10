@@ -24,12 +24,16 @@ from app import courses, grounding, learner, retrieval, students, translate, tut
 from app.assessment import bank, selection
 from app.config import Settings
 from app.llm import LLMError, Models
-from app.models import Answer, ChatTurn
+from app.models import Answer, ChatTurn, Claim, Lesson, TranslatedClaims, VerificationLevel
 
 log = logging.getLogger("tutor")
 
 HISTORY_MESSAGES = 4
 CONVERSATION_TURNS = 50   # turns shown when a conversation is opened again
+PENDING_MINUTES = 30      # a question still unanswered after this long was interrupted (the server stopped meanwhile)
+ANSWER_FAILED = "The tutor could not answer this question. Ask it again."
+ANSWER_INTERRUPTED = "This question was interrupted before its answer was ready. Ask it again."
+ANSWER_UNAVAILABLE = "This answer can no longer be shown. Ask the question again."
 DEFAULT_STUDENT = "Demo student"
 
 
@@ -78,6 +82,28 @@ def chat_turn(conn: psycopg.Connection, models: Models, settings: Settings, cour
            RETURNING id""",
         (student_id, course_id, message, voice_transcription_id, student_id, course_id, response_mode,
          list((scope or {}).get("source_ids") or []))).fetchone()["id"]
+    conn.commit()   # the question is shown (as pending) while the answer is prepared, also after a reload
+    try:
+        ans, retrieved, grounded, learned = _answer(conn, models, settings, course, student_id, message, scope, hist,
+                                                    response_mode, question_id, started)
+    except Exception as e:
+        conn.rollback()
+        reason = str(e) if isinstance(e, retrieval.RetrievalError) else ANSWER_FAILED
+        conn.execute("UPDATE chat_messages SET error = %s WHERE id = %s", (reason[:500], question_id))
+        conn.commit()
+        raise
+    ended = time.monotonic()
+    log.info("chat_timing course=%s retrieval_ms=%d grounding_ms=%d learning_ms=%d translation_ms=%d total_ms=%d",
+             course_id, round((retrieved - started) * 1000), round((grounded - retrieved) * 1000),
+             round((learned - grounded) * 1000), round((ended - learned) * 1000), round((ended - started) * 1000))
+    return ans
+
+
+def _answer(conn: psycopg.Connection, models: Models, settings: Settings, course: dict, student_id: int, message: str,
+            scope: dict | None, hist: list[tuple[str, str]], response_mode: str, question_id: int,
+            started: float) -> tuple[Answer, float, float, float]:
+    """Retrieve, ground, learn and translate one question; the answer is saved as the reply to `question_id`."""
+    course_id = course["id"]
     found = retrieval.search(conn, models, settings, message, course_id, scope, enrich=settings.tutor_enrichment)
     retrieved = time.monotonic()
     context = tutor_context.build(conn, settings, student_id, course, list(found.unit_ids))
@@ -97,35 +123,93 @@ def chat_turn(conn: psycopg.Connection, models: Models, settings: Settings, cour
         learned = grounded
     # The answer as the client gets it, so the conversation can be shown again as it was (conversation()).
     conn.execute("UPDATE chat_messages SET answer = %s WHERE id = %s", (Jsonb(ans.model_dump(mode="json")), reply_id))
-    ended = time.monotonic()
-    log.info("chat_timing course=%s retrieval_ms=%d grounding_ms=%d learning_ms=%d translation_ms=%d total_ms=%d",
-             course_id, round((retrieved - started) * 1000), round((grounded - retrieved) * 1000),
-             round((learned - grounded) * 1000), round((ended - learned) * 1000), round((ended - started) * 1000))
-    return ans
+    return ans, retrieved, grounded, learned
 
 
 def conversation(conn: psycopg.Connection, student_id: int, course_id: int,
                  limit: int = CONVERSATION_TURNS) -> list[ChatTurn]:
     """The student's conversation in this course since it was last cleared, oldest first: each question with how it was
-    asked and the answer it got. Messages from before answers were kept (0014) have no answer and are left out."""
+    asked and the answer it got, or whether the answer is still being prepared or failed. An answer saved before
+    answers were kept whole (0014) is rebuilt from the stored answer once and saved."""
     rows = conn.execute(
-        """SELECT q.id, q.text, coalesce(q.response_mode, 'brief') AS response_mode, a.answer,
+        """SELECT q.id, q.text, coalesce(q.response_mode, 'brief') AS response_mode, q.error,
+                  q.created_at > now() - make_interval(mins => %s) AS recent, a.id AS reply_id, a.answer_id, a.answer,
                   (SELECT coalesce(json_agg(json_build_object('id', s.id, 'filename', s.filename)
                                             ORDER BY array_position(q.source_ids, s.id)), '[]')
                    FROM sources s WHERE s.id = ANY(q.source_ids)) AS sources
-           FROM chat_messages q JOIN chat_messages a ON a.question_id = q.id AND a.answer IS NOT NULL
+           FROM chat_messages q LEFT JOIN chat_messages a ON a.question_id = q.id
            WHERE q.role = 'user' AND q.student_id = %s AND q.course_id = %s AND q.cleared_at IS NULL
-           ORDER BY q.id DESC LIMIT %s""", (student_id, course_id, limit)).fetchall()
+           ORDER BY q.id DESC LIMIT %s""", (PENDING_MINUTES, student_id, course_id, limit)).fetchall()
     turns = []
     for r in reversed(rows):
-        try:
-            answer = Answer.model_validate(r["answer"])
-        except ValidationError:                        # saved by an older answer format: show the question alone
-            log.warning("chat message %s has an answer that no longer validates", r["id"])
-            answer = None
-        turns.append(ChatTurn(id=r["id"], question=r["text"], response_mode=r["response_mode"],
-                              sources=r["sources"], answer=answer))
+        turn = ChatTurn(id=r["id"], question=r["text"], response_mode=r["response_mode"], sources=r["sources"])
+        if r["reply_id"] is not None:
+            turn.answer = _saved_answer(conn, r["reply_id"], r["answer_id"], r["answer"])
+            turn.status = "answered" if turn.answer else "failed"
+            turn.error = None if turn.answer else ANSWER_UNAVAILABLE
+        elif r["error"] or not r["recent"]:          # no answer, and none is coming: failed, or the server stopped
+            turn.status, turn.error = "failed", r["error"] or ANSWER_INTERRUPTED
+        turns.append(turn)
     return turns
+
+
+def _saved_answer(conn: psycopg.Connection, reply_id: int, answer_id: int, saved: dict | None) -> Answer | None:
+    if saved is not None:
+        try:
+            return Answer.model_validate(saved)
+        except ValidationError:                        # saved by an older answer format: rebuild it
+            log.warning("chat message %s has an answer that no longer validates", reply_id)
+    try:
+        with conn.transaction():
+            ans = stored_answer(conn, answer_id)
+            conn.execute("UPDATE chat_messages SET answer = %s WHERE id = %s", (Jsonb(ans.model_dump(mode="json")), reply_id))
+        return ans
+    except (psycopg.Error, ValidationError, LookupError) as e:
+        log.warning("answer %s of chat message %s could not be rebuilt: %s", answer_id, reply_id, e)
+        return None
+
+
+def stored_answer(conn: psycopg.Connection, answer_id: int) -> Answer:
+    """An answer rebuilt from what was stored when it was made, for a conversation saved before whole answers were
+    kept (0014): its shown claims and their supporting citations, lesson, refusal and nearest material, and the Hindi
+    translation. The micro-check was not linked to its answer and is left out."""
+    a = conn.execute(
+        """SELECT a.*, coalesce(v.level, 0) AS level, r.output AS translation FROM answers a
+           LEFT JOIN verifications v ON v.id = a.verification_id LEFT JOIN model_runs r ON r.id = a.translation_run_id
+           WHERE a.id = %s""", (answer_id,)).fetchone()
+    if a is None:
+        raise LookupError(f"answer {answer_id} not found")
+    level = VerificationLevel(a["level"])
+    claims = [Claim(text=c["text"], kind=c["disposition"], section=c["section"],
+                    citation_ids=list(c["supporting"]) if c["disposition"] == "source" else [],
+                    verification_level=level if c["disposition"] == "source" else VerificationLevel(c["fact_level"] or 0))
+              for c in conn.execute(
+                  """SELECT coalesce(c.shown_text, c.text) AS text, c.disposition, c.section, e.level AS fact_level,
+                            coalesce((SELECT array_agg(x.unit_id ORDER BY x.unit_id) FROM claim_citations x
+                                      WHERE x.answer_id = c.answer_id AND x.claim_idx = c.idx AND x.supported), '{}')
+                                AS supporting
+                     FROM answer_claims c LEFT JOIN verifications e ON e.id = c.enrichment_verification_id
+                     WHERE c.answer_id = %s AND c.disposition IN ('source', 'outside') ORDER BY c.idx""", (answer_id,))]
+    cited = list(dict.fromkeys(u for c in claims for u in c.citation_ids))
+    nearest = [] if not a["refused"] or a["category"] == "off_topic" else [r["unit_id"] for r in conn.execute(
+        """SELECT unit_id FROM retrieval_results WHERE retrieval_id = %s AND final_rank <= 2 ORDER BY final_rank""",
+        (a["retrieval_id"],))]
+    cites = grounding.build_citations(conn, [*cited, *nearest])
+    ans = Answer(answer_id=answer_id, refused=a["refused"], refusal_reason=a["refusal_reason"],
+                 outside_knowledge_enabled=a["outside_knowledge_enabled"], category=a["category"],
+                 verification_level=level if not a["refused"] else VerificationLevel.UNVERIFIED, claims=claims,
+                 citations=[cites[u] for u in cited if u in cites], nearest=[cites[u] for u in nearest if u in cites],
+                 lesson=Lesson.model_validate(a["lesson"]) if a["lesson"] else None)
+    if a["translation"] and claims:
+        try:
+            texts = translate.check([c.text for c in claims], TranslatedClaims.model_validate(a["translation"]))
+        except (ValidationError, ValueError):
+            ans.translation_failed = True
+        else:
+            for claim, text in zip(ans.claims, texts, strict=True):
+                claim.original_text, claim.text = claim.text, text
+            ans.translated_to = "hi"
+    return ans
 
 
 def clear_conversation(conn: psycopg.Connection, student_id: int, course_id: int) -> None:

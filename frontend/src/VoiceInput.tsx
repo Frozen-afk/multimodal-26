@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type VoiceJob, type VoiceLanguage } from "./api";
+import { session, updateUser } from "./session";
 
 // Voice input for the tutor composer: record, review, transcribe on the server, hand the text to the chat input.
 // Nothing here sends a chat message. A transcription is a durable server job, so it survives leaving this page:
@@ -8,16 +9,14 @@ import { api, ApiError, type VoiceJob, type VoiceLanguage } from "./api";
 // Preferred containers, best first; the browser picks the first it can record (Chrome/Firefox WebM, Firefox Ogg, Safari MP4).
 const TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
 const LANGUAGES: [VoiceLanguage, string][] = [["auto", "Detect language"], ["en", "English"], ["hi", "हिन्दी"]];
-const LANG_KEY = "voice-language";
 const DEFAULT_MAX_SECONDS = 180;
 
 type Phase = "idle" | "requesting" | "recording" | "paused" | "review" | "uploading" | "transcribing" | "failed";
 
+/** The language last chosen, kept with the account (PATCH /auth/me). */
 function savedLanguage(): VoiceLanguage {
-  try {
-    const v = localStorage.getItem(LANG_KEY);
-    return v === "en" || v === "hi" ? v : "auto";
-  } catch { return "auto"; }
+  const s = session.get();
+  return s.status === "signed-in" ? s.user.voice_language : "auto";
 }
 
 function micError(e: unknown): string {
@@ -247,7 +246,7 @@ export function VoiceInput({ courseId, studentId, onTranscript }: {
 
   function chooseLanguage(v: VoiceLanguage) {
     setLanguage(v);
-    try { localStorage.setItem(LANG_KEY, v); } catch { /* private mode */ }
+    void api.updateMe({ voice_language: v }).then(updateUser).catch(() => { /* kept for this page load */ });
   }
 
   const recording = phase === "recording" || phase === "paused";

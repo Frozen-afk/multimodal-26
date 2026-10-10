@@ -4,7 +4,10 @@
 
 import { refreshDelay } from "./authLogic";
 
-export interface User { id: number; username: string; display_name: string; student_id: number | null }
+export interface User {
+  id: number; username: string; display_name: string; student_id: number | null;
+  course_id: number | null; voice_language: "auto" | "en" | "hi";   // workspace preferences, kept by the server
+}
 interface AuthResponse { access_token: string; token_type: string; expires_in: number; user: User }
 
 export type SessionState = { status: "loading" } | { status: "anonymous" } | { status: "signed-in"; user: User };
@@ -112,6 +115,11 @@ export const register = (f: { username: string; displayName: string; password: s
                        confirm_password: f.confirm });
 
 /** Ends every session of this user on the server, then this tab and the other open tabs. */
+/** The signed-in user as the server now returns it (after a preference change). */
+export function updateUser(user: User): void {
+  if (state.status === "signed-in" && state.user.id === user.id) set({ status: "signed-in", user });
+}
+
 export async function logout(): Promise<void> {
   try { await post("logout"); } catch { /* signed out locally regardless */ }
   clear();
