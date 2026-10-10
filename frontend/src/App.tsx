@@ -1,44 +1,62 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useSearchParams } from "react-router";
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router";
 import { api, type CourseSummary } from "./api";
 import { AuthPage } from "./AuthPage";
 import { safeNext } from "./authLogic";
 import { Chat } from "./Chat";
 import { chatStore } from "./chatStore";
 import { CourseBar } from "./CourseBar";
+import { CoursePage } from "./CoursePage";
 import { reconcile } from "./courseLogic";
 import { CourseMap } from "./CourseMap";
 import { Dashboard } from "./Dashboard";
 import { Evaluation } from "./Evaluation";
 import { Flashcards } from "./Flashcards";
+import { Icon, type IconName } from "./Icon";
+import { Library } from "./Library";
 import { Quiz } from "./Quiz";
+import { Reader } from "./Reader";
 import { Report } from "./Report";
 import { logout, refresh, resumeIfStale, session, updateUser, type User } from "./session";
 import { TaxonomyReview } from "./TaxonomyReview";
-import { Upload } from "./Upload";
 
-const NAV = [
-  ["/", "▤", "Course library"], ["/chat", "✧", "Study with a tutor"], ["/quiz", "◎", "Practice & assess"],
-  ["/dashboard", "↗", "Your progress"], ["/flashcards", "▢", "Flashcards"], ["/map", "⬡", "Course map"],
-  ["/review", "✎", "Taxonomy review"], ["/evaluation", "☑", "System evaluation"],
-] as const;
+const NAV: { group: string; items: [string, IconName, string][] }[] = [
+  { group: "Study", items: [["/", "library", "My courses"], ["/chat", "doubt", "Ask a doubt"], ["/quiz", "practice", "Practice"],
+                            ["/flashcards", "cards", "Flashcards"]] },
+  { group: "Track", items: [["/dashboard", "progress", "Progress"], ["/map", "map", "Course map"]] },
+  { group: "Course tools", items: [["/review", "review", "Review topics"]] },
+];
 
-function Crumb() {
+/** The library link stays marked inside a course and its reader: they are part of "My courses". */
+function SideNav() {
   const { pathname } = useLocation();
-  const label = pathname.startsWith("/report") ? "Report" : NAV.find(([to]) => to === pathname)?.[2];
-  return <div className="breadcrumb">YOUR LEARNING SPACE <span>/</span> <span>{label}</span></div>;
+  const current = (to: string) => (to === "/" ? pathname === "/" || pathname.startsWith("/courses/") : pathname === to
+    || (to === "/quiz" && pathname.startsWith("/report/")));
+  return (
+    <nav aria-label="Main navigation">
+      {NAV.map(({ group, items }) => (
+        <div key={group} className="nav-group">
+          <span className="nav-label">{group}</span>
+          {items.map(([to, icon, label]) => (
+            <Link key={to} to={to} className={current(to) ? "active" : undefined} aria-current={current(to) ? "page" : undefined}>
+              <Icon name={icon} /><span>{label}</span>
+            </Link>
+          ))}
+        </div>
+      ))}
+    </nav>
+  );
 }
 
 function Account({ user }: { user: User }) {
   const [busy, setBusy] = useState(false);
   return (
     <div className="account">
-      <div className="account-who">
-        <span className="avatar" aria-hidden="true">{user.display_name.trim().charAt(0).toUpperCase() || "?"}</span>
-        <span><strong>{user.display_name}</strong><small>@{user.username}</small></span>
-      </div>
-      <button type="button" disabled={busy} onClick={() => { setBusy(true); chatStore.forget(user.id); void logout(); }}>
-        {busy ? "Signing out…" : "Sign out"}
+      <span className="avatar" aria-hidden="true">{user.display_name.trim().charAt(0).toUpperCase() || "?"}</span>
+      <span className="account-who"><strong>{user.display_name}</strong><small>@{user.username}</small></span>
+      <button type="button" className="icon-button" disabled={busy} aria-label={busy ? "Signing out" : "Sign out"} title="Sign out"
+              onClick={() => { setBusy(true); chatStore.forget(user.id); void logout(); }}>
+        <Icon name="signout" />
       </button>
     </div>
   );
@@ -93,6 +111,7 @@ function Workspace({ user }: { user: User }) {
   const [courses, setCourses] = useState<CourseSummary[] | null>(null);
   const [coursesError, setCoursesError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const navigate = useNavigate();
   const choose = useCallback((id: number | null) => {
     setCourseId(id); saveCourse(id);
     if (id != null) setNotice(null);
@@ -123,31 +142,24 @@ function Workspace({ user }: { user: User }) {
     const timer = setInterval(load, 10000);
     return () => { live = false; clearInterval(timer); };
   }, [studentId]);
+  const created = (id: number) => { choose(id); void refreshCourses(); navigate(`/courses/${id}`); };
+  const deleted = () => { choose(null); void refreshCourses(); navigate("/"); };
   return (
-    <>
+    <div className="shell">
+      <a className="skip" href="#main">Skip to content</a>
       <aside className="sidebar">
-        <NavLink className="brand" to="/">◈ <span>Course<br />Companion</span></NavLink>
-        <div className="eyebrow">Your workspace</div>
-        <nav aria-label="Main navigation">
-          {NAV.map(([to, icon, label]) => <NavLink key={to} to={to} end>{icon} &nbsp; {label}</NavLink>)}
-        </nav>
+        <Link className="brand" to="/"><span className="brand-mark" aria-hidden="true" />Course Companion</Link>
+        <CourseBar courses={courses} courseId={courseId} onSelect={choose} />
+        <SideNav />
         <Account user={user} />
-        <div className="sidebar-bottom">
-          <span className="dot" /> Models on your hardware
-          <p>Every explanation starts<br />with your course material.</p>
-        </div>
       </aside>
-      <div className="page">
-        <header className="topbar">
-          <Crumb />
-          <CourseBar courses={courses} courseId={courseId} onSelect={choose} />
-        </header>
-        <main>
+      <main id="main" className="page">
         <Routes>
-          <Route path="/" element={<Upload courseId={courseId} courses={courses} error={coursesError} notice={notice}
-                                      onCourse={(id) => { choose(id); void refreshCourses(); }}
-                                      onDeleted={() => { choose(null); void refreshCourses(); }}
-                                      onGone={refreshCourses} onRetry={refreshCourses} />} />
+          <Route path="/" element={<Library courses={courses} courseId={courseId} error={coursesError} notice={notice}
+                                            onCreated={created} onOpen={choose} onRetry={refreshCourses} />} />
+          <Route path="/courses/:id" element={<CoursePage userId={user.id} onOpen={choose} onRenamed={refreshCourses}
+                                                          onDeleted={deleted} onGone={refreshCourses} />} />
+          <Route path="/courses/:id/read/:sourceId" element={<Reader userId={user.id} onOpen={choose} />} />
           <Route path="/chat" element={<Chat userId={user.id} courseId={courseId} studentId={studentId} />} />
           <Route path="/quiz" element={<Quiz courseId={courseId} studentId={studentId} />} />
           <Route path="/report/:id" element={<Report courseId={courseId} studentId={studentId} />} />
@@ -160,9 +172,7 @@ function Workspace({ user }: { user: User }) {
           <Route path="/register" element={<AfterSignIn />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
-        </main>
-        <footer>Built around your material. Shaped by your understanding.</footer>
-      </div>
-    </>
+      </main>
+    </div>
   );
 }

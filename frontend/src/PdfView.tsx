@@ -85,3 +85,95 @@ export function PdfView({ sourceId, page, bbox, onRegion, onPages }: Props) {
     </div>
   );
 }
+
+/** The first page of a PDF (or converted slide deck) as a small preview, drawn only once it scrolls into view.
+ *  The server answers Range requests, so a preview reads little more than the first page. */
+export function PdfThumb({ sourceId, width = 52 }: { sourceId: number; width?: number }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [state, setState] = useState<"waiting" | "shown" | "failed">("waiting");
+  useEffect(() => {
+    const c = canvas.current;
+    if (!c) return;
+    let cancelled = false;
+    let loading: pdfjs.PDFDocumentLoadingTask | null = null;
+    const draw = async () => {
+      loading = pdfjs.getDocument({ url: api.fileUrl(sourceId), disableAutoFetch: true, disableStream: true });
+      try {
+        const doc = await loading.promise;
+        const pg = await doc.getPage(1);
+        if (cancelled) return;
+        const ratio = window.devicePixelRatio || 1;
+        const viewport = pg.getViewport({ scale: (width * ratio) / pg.getViewport({ scale: 1 }).width });
+        c.width = Math.floor(viewport.width); c.height = Math.floor(viewport.height);
+        await pg.render({ canvas: c, viewport }).promise;
+        if (!cancelled) setState("shown");
+      } catch { if (!cancelled) setState("failed"); }
+    };
+    const seen = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { seen.disconnect(); void draw(); }
+    }, { rootMargin: "200px" });
+    seen.observe(c);
+    return () => { cancelled = true; seen.disconnect(); void loading?.destroy(); };
+  }, [sourceId, width]);
+  return <canvas ref={canvas} className={`thumb-canvas ${state}`} style={{ width }} aria-hidden="true" />;
+}
+
+/** A whole PDF for reading: one page at a time at the width of its column times `zoom`. The document is loaded once;
+ *  turning a page only renders that page. `onPages` reports the page count once it is known. */
+export function PdfPage({ sourceId, page, zoom, onPages }: {
+  sourceId: number; page: number; zoom: number; onPages: (n: number) => void;
+}) {
+  const wrap = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [doc, setDoc] = useState<pdfjs.PDFDocumentProxy | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [width, setWidth] = useState(0);
+
+  useEffect(() => {
+    const loading = pdfjs.getDocument({ url: api.fileUrl(sourceId) });
+    let cancelled = false;
+    setDoc(null); setError(null);
+    loading.promise.then((d) => { if (!cancelled) { setDoc(d); onPages(d.numPages); } })
+      .catch((e: Error) => { if (!cancelled) setError(e.message); });
+    return () => { cancelled = true; void loading.destroy(); };
+  }, [sourceId, onPages]);
+
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const watch = new ResizeObserver(([entry]) => setWidth(Math.floor(entry.contentRect.width)));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!doc || !canvas.current || width === 0) return;
+    let task: pdfjs.RenderTask | null = null;
+    let cancelled = false;
+    (async () => {
+      try {
+        const pg = await doc.getPage(Math.min(Math.max(1, page), doc.numPages));
+        if (cancelled || !canvas.current) return;
+        const s = fitScale(pg.getViewport({ scale: 1 }).width, width) * zoom;
+        const viewport = pg.getViewport({ scale: s });
+        const c = canvas.current;
+        const ratio = window.devicePixelRatio || 1;
+        c.width = Math.floor(viewport.width * ratio); c.height = Math.floor(viewport.height * ratio);
+        c.style.width = `${viewport.width}px`; c.style.height = `${viewport.height}px`;
+        task = pg.render({ canvas: c, viewport, transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0] });
+        await task.promise;
+      } catch (e) {
+        if (!cancelled && (e as Error).name !== "RenderingCancelledException") setError((e as Error).message);
+      }
+    })();
+    return () => { cancelled = true; task?.cancel(); };
+  }, [doc, page, zoom, width]);
+
+  return (
+    <div ref={wrap} className="reader-page">
+      {error && <p role="alert" className="error">This file could not be opened: {error}</p>}
+      {!doc && !error && <p className="hint" role="status">Opening…</p>}
+      <canvas ref={canvas} aria-label={`Page ${page}`} />
+    </div>
+  );
+}
