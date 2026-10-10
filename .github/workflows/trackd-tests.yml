@@ -29,7 +29,6 @@ jobs:
       PYTHONPATH: backend:backend/tests:eval
       RAGAS_DO_NOT_TRACK: "true"
       LANGCHAIN_TRACING_V2: "false"
-      PG_DUMP: docker exec ${{ job.services.postgres.id }} pg_dump -U tutor
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -47,6 +46,8 @@ jobs:
           python -m pip install --no-deps -e backend
           npm ci --prefix frontend
       - name: Backend, sandbox, schema and evaluation regressions
+        env:
+          PG_DUMP: docker exec ${{ job.services.postgres.id }} pg_dump -U tutor
         run: python -m pytest backend/tests scripts -q
 
   frontend:
