@@ -74,6 +74,27 @@ non-final, with evaluator overlap, source hashes and provisional thresholds disc
 before inference. The pilot does not establish refusal accuracy, exact-location citation accuracy or personalization
 effectiveness and does not replace the human-reviewed 30-case benchmark.
 
+To review an existing pilot and add eight off-material questions, use:
+
+```sh
+python eval/pilot_ragas.py --course-id 7 --prepare-review eval/results/pilot_ragas_TIMESTAMP.json \
+  --dataset data/benchmark/ml-team-review.jsonl
+```
+
+The template never marks a case reviewed. Check and edit each reference answer, unit id and source location; check
+that the off-material queries really are outside the course. Only after review set `human_reviewed` to true and
+`reviewed_by` to the actual reviewer's name on each JSONL row. Then, using the separate evaluation environment:
+
+```sh
+"$eval_python" -u eval/pilot_ragas.py --course-id 7 --dataset data/benchmark/ml-team-review.jsonl
+```
+
+This reruns source-only answers for the exact team-reviewed questions, scores covered answers with actual RAGAS,
+and scores off-material cases separately with citation/refusal metrics. It records the input hash and actual sample
+counts. Missing reviews or invalid locations stop scoring. Reviewed references do not calibrate thresholds or make
+the evaluator independent; this remains a non-final course evaluation. The original strict 30-case multimodal
+freeze workflow below is unchanged.
+
 RAGAS 0.2.15 is an evaluation-only dependency. Create a separate evaluation environment inheriting the installed
 runtime packages; the deployed API environment remains unchanged:
 

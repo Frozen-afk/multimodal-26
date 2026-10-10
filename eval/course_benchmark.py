@@ -62,10 +62,11 @@ def location(unit: dict) -> dict:
     return result
 
 
-def validate_cases(rows: list[dict], units: list[dict], *, reviewed: bool = True) -> list[dict]:
+def validate_cases(rows: list[dict], units: list[dict], *, reviewed: bool = True,
+                   distribution: dict | None = DISTRIBUTION) -> list[dict]:
     parsed = [Case.model_validate(row).model_dump() for row in rows]
-    if Counter(row["type"] for row in parsed) != Counter(DISTRIBUTION):
-        raise ValueError(f"required question distribution: {DISTRIBUTION}")
+    if distribution is not None and Counter(row["type"] for row in parsed) != Counter(distribution):
+        raise ValueError(f"required question distribution: {distribution}")
     if len({row["id"] for row in parsed}) != len(parsed) or len({row["question"].strip().lower() for row in parsed}) != len(parsed):
         raise ValueError("case ids and questions must be distinct")
     unit_of = {u["id"]: u for u in units}
