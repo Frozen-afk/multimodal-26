@@ -51,7 +51,7 @@ class ModelSpec(BaseModel):
     timeout_seconds: int | None = None
     num_ctx: int | None = None
     num_predict: int | None = None
-    # Ollama only: this role's own endpoint instead of LLM_BASE_URL (Kaggle: the verifier's Ollama, pinned to GPU 1).
+    # Ollama only: this role's own endpoint instead of LLM_BASE_URL (e.g. a verifier's Ollama pinned to its own GPU).
     base_url: str | None = None
     # Device policy (app/devices.py): `cpu` or `cuda:N`, N = physical GPU (nvidia-smi index). Unset = library default.
     device: str | None = None

@@ -40,6 +40,8 @@ def eq(latex, explanation="It says something.", kind="outside", symbols=(), mode
 
 
 def chat(api, st, message=Q, **kw):
+    if "student_id" in kw:
+        api.act_as(kw["student_id"])   # chat only reaches the caller's own learner profile
     r = api.post("/chat", json={"course_id": st.cid, "message": message, **kw})
     assert r.status_code == 200, r.text
     return r.json()

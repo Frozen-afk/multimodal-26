@@ -14,7 +14,7 @@ active `backend/` and `frontend/` application after merging `frozen`.
 **Status.** All six slices are implemented. The shared GPU's model smoke checks and initial PDF/chat flow have run;
 quality evaluation and threshold calibration remain open. The tutor reads relevant learner evidence, defaults to brief
 answers with a deep option, and opens once a source is indexed. See [the Track D release runbook](docs/track-d-release.md)
-for real-course evaluation and the demo requirements. Older sections below still mark the original laptop/Kaggle
+for real-course evaluation and the demo requirements. Older sections below still mark the original laptop
 validation plan as pending. Design: [SPEC.md](SPEC.md). Progress and verification record: [PROGRESS.md](PROGRESS.md).
 Everything still required for a validated release: [NEEDED.md](NEEDED.md). Internals, evaluation methods, demo script: [docs/](docs/)
 ([development.md](docs/development.md), [evaluation.md](docs/evaluation.md), [demo.md](docs/demo.md)).

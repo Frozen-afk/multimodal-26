@@ -237,7 +237,7 @@ N = the physical GPU (nvidia-smi index; use `CUDA_DEVICE_ORDER=PCI_BUS_ID`). A p
 `EMBED_BACKEND=local`) are loaded on exactly that device. For gen, verify and vlm the device states the GPU their endpoint is pinned to; `<ROLE>__BASE_URL` gives a role
 its own Ollama. `ASR__COMPUTE_TYPE` is the CTranslate2 type. The API and the worker log the assignment at start; `python -m app.devices` prints it. With a device set,
 the role's smoke check must prove it: an endpoint role is checked alone on its emptied endpoint (Ollama `/api/ps` fully in VRAM, the physical GPU holds it, no other
-GPU grew), a `cpu` role must leave every GPU's memory unchanged. The Kaggle profile (`config/kaggle.env.example`, `kaggle/README.md`) is the one user of this.
+GPU grew), a `cpu` role must leave every GPU's memory unchanged.
 
 **Structured output** (`app/structured.py`, `app/llm.py`): `PROMPT_SCHEMAS` maps each of the 15 prompts to its Pydantic schema. `STRUCTURED_OUTPUT=auto` sends a strict JSON schema
 (`response_format=json_schema`; every property required, no extra properties) when `unsupported()` finds the schema inside the subset Ollama's grammar converter handles;

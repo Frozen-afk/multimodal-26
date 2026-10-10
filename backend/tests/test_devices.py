@@ -61,21 +61,6 @@ def test_no_device_is_the_default_and_the_local_example_sets_none(make_settings)
     assert Example().embed_backend == "endpoint"
 
 
-def test_kaggle_example_is_the_strict_policy():
-    class Kaggle(Settings):
-        model_config = SettingsConfigDict(env_file=ROOT / "config/kaggle.env.example", env_nested_delimiter="__",
-                                          extra="forbid")
-
-    s = Kaggle()
-    assert {r: getattr(s, r).device for r in ("gen", "vlm", "verify", "embed", "rerank", "asr", "parser")} == {
-        "gen": "cuda:0", "vlm": "cuda:0", "verify": "cuda:1", "embed": "cpu", "rerank": "cpu", "asr": "cpu",
-        "parser": "cpu"}
-    assert s.embed_backend == "local" and s.embed.name == "BAAI/bge-m3"          # not the GPU endpoint's bge-m3
-    assert s.verify.base_url == "http://127.0.0.1:11435/v1" != s.llm_base_url   # the verifier's own Ollama
-    assert s.gen.base_url is None and s.vlm.base_url is None                     # generator and vision share GPU 0's
-    assert (s.asr.name, s.asr.compute_type) == ("large-v3", "int8")
-
-
 def test_describe_names_physical_and_visible_devices(make_settings, monkeypatch):
     s = make_settings(gen=spec("llm", "qwen", "qwen", device="cuda:0"),
                       verify=spec("llm", "gemma", "gemma", device="cuda:1", base_url="http://h:11435/v1"),
@@ -238,7 +223,7 @@ class Speech:
 
 @pytest.fixture
 def policy(make_settings, tmp_path, monkeypatch):
-    """The Kaggle policy, a rig with every model where the policy wants it, and run() -> {check name: Check}."""
+    """A strict two-GPU policy, a rig with every model where the policy wants it, and run() -> {check name: Check}."""
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     s = make_settings(gen=spec("llm", "qwen", "qwen", device="cuda:0"), vlm=spec("vlm", "qwen-vl", "qwen", device="cuda:0"),
                       verify=spec("llm", "gemma", "gemma", device="cuda:1", base_url="http://127.0.0.1:11435/v1"),

@@ -567,31 +567,6 @@ Last browser run was Slice 1 only. Screens since then were checked by typecheck,
 **N4 — Offline demo mode** · required · infra · open
 - *Done when:* demo machine runs with network off (A9) or the network dependency is stated.
 
-**N5 — Kaggle runner: real execution** · required · infra · unvalidated
-- *Done in repository (2026-10-06):* `kaggle/StudyCompanion.ipynb` and `kaggle/README.md` run the full stack in one Kaggle GPU session without Docker. The notebook passed structural validation only. It was never executed on Kaggle.
-- *Procedure:* follow `kaggle/README.md`. Use GPU T4 x2, Internet on and optional secrets `GITHUB_TOKEN`/`HF_TOKEN`. Run cells 1–16, then 20 (E2E), then 21 (backup). In a new session, restore the backup with cell 8.
-- *Unverified assumptions:*
-  - each Ollama service uses only the GPU in its `CUDA_VISIBLE_DEVICES`
-  - the second Ollama service (`ollama-verify`, port 11435) serves the models that the first one pulled into the shared model store
-  - `pgserver` binaries run as the `pgsc` user
-  - the Vite env var `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` admits the tunnel host
-  - the generated PPTX and video ingest correctly
-- *Evidence:* the saved notebook version with outputs, `logs/smoke-*.log`, `logs/e2e-*.json` and the backup archive.
-- *Done when:* cells 1–16, 20 and 21 pass on Kaggle, and cell 8 restores the backup in a second session.
-- *Runtime configuration (2026-10-06, tested in the repository only):* `kaggle.env` sync, the `.env` symlink, the checksum restart and the agreement check (cells 13, 14, 22–26), `tests/test_kaggle_notebook.py`. On Kaggle, check the following:
-  - In a session that still has the old `kaggle.env` with `ALLOW_PROVISIONAL_THRESHOLDS=false`, cells 1, 23, 24 and 25 repair it, and `/chat` answers without calibration.
-  - Cell 22 shows the symlink and the redacted values.
-  - After a change to `kaggle.env`, cell 14 restarts only the API and the worker.
-  - Cell 26 writes `logs/runtime-diagnostics-*.txt`.
-- *Device policy (2026-10-06, tested in the repository with a GPU and Ollama rig only; replaces the shared two-GPU layout, which ran out of memory on Kaggle: the reranker and Whisper `large-v3` were on GPU 1 with an Ollama model):* generator and vision on physical GPU 0 (`ollama`), verifier on physical GPU 1 (`ollama-verify`), embedder, reranker, Whisper and Docling on the CPU. Check the following on Kaggle:
-  - Cell 10 starts both services, and cell 25 shows `CUDA_VISIBLE_DEVICES` 0, 1 and empty for `ollama`, `ollama-verify` and the API and worker.
-  - Cell 11: the `generator`, `vision` and `verifier` checks pass with `[ran on physical cuda:0]`, `cuda:0` and `cuda:1`, and the printed nvidia-smi memory agrees.
-  - Cell 12: the `embedding`, `reranker` and `asr` checks pass with `large-v3` on the CPU, and no GPU's memory grows.
-  - Ollama reports `size_vram == size` for a model that is fully on the GPU, and frees the VRAM within a minute of an unload (`keep_alive: 0`).
-  - The 300 MiB tolerance in `app/devices.py` is above the idle movement of `memory.used` on a T4.
-  - CPU speed is acceptable: record the time of the E2E test (cell 20) and of one chat answer. Whisper `large-v3` (`int8`) and the reranker are the slow parts.
-  - RAM stays below the session limit with the API and the worker each holding the CPU models.
-
 ## Phase O — Demo preparation and recording
 
 **O1 — Demo course loaded and verified** · blocker · infra + human · missing

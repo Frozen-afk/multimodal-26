@@ -16,8 +16,8 @@ No performance claim below is a result unless it is marked [M]. The machine this
 Python environment with the dependencies, no Ollama and no usable NVIDIA driver, so no benchmark could be run.
 
 Constraints that every action respects: the generator and the verifier stay different families; no verification step
-is removed, sampled or weakened; provenance, course isolation and assessment grounding are unchanged; the two GPUs on
-Kaggle never share VRAM (a model sits whole on one GPU); the local and the Kaggle profile both keep working. An action
+is removed, sampled or weakened; provenance, course isolation and assessment grounding are unchanged; a model
+sits whole on one GPU; the local and the shared-GPU profile both keep working. An action
 that changes quality or the assurance level is marked **[ASSURANCE]** or **[QUALITY]** and has a rollback trigger.
 
 ---
@@ -26,16 +26,16 @@ that changes quality or the assurance level is marked **[ASSURANCE]** or **[QUAL
 
 ### 1.1 Roles, providers, devices
 
-| Role | Local laptop (`.env.example`) | Kaggle T4 x2 (`config/kaggle.env.example`) | Shared 48 GB GPU (`.env.gpu.example`) |
-|---|---|---|---|
-| `gen` | `qwen3:4b` Q4_K_M, 2.33 GiB [M], Ollama `:11434`, device unset | same model, Ollama `:11434`, `cuda:0` | `qwen3.6:27b`, Ollama, `cuda:0` |
-| `verify` | `gemma3:4b` Q4_K_M, 3.11 GiB [M], Ollama `:11434` | same model, Ollama `:11435`, `cuda:1` (`VERIFY__BASE_URL`) | `gemma4:26b-a4b-it-qat`, Ollama, `cuda:0` |
-| `vlm` | `qwen2.5vl:7b` Q4_K_M, 5.56 GiB [M], Ollama `:11434` | same model, Ollama `:11434`, `cuda:0` | same weights as `verify` |
-| `embed` | Ollama `bge-m3` F16, 1.08 GiB [M], `/v1/embeddings` | in-process `BAAI/bge-m3` (FlagEmbedding), `cpu` | Ollama `bge-m3`, `cuda:0` |
-| `rerank` | in-process `BAAI/bge-reranker-v2-m3`, device unset: takes a visible GPU, fp16 [C] | in-process, `cpu` | in-process, `cpu` |
-| `asr` | faster-whisper `large-v3`, device unset: `auto`, GPU if visible [C] | `large-v3`, `cpu`, `int8` | `large-v3`, `cpu`, `int8` |
-| `parser` | Docling, device unset | Docling, `cpu` | Docling, `cpu` |
-| `judge` | not configured | not configured | not configured |
+| Role | Local laptop (`.env.example`) | Shared 48 GB GPU (`.env.gpu.example`) |
+|---|---|---|
+| `gen` | `qwen3:4b` Q4_K_M, 2.33 GiB [M], Ollama `:11434`, device unset | `qwen3.6:27b`, Ollama, `cuda:0` |
+| `verify` | `gemma3:4b` Q4_K_M, 3.11 GiB [M], Ollama `:11434` | `gemma4:26b-a4b-it-qat`, Ollama, `cuda:0` |
+| `vlm` | `qwen2.5vl:7b` Q4_K_M, 5.56 GiB [M], Ollama `:11434` | same weights as `verify` |
+| `embed` | Ollama `bge-m3` F16, 1.08 GiB [M], `/v1/embeddings` | Ollama `bge-m3`, `cuda:0` |
+| `rerank` | in-process `BAAI/bge-reranker-v2-m3`, device unset: takes a visible GPU, fp16 [C] | in-process, `cpu` |
+| `asr` | faster-whisper `large-v3`, device unset: `auto`, GPU if visible [C] | `large-v3`, `cpu`, `int8` |
+| `parser` | Docling, device unset | Docling, `cpu` |
+| `judge` | not configured | not configured |
 
 Shared by all profiles [C]:
 
@@ -56,7 +56,6 @@ Ollama server settings [C]:
 | Profile | `MAX_LOADED_MODELS` | `NUM_PARALLEL` | `KEEP_ALIVE` | Consequence |
 |---|---|---|---|---|
 | Laptop | Ollama default | default | default (5 min) | Ollama evicts by free VRAM |
-| Kaggle, both services | 1 | 1 | 5m | Generator and vision model swap on GPU 0 although both fit [E] |
 | `docker-compose.gpu.yml` | 1 | default | 30s | Generator and verifier swap on every role change; a model idle for 30 s is unloaded |
 
 ### 1.2 Memory pressure
@@ -70,11 +69,6 @@ Laptop [M]: RTX 4050 with 6141 MiB; 15 GiB RAM with 11 GiB used; swap 8.0 of 8.0
 - The vision model (5.56 GiB) cannot share the GPU with any other model. [M arithmetic]
 - The reranker and Whisper have no device set, so they also allocate on this GPU when they load. [C]
 - RAM is exhausted, so a model that is evicted is likely re-read from disk rather than from the page cache. [H]
-
-Kaggle [C, never run]: two T4s of about 15 GiB each. GPU 0 holds the generator **or** the vision model (7.9 GiB of
-weights together, so both would fit [E]). GPU 1 holds the verifier only (3.11 GiB) and is otherwise idle. Embedder,
-reranker, Whisper and Docling run on 4 CPU cores; the API and the worker each load their own copy (about 2.3 GB each for
-embedder and reranker, per `kaggle/README.md`).
 
 ### 1.3 Model calls per workflow
 
@@ -155,7 +149,7 @@ discarded → the browser polls every second.
 4. A failed classification costs a second verifier call (`sufficiency`) over the same passages.
 5. A structured retry regenerates the whole output.
 6. Docling parses the whole document again on every attempt and resume.
-7. The API and the worker each load their own embedder (Kaggle) and reranker.
+7. The API and the worker each load their own reranker (and embedder, with `EMBED_BACKEND=local`).
 8. An identical image on several pages gets one VLM call per page.
 9. A deterministic failure is retried with the same input. This was the cause of the 2026-10-05 dead build [M]; it is
    fixed for the verifier (`DegenerateOutput`, `resume=True`).
@@ -199,8 +193,8 @@ FROM model_runs r JOIN prompts p ON p.id = r.prompt_id GROUP BY 1 ORDER BY 3 DES
 
 ### 2.2 Benchmark workloads
 
-One fixed course, built once per profile from `eval/gold/corpus/intro_ml.pdf` with `eval/common.build_course`, plus the
-3-slide deck and the narrated clip that the Kaggle notebook's cell 20 already generates. The bundled corpus is small
+One fixed course, built once per profile from `eval/gold/corpus/intro_ml.pdf` with `eval/common.build_course`, plus a
+3-slide deck and a short narrated clip. The bundled corpus is small
 and synthetic: use it for repeatability and add one real course of 30 to 60 pages before quoting any absolute number.
 
 | Workload | Input | What is timed |
@@ -240,7 +234,7 @@ every verifier call to a `frozen` JSONL file, so that a later experiment can rep
 
 Baseline table to fill once per profile (call it **B0**), before any optimization:
 
-| Metric | Laptop | Kaggle |
+| Metric | Laptop | Shared GPU |
 |---|---|---|
 | Chat: p50 and p95 total, warm and cold | | |
 | Chat: seconds per stage (1–13) | | |
@@ -260,12 +254,12 @@ Baseline table to fill once per profile (call it **B0**), before any optimizatio
 
 | Rank | Bottleneck | Evidence | Estimated impact | Confidence |
 |---|---|---|---|---|
-| 1 | **Model loading and switching.** The laptop cannot hold generator, verifier and embedder together; reranker and Whisper also take that GPU; `MAX_LOADED_MODELS=1` forces generator ↔ vision swaps on Kaggle GPU 0 and generator ↔ verifier swaps on the shared-GPU profile | [M] 6.52 GiB of weights against 6.0 GiB; embedding first batch 4.2–4.8 s against 0.26–0.29 s warm; swap full. [C] server settings | A switch costs a few seconds for a 1 GiB model [M] and more for larger ones [E]. A chat turn has 2 to 4 chat-model switches plus the embedder; bank fill has 2 per question | High that it exists; medium on size |
+| 1 | **Model loading and switching.** The laptop cannot hold generator, verifier and embedder together; reranker and Whisper also take that GPU; `MAX_LOADED_MODELS=1` forces generator ↔ verifier swaps on the shared-GPU profile | [M] 6.52 GiB of weights against 6.0 GiB; embedding first batch 4.2–4.8 s against 0.26–0.29 s warm; swap full. [C] server settings | A switch costs a few seconds for a 1 GiB model [M] and more for larger ones [E]. A chat turn has 2 to 4 chat-model switches plus the embedder; bank fill has 2 per question | High that it exists; medium on size |
 | 2 | **The chat turn is a strictly sequential chain of 3 to 9+ model calls inside one request, with nothing shown until the end** | [C] call chain. [M] comparable structured calls took 1 to 26 s each | Total turn on the laptop 45 to 120 s [E, from analogous calls, not from a chat run]. Perceived wait equals the total | High on structure; low on the number |
 | 3 | **Background bulk work shares the single-slot endpoints with chat, alternates roles per item and repeats work on retry** | [C] one worker, `NUM_PARALLEL=1`, one question per claim. [M] each failed retry redid about 80 s; the build of a very small course ran for about 6 minutes before failing | Bank fill is hours [E]; a chat turn during it waits behind every in-flight call | High on structure |
 | 4 | **Long structured outputs dominate single calls** | [M] `group_topics` 26.3 s, `propose_prereqs` up to 24 s, verifier batches 10–16 s, against 0.5–2 s for short outputs | The lesson call is probably the longest step of a turn [E] | Medium (token counts were not captured) |
 | 5 | **Unbounded output and oversized prompts.** Every prompt may generate 4096 tokens; batches are sized by item count, not by tokens | [M] a looping verifier call ran 20 s, five times. [E] `verify_prereqs` worst case ≈ 10 × 4 × 1200 characters ≈ 12 000 tokens, and 12 claims × 2 cited passages × 350 tokens ≈ 8400 tokens, both above `num_ctx` 8192 | Runaway calls; silent prompt truncation, which is also a correctness risk | Medium. [H] until `tokens_in` is checked |
-| 6 | **Reranker, embedder and ASR on 4 CPU cores (Kaggle)** | [C] device policy. README: Whisper `large-v3` is slower than real time there | Rerank of 50 pairs on CPU may take many seconds per question [H] | Low until measured |
+| 6 | **Reranker and ASR on the CPU (shared-GPU profile)** | [C] device policy | Rerank of 50 pairs on CPU may take many seconds per question [H] | Low until measured |
 | 7 | **Voice waits for the worker's current job** and for the first Whisper load | [C] one worker for every job kind | Seconds to minutes of queue time before any ASR work | High on structure |
 | 8 | **Database and job-queue overhead** | [C] about 100 single-row inserts per turn, a full heading scan per question, no index on `content_units.course_id`, 1 s idle poll | Probably under 2% of a turn on a small course [H]; grows with course size | Low |
 
@@ -292,10 +286,9 @@ largest single gain on any profile where the models fit together]. No quality ef
 Explicit unloading (`keep_alive: 0`) is only useful where an in-process model needs the VRAM next; do not use it as a
 general strategy. Measure: `load_duration` per call, `size_vram == size` in `/api/ps`.
 
-**4.2 Role-aware placement on two GPUs.** Kaggle GPU 0: generator and vision model resident together
-(`MAX_LOADED_MODELS=2`). GPU 1: verifier, with the embedder and the reranker moved from the CPU onto the idle headroom.
-Because generator and verifier are on different GPUs, their work can overlap in time (4.9). No model spans two GPUs.
-Risk: the earlier Kaggle failure was an out-of-memory error from Whisper and the reranker sharing a GPU with an Ollama
+**4.2 Role-aware placement.** On the shared GPU, keep generator and verifier resident together
+(`MAX_LOADED_MODELS=2`) if the measured budget allows, so their work can overlap in time (4.9). No model spans two GPUs.
+Risk: an earlier out-of-memory error came from Whisper and the reranker sharing a GPU with an Ollama
 model, so every addition needs a measured budget and the existing placement proof (`python -m app.smoke`).
 
 **4.3 Ollama, llama.cpp server, vLLM.**
@@ -303,8 +296,8 @@ model, so every addition needs a measured budget and the existing placement proo
 | Runtime | Fit for this hardware | Verdict |
 |---|---|---|
 | Ollama | Already integrated: native API, thinking switch, grammar output, capability checks, placement proof, on-demand swapping, which the 6 GB laptop needs for the vision model | Keep as the default on both profiles. Tune it (4.1, 4.4) |
-| llama.cpp `llama-server` | Runs the same GGUF files, so the model identity and the calibrated thresholds can be kept if the same blob is used. Adds parallel slots with explicit prefix-cache control and speculative decoding. One process per model, no automatic unloading. Needs an adapter: per-role endpoints for the `openai` provider (today rejected by `config.py`) and a way to disable Qwen3 thinking on that API | Optional experiment on Kaggle only, where placement is fixed |
-| vLLM | Needs non-GGUF weights and another quantization (AWQ or GPTQ), so it is a different model version: recalibrate every threshold and re-validate structured output. Reserves VRAM up front and never unloads: unusable on the 6 GB laptop. Could raise bulk throughput on a T4 through continuous batching | Not recommended now. Revisit only for bank fill and taxonomy on Kaggle, after the Ollama baseline |
+| llama.cpp `llama-server` | Runs the same GGUF files, so the model identity and the calibrated thresholds can be kept if the same blob is used. Adds parallel slots with explicit prefix-cache control and speculative decoding. One process per model, no automatic unloading. Needs an adapter: per-role endpoints for the `openai` provider (today rejected by `config.py`) and a way to disable Qwen3 thinking on that API | Optional experiment on the shared-GPU profile only, where placement is fixed |
+| vLLM | Needs non-GGUF weights and another quantization (AWQ or GPTQ), so it is a different model version: recalibrate every threshold and re-validate structured output. Reserves VRAM up front and never unloads: unusable on the 6 GB laptop. Could raise bulk throughput on the shared GPU through continuous batching | Not recommended now. Revisit only for bank fill and taxonomy on the shared-GPU profile, after the Ollama baseline |
 
 No runtime is assumed to be faster. Each candidate must be benchmarked with the exact model, quantization and workload.
 
@@ -345,11 +338,8 @@ verifier, cutting switches from 2 per question to 2 per K. Every question still 
 effect; the checkpoint must then store the unverified candidates.
 
 **4.9 Parallelizing independent work.**
-- Across GPUs (Kaggle): verifier calls can run while the generator works: KaTeX and equation repair alongside the
-  claim check; the next bank question generated while the previous one is verified; verification of the first lesson
-  parts while later parts are still being written (4.14).
 - Within one endpoint: `OLLAMA_NUM_PARALLEL=2` lets two verifier batches, or a chat call and a bank call, run
-  together. It multiplies the KV-cache memory by the slot count, so it is for Kaggle only.
+  together. It multiplies the KV-cache memory by the slot count, so it is for the shared-GPU profile only.
 - Claims the generator already marked `outside` do not depend on the course-claim verdicts: their fact check can run at
   the same time as `verify_claims`. Only claims demoted by the course check need the later pass.
 - Not parallelizable without changing behaviour: `classify_query` before the lesson (the category selects the policy
@@ -359,7 +349,7 @@ effect; the checkpoint must then store the unverified candidates.
 **4.10 Speculative decoding.** Lossless with respect to the target model at temperature 0 in principle, but available
 only in `llama-server` (a draft model per target), not through the Ollama API used here [verify on the installed
 version]. It needs VRAM for the draft model, which the laptop lacks, and its benefit under grammar-constrained JSON is
-unknown. Optional experiment, Kaggle only, after 4.3's adapter exists.
+unknown. Optional experiment, shared-GPU profile only, after 4.3's adapter exists.
 
 **4.11 Smaller specialist models.** For classification or sufficiency this would put a weaker model on the gate that
 decides whether general knowledge is allowed: **[ASSURANCE]**, not recommended. For repair (`repair_lesson`,
@@ -380,8 +370,9 @@ own re-check; (b) skip repair in cases where it is known to change nothing: **[Q
 1. *Stage progress*: events for retrieval, classification result, drafting, "verifying k of n". Pure perception gain.
 2. *Progressive verified reveal*: verify the `direct_answer` part first as its own batch and show those claims as soon
    as they pass; then the remaining parts. Draft text is never sent to the browser.
-3. *Overlap with generation* (Kaggle): request the lesson with `stream: true`, parse the JSON incrementally (parts
-   arrive in reading order, `direct_answer` first) and hand each completed part to the verifier on the other GPU.
+3. *Overlap with generation* (generator and verifier resident together): request the lesson with `stream: true`, parse
+   the JSON incrementally (parts arrive in reading order, `direct_answer` first) and hand each completed part to the
+   verifier.
 
 Rules that keep the guarantees: only claims that passed their own check are ever sent; the answer is marked
 *in progress* until the answer-level decisions are made (verification level below `VERIFY_MIN_LEVEL`, the duplicate
@@ -390,8 +381,7 @@ in-progress answer on refusal. Level 2 changes batch composition: **[ASSURANCE]*
 
 **4.15 Embedder, reranker and ASR scheduling and process reuse.** Pin the reranker and Whisper to an explicit device
 on the laptop so they stop competing with Ollama by accident. Load the reranker only in the API and Whisper only in a
-worker that handles voice and video; preload them at start in the processes that need them. On Kaggle move embedder
-and reranker to GPU 1. For voice, transcribe without word timestamps (they are discarded); the decoded text should be
+worker that handles voice and video; preload them at start in the processes that need them. For voice, transcribe without word timestamps (they are discarded); the decoded text should be
 identical [H: confirm on the test clips]. A faster ASR model (`large-v3-turbo`) is **[QUALITY]**, especially for
 Hindi: experiment only. Reuse one Docling converter per worker process.
 
@@ -439,32 +429,13 @@ Goal: at most two chat-model loads per clean turn, ideally none, and no accident
 Budget to confirm by measurement: generator 2.33 + verifier 3.11 GiB of weights + two KV caches + buffers ≤ 6.0 GiB;
 RAM: Ollama's page cache for all models (about 6.5 GiB) + reranker + Whisper + PostgreSQL within 15 GiB without swap.
 
-### 5.2 Kaggle T4 x2 (about 15 GiB per GPU, 4 CPU cores, about 30 GB RAM)
+### 5.2 Shared 48 GB GPU (`.env.gpu.example`)
 
-Goal: zero model loads after warm-up, generator and verifier working at the same time.
-
-| Device | Resident | Settings |
-|---|---|---|
-| Physical GPU 0, Ollama `:11434` | generator + vision model (7.9 GiB of weights [M] + KV caches) | `MAX_LOADED_MODELS=2`, `NUM_PARALLEL=1` (2 only after the budget is measured), `KEEP_ALIVE=30m` |
-| Physical GPU 1, Ollama `:11435` | verifier (3.11 GiB + KV) | `MAX_LOADED_MODELS=1`, `NUM_PARALLEL=2`, `KEEP_ALIVE=30m` |
-| Physical GPU 1, API process | embedder + reranker, fp16 | `EMBED__DEVICE=cuda:1`, `RERANK__DEVICE=cuda:1`, `CUDA_VISIBLE_DEVICES=1` |
-| Physical GPU 1, worker process | embedder | same; the worker never reranks |
-| CPU | Whisper, Docling | unchanged until GPU 1 shows at least 5 GiB free at peak; the previous out-of-memory error came from exactly this combination |
-
-Estimated GPU 1 total: verifier about 4.5 GiB with two slots, two embedder copies about 2.5 GiB, reranker about
-1.5 GiB: about 8.5 GiB of 15 [E]. Every number must be replaced by the smoke test's placement proof and a peak reading.
-
-Then: interactive worker and bulk-job yielding; a pipelined bank (generate on GPU 0 while verifying on GPU 1);
-streaming with overlap (4.14 level 3).
-
-Files that must change together for the placement: `config/kaggle.env.example`, the service environment and
-`verify_devices()` in `kaggle/StudyCompanion.ipynb` cell 1 (it currently asserts `CUDA_VISIBLE_DEVICES=""` for the API
-and the worker and resets the device keys on every sync), `kaggle/README.md`, `backend/tests/test_kaggle_notebook.py`,
-`backend/tests/test_devices.py`.
-
-Optional: serve the embedder from Ollama on GPU 1 (needs a per-role endpoint for `embed`). It would give both profiles
-the same embedder identity, so calibrated thresholds would transfer; today they do not. Kaggle has not produced data
-yet, so the switch costs nothing now and a re-ingest later.
+Goal: zero model loads after warm-up. Generator and verifier are both on `cuda:0`; reranker, Whisper and Docling run on
+the CPU (section 1.1). `docker-compose.gpu.yml` sets `MAX_LOADED_MODELS=1` and `KEEP_ALIVE=30s`, so the two chat models
+swap on every role change. Measure whether both fit resident (`MAX_LOADED_MODELS=2`, `KEEP_ALIVE=30m`) and accept it
+only when `/api/ps` shows `size_vram == size` for both and the smoke test's placement proof passes. Deployment:
+`docs/gpu-deployment.md`.
 
 ### 5.3 What stays fixed on both
 
@@ -497,7 +468,7 @@ Gains are estimates until B0 exists. Complexity: S = under a day, M = days, L = 
 | ID | Action | Priority | Expected gain [E] | Quality risk | Cx | Depends on | Files | Validation | Rollback trigger |
 |---|---|---|---|---|---|---|---|---|---|
 | Q1 | Instrumentation of 2.1 and `app.bench` | P0 | None directly; unblocks everything | None | M | — | `llm.py`, new `timing.py`, new `bench.py`, `tutor.py`, `retrieval.py`, `grounding.py`, `tests/fakes.py` | Bench runs with fakes in CI; B0 produced on both profiles | Any change in `input_sha256` for an unchanged input |
-| Q2 | Warm, co-resident models: `keep_alive` on requests; server settings per profile; Kaggle GPU 0 holds generator + vision | P0 | Removes most loads; seconds per switch | None (same weights) | S | Q1 | `llm.py`, `config.py` (one setting), notebook cell 1, `docker-compose.gpu.yml`, `docs/gpu-deployment.md`, README | `load_duration ≈ 0` after warm-up; `size_vram == size`; smoke placement proof | Any model partly on CPU, or an out-of-memory error |
+| Q2 | Warm, co-resident models: `keep_alive` on requests; server settings per profile; the shared GPU holds generator + verifier where they fit | P0 | Removes most loads; seconds per switch | None (same weights) | S | Q1 | `llm.py`, `config.py` (one setting), `docker-compose.gpu.yml`, `docs/gpu-deployment.md`, README | `load_duration ≈ 0` after warm-up; `size_vram == size`; smoke placement proof | Any model partly on CPU, or an out-of-memory error |
 | Q3 | Explicit devices for reranker and Whisper on the laptop | P0 | Stops eviction caused by in-process models | None | S | Q1 | `.env.example`, README | VRAM trace shows only Ollama models; rerank time recorded | Rerank on CPU slower than the swaps it avoids |
 | Q4 | Token-budget batching for the three verifier prompts and a prompt-size guard | P0 | Removes truncation; avoids pathological long batches | None to positive | S | `tokens_in` query | `grounding.py`, `taxonomy.py`, `config.py` | `max(tokens_in) < num_ctx` for every prompt; verdict counts unchanged on a replay | More fail-closed drops than baseline |
 | Q5 | Per-prompt `num_predict` caps from measured p95 | P1 | Bounds runaway calls (20 s observed, far more possible) | Low [QUALITY] | S | Q1 data | `config.py`, `llm.py` (`ChatClient.chat` signature), `tests/fakes.py` | Invalid-output and `done_reason = length` rates not above baseline | Either rate rises |
@@ -509,36 +480,35 @@ Gains are estimates until B0 exists. Complexity: S = under a day, M = days, L = 
 
 | ID | Action | Priority | Expected gain [E] | Quality risk | Cx | Depends on | Files | Validation | Rollback trigger |
 |---|---|---|---|---|---|---|---|---|---|
-| M1 | Interactive worker (`--kinds`) for voice now and chat later; bulk jobs yield while an interactive job is active | P0 | Voice and chat no longer wait behind bank or ingest calls | None | M | Q1 | `worker.py`, `jobs.py`, `assessment/bank.py`, `taxonomy.py`, `ingest/jobs.py`, notebook, README | Concurrent conditions (b) and (c) of 2.3 | Bulk jobs starve (no progress for 10 minutes with no chat active) |
+| M1 | Interactive worker (`--kinds`) for voice now and chat later; bulk jobs yield while an interactive job is active | P0 | Voice and chat no longer wait behind bank or ingest calls | None | M | Q1 | `worker.py`, `jobs.py`, `assessment/bank.py`, `taxonomy.py`, `ingest/jobs.py`, README | Concurrent conditions (b) and (c) of 2.3 | Bulk jobs starve (no progress for 10 minutes with no chat active) |
 | M2 | Streaming response with stage events; answer first, then micro-check, repair swap-in and translation | P0 | First progress under a second; answer shown before post-processing | None for stages and deferral (text shown is already verified) | M | Q1 | `main.py`, `tutor.py`, `grounding.py`, `frontend/src/Chat.tsx`, `api.ts`, `answerView.ts` | Same stored answer rows as the non-streaming path for the 24 bench questions | Any difference in stored claims, citations or learner events |
 | M3 | Progressive verified reveal: `direct_answer` checked and shown first | P1 | Earlier first verified content | [ASSURANCE] batch composition | M | M2, Q4 | `grounding.py`, frontend | Verifier-agreement gate on the frozen set | Gate fails |
 | M4 | Phase-batched bank fill on single-GPU endpoints | P1 | Switches per question from 2 to 2/K | None | M | Q1 | `assessment/bank.py` | Same verification rows per question; swaps counted | Lost candidates after a crash test |
-| M5 | Kaggle: embedder and reranker on GPU 1 | P1 | Removes the CPU cost of step 3 if [H] of rank 6 holds | None (same models; fp16 needs a check) | M | Q1, Q2 | files listed in 5.2 | Placement proof; rerank scores within 1e-3 of CPU; retrieval order unchanged | Out-of-memory, or changed ranking |
 | M6 | Laptop: embedder on CPU inside Ollama | P2 | One less eviction per turn | None if vectors match | S | Q1 | `llm.py` (`EndpointEmbedder` to native `/api/embed`) | Cosine ≥ 0.9999 against GPU vectors | Mismatch |
-| M7 | Independent verifier work in parallel (`outside` claims alongside course claims; equation repair alongside verification) | P2 | Shorter verification phase on Kaggle | None (same inputs per call) | M | Q2, M5 | `grounding.py` | Identical verdicts against serial on the frozen set | Any verdict difference beyond the serial run-to-run noise |
+| M7 | Independent verifier work in parallel (`outside` claims alongside course claims; equation repair alongside verification) | P2 | Shorter verification phase where the verifier has parallel slots | None (same inputs per call) | M | Q2 | `grounding.py` | Identical verdicts against serial on the frozen set | Any verdict difference beyond the serial run-to-run noise |
 | M8 | One VLM description per identical image within a source | P2 | Fewer VLM calls on decks with repeated graphics | None | S | — | `ingest/jobs.py`, `ingest/figures.py` | Unit count unchanged; VLM calls reduced | Different description for the same bytes needed |
 
 ### 6.3 Architectural changes
 
 | ID | Action | Priority | Expected gain [E] | Quality risk | Cx | Depends on | Files | Validation | Rollback trigger |
 |---|---|---|---|---|---|---|---|---|---|
-| A1 | Lesson generated with `stream: true`, parsed incrementally, parts verified on GPU 1 while later parts are written (Kaggle) | P2 | First verified content before generation ends | [ASSURANCE] as M3 | L | M2, M3, M5 | `llm.py`, `grounding.py` | Agreement gate; identical final answers against M3 | Gate fails or partial-JSON errors above 1% |
+| A1 | Lesson generated with `stream: true`, parsed incrementally, parts verified while later parts are written | P2 | First verified content before generation ends | [ASSURANCE] as M3 | L | M2, M3 | `llm.py`, `grounding.py` | Agreement gate; identical final answers against M3 | Gate fails or partial-JSON errors above 1% |
 | A2 | Durable `chat_turn` job on the interactive worker | P2 | Turns survive restarts and reconnects; progress by polling | None | L | M1, M2 | `tutor.py`, `main.py`, `worker.py`, one migration, frontend | Kill the API and the worker mid-turn: the turn completes once | Duplicate answers or learner events after recovery |
-| A3 | Pipelined bank and taxonomy on two GPUs; `NUM_PARALLEL` > 1 for bulk work | P3 | Higher bulk throughput on Kaggle | None (same checks) | L | M1, M4, M5 | `assessment/bank.py`, `taxonomy.py` | Same servable set properties; throughput measured | Memory ceiling exceeded |
+| A3 | Pipelined bank and taxonomy with generator and verifier resident together; `NUM_PARALLEL` > 1 for bulk work | P3 | Higher bulk throughput on the shared GPU | None (same checks) | L | M1, M4 | `assessment/bank.py`, `taxonomy.py` | Same servable set properties; throughput measured | Memory ceiling exceeded |
 
 ### 6.4 Optional experiments
 
 | ID | Experiment | Quality risk | Cx | Depends on |
 |---|---|---|---|---|
 | X1 | 8-bit KV cache | [QUALITY] | S | Q1 |
-| X2 | `llama-server` on Kaggle with the same GGUF files, prefix-cache control | Low | M | Q1, adapter in `llm.py`/`config.py` |
+| X2 | `llama-server` on the shared GPU with the same GGUF files, prefix-cache control | Low | M | Q1, adapter in `llm.py`/`config.py` |
 | X3 | Speculative decoding on `llama-server` | None in principle | M | X2 |
 | X4 | Strict grammar versus JSON mode: tokens/s and validity per prompt | [QUALITY] | S | Q1 |
 | X5 | `group_topics` returning concept positions instead of names (shorter output) | [QUALITY] | S | Q1 |
 | X6 | Verifier prompts with passages first, for prefix reuse | [QUALITY] | M | Q1 |
 | X7 | Skip repair where it is known to change nothing | [QUALITY] | S | M2 data |
 | X8 | `large-v3-turbo` for voice only | [QUALITY] | S | Q8 |
-| X9 | vLLM for bulk jobs on one T4 | New model version: recalibration | L | A3 |
+| X9 | vLLM for bulk jobs on the shared GPU | New model version: recalibration | L | A3 |
 
 ---
 
@@ -547,22 +517,22 @@ Gains are estimates until B0 exists. Complexity: S = under a day, M = days, L = 
 The **relative** targets are binding. The absolute numbers are provisional and must be reset once B0 exists; they are
 not predictions.
 
-| Metric | Target | Provisional absolute (laptop / Kaggle) |
+| Metric | Target | Provisional absolute (laptop) |
 |---|---|---|
-| Time to first visible progress | Independent of model speed | ≤ 1 s / ≤ 1 s |
-| Time to first verified content, warm, `course_supported` | ≥ 40% below B0 total after M2+M3 | ≤ 25 s / ≤ 15 s |
-| Total response, normal tutor chat, warm, p50 | ≥ 30% below B0 after Q2–Q5, M1, M2 | ≤ 45 s / ≤ 30 s |
+| Time to first visible progress | Independent of model speed | ≤ 1 s |
+| Time to first verified content, warm, `course_supported` | ≥ 40% below B0 total after M2+M3 | ≤ 25 s |
+| Total response, normal tutor chat, warm, p50 | ≥ 30% below B0 after Q2–Q5, M1, M2 | ≤ 45 s |
 | Total response, p95 | ≤ 2 × p50 | — |
 | Taxonomy time per content unit (all stages / units) | ≥ 25% below B0; zero repeated work on retry | Set from B0 |
 | Bank time per servable question | ≥ 30% below B0 on the laptop after M4 | Set from B0 |
-| Model loads per chat turn, warm | 0 where the models fit together; otherwise ≤ 2 | 0–2 / 0 |
-| Model loads per bank question | ≤ 2/K on one GPU; 0 on Kaggle | — |
+| Model loads per chat turn, warm | 0 where the models fit together; otherwise ≤ 2 | 0–2 |
+| Model loads per bank question | ≤ 2/K; 0 where generator and verifier stay resident | — |
 | Structured-output success (first attempt / after retry) | Not below B0; goal ≥ 97% / ≥ 99.5% | — |
 | `done_reason = length` or repeat-abort rate | ≤ B0, goal < 0.5% | — |
 | Embedding cache-hit rate on a retried or rebuilt job | ≥ 95% | — |
 | Prompt above 95% of `num_ctx` | 0 calls | — |
-| Peak VRAM | ≤ 5.7 GiB / ≤ 14 GiB per GPU, every model `size_vram == size` | — |
-| Peak RAM | No swap growth during a turn; ≤ 13 GiB / ≤ 24 GiB | — |
+| Peak VRAM | ≤ 5.7 GiB on the laptop, every model `size_vram == size` | — |
+| Peak RAM | No swap growth during a turn; ≤ 13 GiB on the laptop | — |
 | Quality gates of section 8 | All pass for every merged change | — |
 
 ---
@@ -596,11 +566,11 @@ Quality gates (record all of them for every experiment):
 | E8 | Verification order | One pass after generation | `direct_answer` first | First verified content, total, G2, G3 | Adopt if G3 passes |
 | E9 | Deferred post-processing | Micro-check, repair, translation before the answer | After the answer | Time to answer, stored rows identical | Adopt if rows are identical |
 | E10 | Bank scheduling (one GPU) | Per question | Phase batches of K = 4, 8 | Seconds per servable question, loads, G6 | Largest K with safe checkpointing |
-| E11 | Verifier slots (Kaggle) | `NUM_PARALLEL=1` | 2 | Verification phase time, VRAM, G3 | Adopt if G3 matches the noise floor |
-| E12 | Overlapped verification (Kaggle) | E8 state | Streamed generation with early verification | First verified content, total, G2, G3 | Adopt if G3 passes |
+| E11 | Verifier slots (shared GPU) | `NUM_PARALLEL=1` | 2 | Verification phase time, VRAM, G3 | Adopt if G3 matches the noise floor |
+| E12 | Overlapped verification (shared GPU) | E8 state | Streamed generation with early verification | First verified content, total, G2, G3 | Adopt if G3 passes |
 | E13 | Structured mode | Strict grammar | JSON mode | Tokens/s, G1 per prompt | Information for prompt-level choices only |
 | E14 | Voice timestamps | On | Off | Real-time factor, transcript equality | Adopt if identical |
-| E15 | Runtime (Kaggle) | Ollama | `llama-server`, same GGUF | Tokens/s, prompt tokens/s, G1, G3 | Consider only with a clear, repeatable gain |
+| E15 | Runtime (shared GPU) | Ollama | `llama-server`, same GGUF | Tokens/s, prompt tokens/s, G1, G3 | Consider only with a clear, repeatable gain |
 | E16 | Vision model on the laptop | `qwen2.5vl:7b` | `gemma3:4b` (the verifier's weights) | Swaps during ingest, G7, G2 | Experiment only; not recommended for adoption |
 
 ---
@@ -612,7 +582,7 @@ Quality gates (record all of them for every experiment):
 1. **Q1 — Instrumentation and `python -m app.bench`.** Record Ollama's timing fields and per-stage spans, then produce
    B0 on both profiles. Every other decision depends on it.
 2. **Q2 + Q3 — Keep the right models warm and stop accidental GPU competition.** Explicit `keep_alive`, per-profile
-   server settings, generator and vision model together on Kaggle GPU 0, explicit devices for the reranker and Whisper
+   server settings, generator and verifier together on the shared GPU where they fit, explicit devices for the reranker and Whisper
    on the laptop.
 3. **Q4 + Q5 — Size batches by tokens and cap output per prompt.** Removes silent truncation and bounds runaway calls.
    The first of these is also a correctness fix.
@@ -633,21 +603,20 @@ Quality gates (record all of them for every experiment):
 - Reducing `FINAL_K`, the rerank pool, the history window, `SEMANTIC_TOP_K` or the evidence pack to save tokens.
 - Merging several units into one `extract_concepts` call.
 - vLLM on the laptop; vLLM anywhere before an Ollama baseline exists.
-- Any setting that lets a model span both Kaggle GPUs, or that assumes their memory adds up.
+- Any setting that lets a model span two GPUs, or that assumes their memory adds up.
 - Database tuning before the baseline shows that SQL matters.
 
 ### 9.3 Profiling required before implementation
 
 1. On an installation that has run chat: the two SQL queries of 2.1 (latency, token counts, retry rate, prompts near
    the context limit). This alone confirms or refutes ranks 4 and 5.
-2. B0 on the laptop and on Kaggle with `app.bench`: cold, warm, concurrent (2.3).
+2. B0 on the laptop and on the shared GPU with `app.bench`: cold, warm, concurrent (2.3).
 3. Load seconds for each model, from `load_duration`, with RAM both free and under pressure.
 4. `/api/ps` for generator and verifier loaded together on the laptop at each context size of the 5.1 grid.
-5. Rerank time for 50 pairs on the laptop CPU, the laptop GPU and the Kaggle CPU.
+5. Rerank time for 50 pairs on the laptop CPU, the laptop GPU and the shared-GPU host's CPU.
 6. Whether the installed Ollama reloads a model when `num_ctx` changes, honours `keep_alive` per request and reports
    `prompt_eval_count` for a cached prefix.
 7. How often `repair_lesson`, `repair_equation` and the synchronous `bank.generate_one` run per 100 chat turns.
-8. Peak VRAM per Kaggle GPU with the section 5.2 placement, and the first real Kaggle run at all (NEEDED N5).
 
 ### 9.4 Rollout and rollback
 
@@ -658,7 +627,7 @@ Quality gates (record all of them for every experiment):
 | 2 | Q4, Q5, Q6, Q8 | E6, E7, E14 pass | Each behind its own setting (batch budget, cap table, cache on/off); set it back |
 | 3 | M1, M4 | Concurrent conditions improve; E10 passes; crash test loses nothing | Run one worker with every kind; bank back to per-question mode |
 | 4 | M2 | Stored rows identical to the non-streaming path (E9) | The frontend falls back to `POST /chat`, which stays in place |
-| 5 | M3, M5, M6, M7 | E8, E4, E5, E11 pass | Per-change setting; Kaggle device keys back to the CPU policy |
+| 5 | M3, M6, M7 | E8, E5, E11 pass | Per-change setting |
 | 6 | A1, A2, A3 and experiments | Each experiment's decision rule | Feature settings off; the previous path is kept until two releases pass the gates |
 
 Every step is merged alone, with its benchmark result and gate results stored in `eval/results/`. A step whose gate

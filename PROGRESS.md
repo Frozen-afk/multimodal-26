@@ -40,7 +40,7 @@ All remaining work (real models/tools, calibration, human labels, browser, deplo
   - new `backend/app/visuals.py` (limits, text and id checks, the expression compiler and evaluator, `build`, `as_text`, `create`, self-check), `backend/app/migrations/0010_interactive_visuals.sql` (`answer_visuals`, `verifications.target_kind = 'interactive_visual'`), `backend/app/prompts/interactive_visual.v1.txt`, `backend/app/prompts/verify_visual.v1.txt`, `frontend/src/visualSpec.ts` (browser-side validation, fixed expression interpreter), `frontend/src/InteractiveVisual.tsx` (the renderer);
   - `backend/app/models.py`: `DraftVisual` and its parts, `VisualVerdict`, `VisualSpec`, `VisualOut`, `Answer.interactive_visuals`; `backend/app/main.py`: `POST /answers/{id}/interactive-visual`, the flag on the chat answer; `backend/app/config.py`: `INTERACTIVE_VISUALS`, the two prompt names; `backend/app/registry.py`, `backend/app/structured.py`: the two prompts and their schemas (both pass the strict structured-output audit);
   - `backend/app/schema.sql` regenerated with `pg_dump` from a migrated empty database (the diff is `answer_visuals` and the changed CHECK only); `backend/tests/test_structured.py`: a sample for each new prompt, so the existing prompt/schema consistency tests still describe every prompt (not run);
-  - `frontend/src/Chat.tsx` (`AnswerVisual`: request after render, static fallback only for `static_fallback`), `frontend/src/api.ts`, `frontend/src/styles.css`; `.env.example`, `.env.gpu.example`, `config/kaggle.env.example` (`PROMPT_VERSIONS`, `INTERACTIVE_VISUALS`); `SPEC.md` §8.3, `README.md`, `NEEDED.md`, `docs/gpu-deployment.md`.
+  - `frontend/src/Chat.tsx` (`AnswerVisual`: request after render, static fallback only for `static_fallback`), `frontend/src/api.ts`, `frontend/src/styles.css`; `.env.example`, `.env.gpu.example` (`PROMPT_VERSIONS`, `INTERACTIVE_VISUALS`); `SPEC.md` §8.3, `README.md`, `NEEDED.md`, `docs/gpu-deployment.md`.
 - Security boundary: the model output is data only. Closed Pydantic contract (extra properties and unknown types are invalid output); limits on every count, length, number and the total size; text with a tag, a script scheme or a URL is rejected; expressions are parsed (never executed) into a tree of approved operators that the server evaluates and the browser evaluates with a fixed interpreter (no `eval`, no `Function`); truth tables and plot ranges are computed by code; formulas go through KaTeX with `trust` off; the browser re-validates the whole spec and renders only through the approved component map, with text nodes, fixed class names, native controls, local state only and an error boundary. A visual that fails anywhere is not shown, or shown as its plain text version.
 - Grounding: built only from shown `source` claims and `outside` claims that passed the enrichment check; `claim_ids` index `Answer.claims`; course-backed elements keep their citation chips, general knowledge is tagged and uncited; a trusted course figure is chosen by id from the answer's cited figure units and built into a `Citation` by code. One `verifications` row per checked visual; shown only when `supported` at `VERIFY_MIN_LEVEL`.
 - Isolation: `visuals.py` writes `answer_visuals`, `model_runs` and `verifications`. No learner event, attempt, question or assessment is written or read; chat (`tutor.py`, `grounding.py`), retrieval and assessment code are unchanged.
@@ -88,64 +88,17 @@ All remaining work (real models/tools, calibration, human labels, browser, deplo
   - the same `Transcriber` as video, so words are joined with spaces (word timestamps are computed and discarded);
   - routes take ids without ownership checks, like every other route (no auth, SPEC §15).
 
-## Kaggle device policy (2026-10-06, uncommitted)
+## Device policy (2026-10-06, uncommitted)
 
-- Failure on Kaggle: the BGE reranker loaded on GPU 1, then faster-whisper `large-v3` loaded on the same GPU and CTranslate2 failed with `CUDA out of memory`. Cause: the API, the worker and the notebook checks all had `CUDA_VISIBLE_DEVICES=1`, the in-process models took whatever GPU they saw, and the same GPU also held an Ollama model.
-- Policy (Kaggle only; the local profile sets no device and behaves as before):
-  - physical GPU 0: generator and vision model, one at a time. Service `ollama`, port 11434, `CUDA_VISIBLE_DEVICES=0`, `OLLAMA_MAX_LOADED_MODELS=1`.
-  - physical GPU 1: verifier only. New service `ollama-verify`, port 11435, `CUDA_VISIBLE_DEVICES=1` (inside it that GPU is `cuda:0`). The app reaches it through `VERIFY__BASE_URL`.
-  - CPU: BGE-M3 embedder (now in-process, `EMBED_BACKEND=local`), BGE reranker, Whisper, Docling. The API, worker, smoke test and eval scripts start with `CUDA_VISIBLE_DEVICES=""`.
+- Optional per-role device placement; a profile that sets no device behaves as before.
 - Application code:
   - New `app/devices.py`: physical to process-visible device translation, nvidia-smi memory, the per-role assignment text and `violations()`. `python -m app.devices` prints the assignment.
   - `ModelSpec` has `device` (`cpu` or `cuda:N`, N physical), `base_url` (a role's own Ollama) and `compute_type` (ASR). All default to unset.
   - `OllamaChat` sends a role with `base_url` to that endpoint. The embedder, the reranker, Whisper and Docling are loaded with the role's device when it is set. A GPU that the process cannot see is an error.
   - The API and the worker log the assignment at start.
   - `app.smoke`: `--only`, nvidia-smi memory before and after every check, and the placement proof for each role that has a device (see `docs/development.md`). Results are printed as each check finishes.
-- Notebook: cell 2 requires two GPUs. Cell 10 starts one Ollama per GPU. Cell 11 pulls the models and runs the `generator`, `vision` and `verifier` checks. Cell 12 runs the `embedding`, `reranker` and `asr` checks on the CPU; the GPU probe and the Whisper-on-GPU check are gone. `ASR_MODEL` and `ASR_COMPUTE_TYPE` (cell 1) choose the ASR model: `large-v3` for quality validation, a smaller one for development. Every service start prints the process's devices and nvidia-smi before and after. Cells 14 and 25 call `verify_devices()`. The device keys are reset from the template on every sync, so an older `kaggle.env` is repaired.
-- Tests: `tests/test_devices.py` (41) and 4 more in `tests/test_kaggle_notebook.py`. The smoke placement tests use a rig that stands in for two GPUs, two Ollama endpoints and nvidia-smi.
-- **Not run on Kaggle, and no real model, GPU or Ollama was used.** The library arguments (`devices=` in FlagEmbedding 1.4.2, `device`/`device_index`/`compute_type` in faster-whisper 1.2.1, `PdfFormatOption().pipeline_options.accelerator_options.device` in Docling 2.131.0) were read from the locked wheels, not executed. Real validation: NEEDED N5.
-- The section below describes the earlier shared two-GPU layout. This policy replaces it.
-
-## Kaggle runtime configuration and two GPUs (2026-10-06, uncommitted)
-
-- Bug: an existing Kaggle runtime env kept `ALLOW_PROVISIONAL_THRESHOLDS=false`. Editing an example file did not change it, so chat failed with no calibrated `sufficiency` threshold. The Kaggle shell scripts are gone; `kaggle/StudyCompanion.ipynb` is the only launcher.
-- Notebook (no application code changed):
-  - Cell 1 has new helpers. The runtime file is `/kaggle/working/study-companion/kaggle.env`, and `/kaggle/working/repo/.env` is a symlink to it. The repository moved to `/kaggle/working/repo`; an older checkout is moved there, and cell 5 reinstalls the editable package.
-  - Each sync starts from the current file. It resets `DATABASE_URL`, `DATA_DIR`, `LLM_PROVIDER`, `LLM_BASE_URL` and `PROMPT_VERSIONS` from the new `config/kaggle.env.example`, adds missing keys, sets the model keys from cells 11–12 and applies `KAGGLE_DEV_OVERRIDES` last (default `ALLOW_PROVISIONAL_THRESHOLDS=true`).
-  - It keeps all other lines. It comments out keys that `Settings` does not accept, makes a backup before any change, exports the result into the kernel (and removes keys that left the file), and stores a sha256 checksum.
-  - Sync runs in cells 1, 3, 13 and 23 and before every PostgreSQL or service start.
-  - Each service gets the checksum as `SC_RUNTIME_ENV_SHA256`. `stale_services()` reads `/proc/<pid>/environ`; cell 14 and cell 24 restart a stale API or worker.
-  - `verify_runtime()` compares the file, the kernel, the API and worker environments, the worker's start-up warning log and `/ready`, which must be 200 with the provisional warning when the setting is true. On any disagreement it fails and lists each one.
-  - New cells: 22 (show, secrets redacted), 23 (apply/repair override), 24 (restart API and worker), 25 (check), 26 (diagnostics file). Cell 13 was rewritten. Cell 14 restarts stale services and verifies. Cell 20 reads the provisional mode from `kaggle.env`. Cell 21 backs up `kaggle.env`.
-  - Two GPUs: with *GPU T4 x2*, Ollama sees `CUDA_VISIBLE_DEVICES=0,1`, `OLLAMA_MAX_LOADED_MODELS=3` and `OLLAMA_GPU_OVERHEAD`=`OLLAMA_RESERVE_GIB` (default 4 GiB per GPU). Each model sits whole on one GPU, so the generator and the verifier no longer swap. The reranker and Whisper stay on GPU 1. Cell 10 restarts an Ollama that runs with other GPU settings. Cell 11 prints the memory used on each GPU and warns if only one is used. `CUDA_DEVICE_ORDER=PCI_BUS_ID` is set for every process. With one GPU, behaviour is unchanged.
-- `config/kaggle.env.example`: `.env.example` with Kaggle paths, `127.0.0.1`, `LLM_TIMEOUT_SECONDS=600` and `ALLOW_PROVISIONAL_THRESHOLDS=true`. `.env.example` and the code default stay `false`.
-- `kaggle/README.md`: the exact cell order, the runtime-settings section (editing `.env.example` alone does not change an existing `kaggle.env`) and the two-GPU layout.
-- Tests: `backend/tests/test_kaggle_notebook.py` (11). It runs cell 1 against a temporary `/kaggle/working`. Its stand-in API and worker processes load the real `Settings` through the `.env` symlink. The tests cover a stale `false` file, the override to true, kept custom settings, removed keys, the `.env` symlink, restart after a checksum change, API/worker/`/ready` agreement and disagreement, redaction, local and production defaults that stay false, and notebook structure.
-- Checks run here (Python 3.11 venv without the GPU packages; no Kaggle, no GPU, no Ollama): `pytest tests/test_kaggle_notebook.py` 11 passed; `pytest tests/test_config.py` 5 passed; `ruff check tests/test_kaggle_notebook.py` clean. Four hand mutations of the notebook (no override, no unexport, no stale detection, no per-process value check) each made at least one test fail. The full backend suite was not re-run, because no application code changed. Real-Kaggle validation is pending (NEEDED N5).
-
-## Kaggle runner (2026-10-06, uncommitted)
-
-- Added `kaggle/StudyCompanion.ipynb` and `kaggle/README.md`. The notebook runs the full stack in one Kaggle GPU session without Docker. It has 21 numbered cells, each marked [REQUIRED] or [OPTIONAL]:
-  - GPU, RAM, disk and internet checks
-  - getting the repository by git clone or from a Kaggle Dataset
-  - a Python 3.11 venv installed from `backend/requirements.lock` with `--require-hashes`
-  - Node 24 and `npm ci`
-  - PostgreSQL 16 + pgvector from the locked `pgserver` wheel, run as a non-root OS user, with migrations applied by `app.db.migrate`
-  - an optional restore
-  - Docling, LibreOffice and FFmpeg checks
-  - Ollama with `OLLAMA_MAX_LOADED_MODELS=1`, so models load one at a time
-  - model tiers chosen from the detected VRAM; generator and verifier always come from different families
-  - a GPU probe for the in-process reranker and Whisper
-  - `.env` generated from `.env.example`
-  - the API, worker and frontend run as background processes, with PIDs and logs in `/kaggle/working/logs`
-  - `/health`, `/ready` and `python -m app.smoke`
-  - a Cloudflare quick tunnel; the cell checks the page and `/api/health` through the public URL
-  - log, control and dead-job retry cells
-  - an end-to-end test with one PDF, one PPTX and one video. It calibrates the thresholds on the calibration split, then sends one chat question.
-  - a backup to `/kaggle/working/study-companion-output.tar.gz`
-- No application logic, prompts, migrations or evaluation data changed. Thresholds, verification level and job fencing work as in the repository; the notebook only installs, configures and starts the stack.
-- Checks in this environment: structural validation only. Checked: valid nbformat 4 JSON; every code cell under a numbered `## N. [REQUIRED|OPTIONAL]` heading, in order; ruff `F,E9` clean on the concatenated cells; no name used before an earlier cell defines it; repository paths, modules, routes, calibration files and `.env` keys exist; no embedded secrets; no Docker.
-- **Not run on Kaggle.** No package install, model download or service start happened here. Real Kaggle execution is pending: NEEDED N5.
+- Tests: `tests/test_devices.py`. The smoke placement tests use a rig that stands in for two GPUs, two Ollama endpoints and nvidia-smi.
+- No real model, GPU or Ollama was used. The library arguments (`devices=` in FlagEmbedding 1.4.2, `device`/`device_index`/`compute_type` in faster-whisper 1.2.1, `PdfFormatOption().pipeline_options.accelerator_options.device` in Docling 2.131.0) were read from the locked wheels, not executed.
 
 ## Taxonomy build failure fix (2026-10-05, uncommitted)
 
