@@ -51,6 +51,9 @@ p.error, p.warn { font-size: 15px; }
 input, select, textarea, button { font: inherit; color: inherit; }
 input, select, textarea { padding: 9px 12px; border: 1px solid var(--rule-strong); background: var(--sheet); border-radius: var(--r-s); font-size: 15px; min-width: 0; }
 input:hover, select:hover, textarea:hover { border-color: var(--muted); }
+/* Native option lists don't inherit a transparent select background, so paint them from the theme. */
+select option { background: var(--sheet); color: var(--ink); }
+select option:disabled { color: var(--muted); }
 textarea { width: 100%; resize: vertical; line-height: 1.5; }
 label { font-size: 15px; }
 label.block { display: block; width: 100%; }
@@ -114,13 +117,13 @@ details.notice summary { font-size: 15px; }
          color: var(--muted); font: 600 13px/22px var(--ui); text-align: center; vertical-align: 3px; letter-spacing: 0; }
 
 /* The highlighter: a marker stroke behind text, slightly ragged at the ends. Used for "selected" and "you are here". */
-.scope-options label.on span, .toggle label.on span, .sidebar nav a.active span, .file-chip.on {
+.scope-options label.on span, .toggle label.on span, .file-chip.on {
   background: linear-gradient(100deg, transparent 0 2px, var(--hl) 3px calc(100% - 3px), transparent calc(100% - 2px));
   background-size: 100% 62%; background-position: 0 75%; background-repeat: no-repeat;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .scope-options label.on span, :root:not([data-theme="light"]) .toggle label.on span,
-  :root:not([data-theme="light"]) .sidebar nav a.active span, :root:not([data-theme="light"]) .file-chip.on { color: var(--ink); background-image: linear-gradient(100deg, transparent 0 2px, rgb(242 213 68 / .32) 3px calc(100% - 3px), transparent calc(100% - 2px)); }
+  :root:not([data-theme="light"]) .file-chip.on { color: var(--ink); background-image: linear-gradient(100deg, transparent 0 2px, rgb(242 213 68 / .32) 3px calc(100% - 3px), transparent calc(100% - 2px)); }
 }
 
 /* ---------- Shell ---------- */
@@ -132,13 +135,15 @@ details.notice summary { font-size: 15px; }
 .brand-mark::after { content: ""; position: absolute; left: 5px; right: -3px; top: 9px; height: 6px; background: var(--hl); }
 .coursebar { --hue: 220; display: flex; align-items: stretch; border: 1px solid var(--rule-strong); border-radius: var(--r-s); background: var(--sheet); overflow: hidden; }
 .coursebar-spine { width: 7px; flex: none; background: hsl(var(--hue) 62% 52%); }
-.coursebar select { border: 0; border-radius: 0; flex: 1; width: 100%; padding: 10px 10px; font-weight: 600; font-size: 14px; background: transparent; }
+.coursebar select { border: 0; border-radius: 0; flex: 1; width: 100%; padding: 10px 10px; font-weight: 600; font-size: 14px; background: var(--sheet); color: var(--ink); cursor: pointer; }
+.coursebar select:focus-visible { outline: none; }
+.coursebar:focus-within { border-color: var(--pen); }
 .sidebar nav { display: flex; flex-direction: column; gap: 14px; }
 .nav-group { display: flex; flex-direction: column; gap: 2px; }
 .nav-label { font-size: 12px; font-weight: 700; color: var(--muted); padding: 0 10px 4px; }
-.sidebar nav a { display: flex; align-items: center; gap: 11px; padding: 8px 10px; border-radius: var(--r-s); color: var(--ink-2); font-size: 15px; text-decoration: none; }
+.sidebar nav a { -webkit-tap-highlight-color: transparent; display: flex; align-items: center; gap: 11px; padding: 8px 10px; border-radius: var(--r-s); color: var(--ink-2); font-size: 15px; text-decoration: none; }
 .sidebar nav a:hover { background: var(--sunk); color: var(--ink); }
-.sidebar nav a.active { color: var(--ink); font-weight: 700; }
+.sidebar nav a.active { color: var(--ink); font-weight: 700; background: var(--pen-soft); box-shadow: inset 3px 0 0 var(--pen); }
 .sidebar nav a.active .icon { color: var(--pen); }
 .account { display: flex; align-items: center; gap: 10px; margin-top: auto; padding: 12px 6px 0; border-top: 1px solid var(--rule); }
 .account-who { display: flex; flex-direction: column; min-width: 0; flex: 1; font-size: 14px; line-height: 1.3; }
