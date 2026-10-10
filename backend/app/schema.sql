@@ -420,6 +420,7 @@ CREATE TABLE public.courses (
     active_taxonomy_version_id integer,
     state_changed_at timestamp with time zone DEFAULT now() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    owner_user_id integer,
     CONSTRAINT courses_check CHECK (((state <> ALL (ARRAY['filling_bank'::public.course_state, 'ready'::public.course_state, 'updating'::public.course_state])) OR (active_taxonomy_version_id IS NOT NULL)))
 );
 
@@ -1186,6 +1187,8 @@ CREATE INDEX content_units_source ON public.content_units USING btree (source_id
 
 CREATE INDEX content_units_tsv ON public.content_units USING gin (tsv);
 
+CREATE INDEX idx_courses_owner ON public.courses USING btree (owner_user_id);
+
 CREATE UNIQUE INDEX idx_students_user ON public.students USING btree (user_id) WHERE (user_id IS NOT NULL);
 
 CREATE UNIQUE INDEX idx_users_username_lower ON public.users USING btree (lower(username));
@@ -1374,6 +1377,9 @@ ALTER TABLE ONLY public.course_events
 
 ALTER TABLE ONLY public.courses
     ADD CONSTRAINT courses_active_taxonomy_version_id_id_fkey FOREIGN KEY (active_taxonomy_version_id, id) REFERENCES public.taxonomy_versions(id, course_id) ON DELETE SET NULL (active_taxonomy_version_id);
+
+ALTER TABLE ONLY public.courses
+    ADD CONSTRAINT courses_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.job_attempts
     ADD CONSTRAINT job_attempts_job_id_fkey FOREIGN KEY (job_id) REFERENCES public.jobs(id) ON DELETE CASCADE;

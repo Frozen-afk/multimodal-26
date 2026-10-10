@@ -385,6 +385,9 @@ def api(stack):
 # Every route except /health, /ready and the /auth/* entry points needs a bearer token. A TestClient entered with `with`
 # is signed in as a fresh user (with its own student profile); `client.act_as(student_id)` switches to the user owning
 # that student (linking a new user to a student made directly in the database), `client.act_as(name=...)` to a new user.
+# Courses belong to one user, but most tests share one library between their learners: the acting user takes over every
+# course when it signs in, and claims courses made directly in the database before each request. test_auth.py checks
+# real isolation with clients that do not go through act_as.
 
 def _act_as(self, student_id: int | None = None, name: str = "tester") -> int:
     from app import auth
@@ -407,10 +410,23 @@ def _act_as(self, student_id: int | None = None, name: str = "tester") -> int:
             else:
                 c.execute("UPDATE students SET user_id = %s WHERE id = %s", (user_id, student_id))
         version = c.execute("SELECT token_version FROM users WHERE id = %s", (user_id,)).fetchone()["token_version"]
+        c.execute("UPDATE courses SET owner_user_id = %s", (user_id,))
     token = auth.create_access_token(user_id, version, st.settings.jwt_secret_key,
                                      st.settings.jwt_access_token_expire_minutes)
     self.headers["Authorization"] = f"Bearer {token}"
+    self.test_user_id = user_id
     return student_id
+
+
+def _claim_unowned_courses(client) -> None:
+    user_id = getattr(client, "test_user_id", None)
+    if user_id is None:
+        return
+    try:
+        with client.app.state.pool.connection() as c:
+            c.execute("UPDATE courses SET owner_user_id = %s WHERE owner_user_id IS NULL", (user_id,))
+    except Exception:   # noqa: BLE001 - a test that broke the database on purpose
+        pass
 
 
 @pytest.fixture(autouse=True)
@@ -427,5 +443,12 @@ def _signed_in_test_clients(monkeypatch):
             pass
         return client
 
+    request = TestClient.request
+
+    def claiming_request(self, *args, **kwargs):
+        _claim_unowned_courses(self)
+        return request(self, *args, **kwargs)
+
     monkeypatch.setattr(TestClient, "__enter__", signed_in_enter)
+    monkeypatch.setattr(TestClient, "request", claiming_request)
     monkeypatch.setattr(TestClient, "act_as", _act_as, raising=False)

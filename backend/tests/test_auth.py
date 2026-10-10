@@ -15,6 +15,9 @@ def anon(dsn, make_settings):
     """A client with no credentials (the autouse sign-in header removed)."""
     with TestClient(app_with_fakes(make_settings(database_url=dsn, login_max_failures=3))) as c:
         del c.headers["Authorization"]
+        c.test_user_id = None   # no shared-library plumbing: real per-user isolation
+        with c.app.state.pool.connection() as db:
+            db.execute("DELETE FROM users")   # nor the auto-signed-in user: tests here start with no accounts
         yield c
 
 
@@ -135,3 +138,42 @@ def test_a_user_cannot_touch_another_users_learner_data(anon):
     assert anon.post("/chat", json={"course_id": cid, "message": "hi", "student_id": sa}, headers=hb).status_code == 404
     assert anon.get(f"/courses/{cid}/graph", params={"student_id": sa}, headers=hb).status_code == 404
 
+
+def test_courses_belong_to_their_creator(anon, conn):
+    ha, hb = bearer(register(anon, "alice")), bearer(register(anon, "bobby"))
+    sb = anon.get("/students/me", headers=hb).json()["id"]
+    cid = anon.post("/courses", json={"name": "Alice's"}, headers=ha).json()["id"]
+    assert [c["id"] for c in anon.get("/courses", headers=ha).json()] == [cid]
+    assert anon.get("/courses", headers=hb).json() == []
+    for method, path, kw in [
+        ("get", f"/courses/{cid}", {}), ("patch", f"/courses/{cid}", {"json": {"name": "mine"}}),
+        ("delete", f"/courses/{cid}", {}), ("post", f"/courses/{cid}/archive", {}),
+        ("get", f"/courses/{cid}/taxonomy", {}), ("get", f"/courses/{cid}/graph", {}),
+        ("post", f"/courses/{cid}/rebuild-taxonomy", {}),
+        ("post", f"/courses/{cid}/sources", {"files": {"file": ("a.pdf", b"%PDF-1.4", "application/pdf")}}),
+        ("post", "/chat", {"json": {"course_id": cid, "message": "hi"}}),
+        ("post", "/assessments", {"json": {"student_id": sb, "course_id": cid, "kind": "quiz", "n": 1}}),
+        ("get", f"/students/{sb}/dashboard", {"params": {"course_id": cid}}),
+        ("get", f"/students/{sb}/flashcards", {"params": {"course_id": cid}}),
+        ("post", f"/students/{sb}/intake", {"json": {"course_id": cid, "self_ratings": {}}}),
+    ]:
+        r = getattr(anon, method)(path, headers=hb, **kw)
+        assert r.status_code == 404, (method, path, r.status_code, r.text)
+    assert anon.get(f"/courses/{cid}", headers=ha).json()["name"] == "Alice's"   # untouched
+    # sources, units and jobs of another user's course are as missing as nonexistent ones
+    src = conn.execute("INSERT INTO sources (course_id, kind, filename, path, sha256, bytes)"
+                       " VALUES (%s, 'pdf', 'a.pdf', 'x', 'h', 1)"
+                       " RETURNING id", (cid,)).fetchone()["id"]
+    conn.commit()
+    assert anon.get(f"/sources/{src}/file", headers=hb).json() == {"detail": "source not found"}
+    assert anon.get("/sources/999999/file", headers=hb).json() == {"detail": "source not found"}
+    assert anon.get(f"/sources/{src}/file", headers=ha).json() == {"detail": "file not found"}   # owner gets past the check
+
+
+def test_first_account_inherits_courses_made_before_accounts(anon, conn):
+    legacy = conn.execute("INSERT INTO courses (name) VALUES ('old') RETURNING id").fetchone()["id"]
+    conn.commit()
+    first = register(anon, "first")
+    assert [c["id"] for c in anon.get("/courses", headers=bearer(first)).json()] == [legacy]
+    second = register(anon, "second")
+    assert anon.get("/courses", headers=bearer(second)).json() == []

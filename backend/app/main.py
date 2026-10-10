@@ -272,6 +272,8 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         version = await run_in_threadpool(auth.token_version, request.app.state.pool, payload["sub"])
         if version is None or payload.get("ver") != version:   # signed out everywhere, or the user is gone
             return _unauthorized("session revoked")
+        if missing := await run_in_threadpool(auth.path_access, request.app.state.pool, path, payload["sub"]):
+            return JSONResponse({"detail": missing}, status_code=404)
         request.state.user_id = payload["sub"]
         return await call_next(request)
 
@@ -401,6 +403,11 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         return conn.execute("SELECT 1 FROM chat_messages WHERE answer_id = %s AND student_id = %s",
                             (answer_id, auth.current_student_id(conn, request))).fetchone() is not None
 
+    def _own_course(conn, request: Request, course_id: int) -> None:
+        """For a course named in a body or query (path ids are checked by the auth middleware)."""
+        if not auth.owns_course(conn, auth.current_user_id(request), course_id):
+            raise courses.CourseNotFound(course_id)
+
     def _own_student(conn, request: Request, student_id: int | None) -> int:
         """The caller's student id; another learner's id is reported as missing (no existence oracle)."""
         own = auth.current_student_id(conn, request)
@@ -432,7 +439,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     @app.get("/courses")
     def list_courses(request: Request) -> list[CourseSummary]:
         with request.app.state.pool.connection() as conn:
-            return courses.list_courses(conn)
+            return courses.list_courses(conn, auth.current_user_id(request))
 
     @app.post("/courses", status_code=201)
     def create_course(body: CreateCourse, request: Request) -> CourseOut:
@@ -440,7 +447,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         if not name:
             raise HTTPException(422, "Course name cannot be empty")
         with request.app.state.pool.connection() as conn:
-            row = courses.create_course(conn, name)
+            row = courses.create_course(conn, name, auth.current_user_id(request))
             return courses.course_out(conn, row["id"])
 
     @app.get("/courses/{course_id}")
@@ -624,6 +631,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     def chat(body: ChatRequest, request: Request) -> Answer:
         with request.app.state.pool.connection() as conn:
             student_id = _own_student(conn, request, body.student_id)
+            _own_course(conn, request, body.course_id)
             answer = tutor.chat_turn(conn, request.app.state.models, request.app.state.settings, body.course_id,
                                      body.message, body.scope, student_id)
             settings = request.app.state.settings
@@ -688,7 +696,9 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                           daily_minutes: int = Query(60, ge=dashboard.MIN_MINUTES, le=dashboard.MAX_MINUTES)) -> Dashboard:
         st = request.app.state
         with st.pool.connection() as conn:
-            return dashboard.dashboard(conn, st.settings, _own_student(conn, request, student_id), course_id, daily_minutes)
+            sid = _own_student(conn, request, student_id)
+            _own_course(conn, request, course_id)
+            return dashboard.dashboard(conn, st.settings, sid, course_id, daily_minutes)
 
     @app.get("/students/{student_id}/flashcards")
     def student_flashcards(student_id: int, course_id: int, request: Request, concept_ids: list[int] = Query([]),
@@ -696,15 +706,18 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                            ) -> list[Flashcard]:
         st = request.app.state
         with st.pool.connection() as conn:
-            return flashcards.flashcards(conn, st.settings, _own_student(conn, request, student_id), course_id,
+            sid = _own_student(conn, request, student_id)
+            _own_course(conn, request, course_id)
+            return flashcards.flashcards(conn, st.settings, sid, course_id,
                                          {k: v for k, v in (("concept_ids", concept_ids), ("topic_ids", topic_ids)) if v}, limit)
 
     @app.post("/students/{student_id}/intake")
     def student_intake(student_id: int, body: IntakeIn, request: Request) -> dict:
         st = request.app.state
         with st.pool.connection() as conn:
-            n = students.intake(conn, st.settings, _own_student(conn, request, student_id), body.course_id,
-                                body.self_ratings)
+            sid = _own_student(conn, request, student_id)
+            _own_course(conn, request, body.course_id)
+            n = students.intake(conn, st.settings, sid, body.course_id, body.self_ratings)
         return {"ok": True, "concepts_rated": n}
 
     @app.post("/assessments", status_code=201)
@@ -712,7 +725,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         st = request.app.state
         with st.pool.connection() as conn:
             _own_student(conn, request, body.student_id)
-            courses.get_course(conn, body.course_id)
+            _own_course(conn, request, body.course_id)
             aid, attempts = selection.create_assessment(conn, st.models, st.settings, body.student_id, body.course_id,
                                                         body.kind, body.scope, body.n, body.types)
             version = conn.execute(

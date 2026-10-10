@@ -163,6 +163,9 @@ def register_user(conn: psycopg.Connection, username: str, password: str, displa
         "INSERT INTO students (name, goals, exam_date, language, user_id) VALUES (%s, '', NULL, 'en', %s) RETURNING id",
         (user["display_name"], user["id"]),
     ).fetchone()
+    # The first account on an install inherits the courses made before accounts existed (migration 0011).
+    conn.execute("UPDATE courses SET owner_user_id = %s WHERE owner_user_id IS NULL"
+                 " AND (SELECT count(*) FROM users) = 1", (user["id"],))
     return {**user, "student_id": student["id"]}
 
 
@@ -188,6 +191,34 @@ def get_user_by_id(conn: psycopg.Connection, user_id: int) -> dict:
     if row is None:
         raise AuthError("user not found")
     return row
+
+
+# Resources addressed by id in the path, and the query giving the owner of the course each belongs to.
+OWNED_PATHS: list[tuple[re.Pattern, str, str]] = [
+    (re.compile(r"^/courses/(\d+)(?:/|$)"), "course not found", "SELECT owner_user_id FROM courses WHERE id = %s"),
+    (re.compile(r"^/sources/(\d+)(?:/|$)"), "source not found",
+     "SELECT c.owner_user_id FROM sources s JOIN courses c ON c.id = s.course_id WHERE s.id = %s"),
+    (re.compile(r"^/units/(\d+)(?:/|$)"), "unit not found",
+     "SELECT c.owner_user_id FROM content_units u JOIN courses c ON c.id = u.course_id WHERE u.id = %s"),
+    (re.compile(r"^/jobs/(\d+)(?:/|$)"), "job not found",
+     "SELECT c.owner_user_id FROM jobs j JOIN courses c ON c.id = j.course_id WHERE j.id = %s"),
+]
+
+
+def path_access(pool, path: str, user_id: int) -> str | None:
+    """None when the user may address the resource in `path` (or the path names none); else the 404 detail.
+    Another user's resource and a missing one answer the same, so ids reveal nothing."""
+    for pattern, missing, query in OWNED_PATHS:
+        if m := pattern.match(path):
+            with pool.connection() as conn:
+                row = conn.execute(query, (int(m.group(1)),)).fetchone()
+            return None if row is not None and row["owner_user_id"] == user_id else missing
+    return None
+
+
+def owns_course(conn: psycopg.Connection, user_id: int, course_id: int) -> bool:
+    row = conn.execute("SELECT owner_user_id FROM courses WHERE id = %s", (course_id,)).fetchone()
+    return row is not None and row["owner_user_id"] == user_id
 
 
 def token_version(pool, user_id: int) -> int | None:

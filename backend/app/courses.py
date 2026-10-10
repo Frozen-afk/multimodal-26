@@ -38,13 +38,15 @@ class CourseBusy(CourseError):
     """A running job could still write course data."""
 
 
-def create_course(conn: psycopg.Connection, name: str) -> dict:
-    return conn.execute("INSERT INTO courses (name) VALUES (%s) RETURNING *", (name,)).fetchone()
+def create_course(conn: psycopg.Connection, name: str, owner_user_id: int | None = None) -> dict:
+    return conn.execute("INSERT INTO courses (name, owner_user_id) VALUES (%s, %s) RETURNING *",
+                        (name, owner_user_id)).fetchone()
 
 
-def list_courses(conn: psycopg.Connection) -> list[CourseSummary]:
-    """Every course, newest first."""
-    return [CourseSummary(**r) for r in conn.execute("SELECT id, name, state FROM courses ORDER BY id DESC").fetchall()]
+def list_courses(conn: psycopg.Connection, owner_user_id: int) -> list[CourseSummary]:
+    """The user's courses, newest first."""
+    return [CourseSummary(**r) for r in conn.execute(
+        "SELECT id, name, state FROM courses WHERE owner_user_id = %s ORDER BY id DESC", (owner_user_id,)).fetchall()]
 
 
 def get_course(conn: psycopg.Connection, course_id: int, *, lock: bool = False) -> dict:

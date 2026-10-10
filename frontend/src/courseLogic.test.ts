@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, type CourseSummary } from "./api";
-import { courseLabel, isCourseGone, loadCourse, reconcile, saveCourse } from "./courseLogic";
+import { courseKey, courseLabel, isCourseGone, loadCourse, reconcile, saveCourse } from "./courseLogic";
 
 const c = (id: number, name = `c${id}`): CourseSummary => ({ id, name, state: "created" });
 
@@ -92,3 +92,14 @@ describe("storage trouble", () => {
 });
 
 it("labels with name, id and state", () => expect(courseLabel(c(2, "ML"))).toBe("ML (#2, created)"));
+
+describe("one browser, several accounts", () => {
+  it("keeps each account's course choice apart", () => {
+    const store = memory();
+    saveCourse(3, store, courseKey(1));
+    saveCourse(9, store, courseKey(2));
+    expect(loadCourse(store, courseKey(1))).toBe(3);
+    expect(loadCourse(store, courseKey(2))).toBe(9);
+    expect(loadCourse(store, courseKey(7))).toBeNull();
+  });
+});
