@@ -594,6 +594,7 @@ def test_rebuild_after_a_new_source_creates_version_2_and_carries_the_student(tx
     old = client.get(f"/courses/{cid}/taxonomy", params={"version": 1}).json()
     assert old["version"] == 1 and not old["active"] and old["migrations"] == []
     assert client.get(f"/courses/{cid}/taxonomy", params={"version": 9}).status_code == 404
+    client.act_as(student)
     g = client.get(f"/courses/{cid}/graph", params={"student_id": student}).json()
     node = next(n for n in g["nodes"] if n["name"] == "gradient descent")
     assert g["version"] == 2 and node["mastery"] == pytest.approx(0.690, abs=0.001) and node["confidence"] == pytest.approx(0.7)

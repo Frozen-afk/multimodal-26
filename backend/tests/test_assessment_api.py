@@ -18,9 +18,11 @@ def api(bankc):
 
 
 def student(api, name="Asha", **kw):
-    r = api.post("/students", json={"name": name, "goals": "pass the exam", "language": "en", **kw})
-    assert r.status_code == 201, r.text
-    return r.json()["id"]
+    """A new user (and learner profile); the client acts as it from now on."""
+    sid = api.act_as(name=name)
+    r = api.patch(f"/students/{sid}", json={"goals": "pass the exam", "language": "en", **kw})
+    assert r.status_code == 200, r.text
+    return sid
 
 
 def body_for(conn, attempt_id, correct=True, distractor=None):
@@ -39,12 +41,14 @@ def body_for(conn, attempt_id, correct=True, distractor=None):
 
 
 def start(api, sid, cid, kind="quiz", n=4, **kw):
+    api.act_as(sid)
     r = api.post("/assessments", json={"student_id": sid, "course_id": cid, "kind": kind, "n": n, **kw})
     assert r.status_code == 201, r.text
     return r.json()
 
 
 def mastery(api, cid, sid):
+    api.act_as(sid)
     return {n["name"]: n["mastery"] for n in api.get(f"/courses/{cid}/graph", params={"student_id": sid}).json()["nodes"]}
 
 
@@ -53,9 +57,10 @@ def mastery(api, cid, sid):
 def test_create_list_and_validate_students(api):
     sid = student(api, exam_date="2026-12-01", language="hi")
     assert api.get("/students").json() == [{"id": sid, "name": "Asha", "goals": "pass the exam", "exam_date": "2026-12-01", "language": "hi"}]
-    assert api.post("/students", json={"name": ""}).status_code == 422
-    assert api.post("/students", json={"name": "x", "language": "fr"}).status_code == 422
-    assert api.post("/students", json={"name": "x", "exam_date": "soon"}).status_code == 422
+    assert api.get("/students/me").json()["id"] == sid
+    assert api.patch(f"/students/{sid}", json={"language": "fr"}).status_code == 422
+    assert api.patch(f"/students/{sid}", json={"exam_date": "soon"}).status_code == 422
+    assert api.post("/students", json={"name": "x"}).status_code == 405   # profiles come from registration
 
 
 def test_intake_turns_topic_self_ratings_into_priors_and_events(api, bankc, conn):
@@ -122,6 +127,14 @@ def test_quiz_answer_cycle_and_error_codes(api, bankc, conn):
         assert api.post("/assessments", json={"student_id": sid, "course_id": bankc.cid, "kind": "quiz", "n": 2, "scope": bad}).status_code == 422
     assert api.post(f"/attempts/{a1}", content='{"value": NaN}', headers={"content-type": "application/json"}).status_code == 422
     assert api.get("/assessments/999999/report").status_code == 404
+    # another user sees neither the assessment nor its attempts
+    assert api.get(f"/assessments/{quiz['id']}/report").status_code == 200
+    other = student(api, "Other")
+    assert api.get(f"/assessments/{quiz['id']}/report").status_code == 404
+    assert api.post(f"/attempts/{a1}", json=body_for(conn, a1, True)).status_code == 404
+    assert api.post("/assessments", json={"student_id": sid, "course_id": bankc.cid, "kind": "quiz", "n": 2}).status_code == 404
+    api.act_as(sid)
+    assert other != sid
     conn.execute("INSERT INTO course_events (course_id, from_state, to_state, reason) VALUES (%s, 'ready', 'archived', 't')", (bankc.cid,))
     conn.commit()
     assert api.post("/assessments", json={"student_id": sid, "course_id": bankc.cid, "kind": "quiz", "n": 2}).status_code == 409
@@ -141,6 +154,7 @@ def test_course_that_is_still_filling_its_bank_cannot_assess(stack, seed, conn):
     assert conn.execute("SELECT state FROM courses WHERE id = %s", (cid,)).fetchone()["state"] == "filling_bank"
     sid = new_student(conn)
     with TestClient(create_app(stack.settings, stack.factory)) as c:
+        c.act_as(sid)
         assert c.post("/assessments", json={"student_id": sid, "course_id": cid, "kind": "quiz", "n": 2}).status_code == 409
         ans = c.post("/chat", json={"course_id": cid, "message": "What is gradient descent?", "student_id": sid}).json()
         assert not ans["refused"] and ans["micro_check"] is None                # chat works while filling, no micro-check

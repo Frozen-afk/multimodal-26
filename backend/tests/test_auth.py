@@ -1,0 +1,137 @@
+"""Registration, login, token refresh and revocation, rate limiting, and per-user access to learner data."""
+
+import pytest
+from fastapi.testclient import TestClient
+from test_main import app_with_fakes
+
+from app import auth
+
+XHR = {"X-Requested-With": "XMLHttpRequest"}
+PASSWORD = "correct-horse-1"
+
+
+@pytest.fixture
+def anon(dsn, make_settings):
+    """A client with no credentials (the autouse sign-in header removed)."""
+    with TestClient(app_with_fakes(make_settings(database_url=dsn, login_max_failures=3))) as c:
+        del c.headers["Authorization"]
+        yield c
+
+
+def register(c, username="asha", password=PASSWORD, **kw):
+    return c.post("/auth/register", json={"username": username, "password": password, "confirm_password": password,
+                                          "display_name": "Asha", **kw})
+
+
+def bearer(r):
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+def test_register_login_me_and_profile(anon):
+    r = register(anon)
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["token_type"] == "bearer" and body["expires_in"] == 30 * 60
+    assert body["user"]["username"] == "asha" and body["user"]["student_id"]
+    cookies = r.headers.get_list("set-cookie")
+    assert any(c.startswith("refresh_token=") and "HttpOnly" in c and "Path=/auth" in c and "SameSite=strict" in c
+               for c in cookies)
+    assert r.headers["cache-control"] == "no-store"
+    me = anon.get("/auth/me", headers=bearer(r))
+    assert me.json() == body["user"]
+    assert anon.get("/students/me", headers=bearer(r)).json()["id"] == body["user"]["student_id"]
+    login = anon.post("/auth/login", json={"username": "ASHA", "password": PASSWORD})   # usernames ignore case
+    assert login.status_code == 200 and login.json()["user"]["id"] == body["user"]["id"]
+
+
+@pytest.mark.parametrize("override, detail", [
+    ({"password": "short1"}, None),
+    ({"password": "onlyletters"}, "letter and one digit"),
+    ({"password": "x1" * 40}, "72 bytes"),
+    ({"password": "asha12345", "username": "asha12345"}, "must not be the username"),
+    ({"username": "a b"}, None),
+    ({"display_name": "   "}, None),
+])
+def test_register_rejects_weak_or_malformed_input(anon, override, detail):
+    pw = override.pop("password", PASSWORD)
+    r = register(anon, password=pw, **override)
+    assert r.status_code == 422, r.text
+    if detail:
+        assert detail in r.json()["detail"]
+
+
+def test_register_rejects_mismatch_and_duplicate(anon):
+    r = anon.post("/auth/register", json={"username": "bo", "password": PASSWORD, "confirm_password": PASSWORD + "x",
+                                          "display_name": "B"})
+    assert r.status_code == 422
+    assert register(anon).status_code == 201
+    dup = register(anon, username="ASHA")
+    assert dup.status_code == 409 and dup.json()["detail"] == "username is already taken"
+
+
+def test_wrong_password_and_unknown_user_look_the_same_then_rate_limit(anon):
+    register(anon)
+    wrong = anon.post("/auth/login", json={"username": "asha", "password": "nope-12345"})
+    unknown = anon.post("/auth/login", json={"username": "ghost", "password": "nope-12345"})
+    assert wrong.status_code == unknown.status_code == 401 and wrong.json() == unknown.json()
+    anon.post("/auth/login", json={"username": "asha", "password": "nope-12345"})
+    anon.post("/auth/login", json={"username": "asha", "password": "nope-12345"})
+    blocked = anon.post("/auth/login", json={"username": "asha", "password": PASSWORD})   # even the right password
+    assert blocked.status_code == 429 and int(blocked.headers["retry-after"]) > 0
+
+
+def test_protected_routes_need_a_valid_access_token(anon, make_settings):
+    assert anon.get("/health").status_code == 200
+    assert anon.get("/courses").status_code == 401
+    assert anon.get("/auth/me").status_code == 401
+    assert anon.get("/courses", headers={"Authorization": "Bearer junk"}).status_code == 401
+    r = register(anon)
+    refresh = r.cookies.get("refresh_token") or anon.cookies.get("refresh_token", path="/auth")
+    assert anon.get("/courses", headers={"Authorization": f"Bearer {refresh}"}).status_code == 401   # wrong type
+    s = anon.app.state.settings
+    expired = auth.create_access_token(r.json()["user"]["id"], 0, s.jwt_secret_key, -1)
+    assert anon.get("/courses", headers={"Authorization": f"Bearer {expired}"}).json()["detail"] == "token expired"
+    forged = auth.create_access_token(r.json()["user"]["id"], 0, "x" * 40, 5)
+    assert anon.get("/courses", headers={"Authorization": f"Bearer {forged}"}).status_code == 401
+    assert anon.get("/courses", headers=bearer(r)).status_code == 200
+
+
+def test_the_access_cookie_only_opens_media_reads(anon):
+    register(anon)
+    assert anon.cookies.get("access_token")
+    assert anon.get("/courses").status_code == 401                          # the cookie is not a bearer token
+    assert anon.get("/units/999999/image").status_code == 404               # authenticated, just missing
+    assert anon.get("/sources/999999/file").status_code == 404
+
+
+def test_refresh_rotates_and_logout_revokes_every_session(anon):
+    first = register(anon)
+    old_refresh = anon.cookies.get("refresh_token", path="/auth")
+    assert anon.post("/auth/refresh").status_code == 403                    # CSRF guard: header required
+    r = anon.post("/auth/refresh", headers=XHR)
+    assert r.status_code == 200 and anon.get("/courses", headers=bearer(r)).status_code == 200
+    assert anon.post("/auth/logout", headers=XHR).json() == {"ok": True}
+    assert anon.post("/auth/refresh", headers=XHR).status_code == 401      # cookie cleared
+    anon.cookies.set("refresh_token", old_refresh, path="/auth")            # a stolen copy is revoked too
+    gone = anon.post("/auth/refresh", headers=XHR)
+    assert gone.status_code == 401 and gone.json()["detail"] == "session revoked"
+    revoked = anon.get("/courses", headers=bearer(first))                  # and so is an unexpired access token
+    assert revoked.status_code == 401 and revoked.json()["detail"] == "session revoked"
+
+
+def test_a_user_cannot_touch_another_users_learner_data(anon):
+    a, b = register(anon, "alice"), register(anon, "bobby")
+    sa, sb = a.json()["user"]["student_id"], b.json()["user"]["student_id"]
+    hb = bearer(b)
+    assert anon.get("/students", headers=hb).json() == [anon.get("/students/me", headers=hb).json()]
+    assert anon.patch(f"/students/{sa}", json={"goals": "x"}, headers=hb).status_code == 404
+    assert anon.patch(f"/students/{sb}", json={"goals": "mine"}, headers=hb).json()["goals"] == "mine"
+    cid = anon.post("/courses", json={"name": "c"}, headers=hb).json()["id"]
+    assert anon.get(f"/students/{sa}/dashboard", params={"course_id": cid}, headers=hb).status_code == 404
+    assert anon.get(f"/students/{sa}/flashcards", params={"course_id": cid}, headers=hb).status_code == 404
+    assert anon.post(f"/students/{sa}/intake", json={"course_id": cid, "self_ratings": {}}, headers=hb).status_code == 404
+    assert anon.post("/assessments", json={"student_id": sa, "course_id": cid, "kind": "quiz", "n": 1},
+                     headers=hb).status_code == 404
+    assert anon.post("/chat", json={"course_id": cid, "message": "hi", "student_id": sa}, headers=hb).status_code == 404
+    assert anon.get(f"/courses/{cid}/graph", params={"student_id": sa}, headers=hb).status_code == 404
+

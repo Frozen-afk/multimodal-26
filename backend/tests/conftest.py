@@ -379,3 +379,53 @@ def api(stack):
         c.up = lambda data, name, cid=None: c.post(f"/courses/{cid or c.cid}/sources",
                                                     files={"file": (name, io.BytesIO(data), "application/octet-stream")})
         yield c
+
+
+# --- authenticated API clients -------------------------------------------------------------------------------------------
+# Every route except /health, /ready and the /auth/* entry points needs a bearer token. A TestClient entered with `with`
+# is signed in as a fresh user (with its own student profile); `client.act_as(student_id)` switches to the user owning
+# that student (linking a new user to a student made directly in the database), `client.act_as(name=...)` to a new user.
+
+def _act_as(self, student_id: int | None = None, name: str = "tester") -> int:
+    from app import auth
+
+    st = self.app.state
+    with st.pool.connection() as c:
+        if student_id is None:
+            user_id = None
+        else:
+            row = c.execute("SELECT user_id FROM students WHERE id = %s", (student_id,)).fetchone()
+            assert row is not None, f"no student {student_id}"
+            user_id = row["user_id"]
+        if user_id is None:
+            user_id = c.execute(   # the hash is never checked: tests sign in by minting a token
+                "INSERT INTO users (username, password_hash, display_name) VALUES (%s, '!', %s) RETURNING id",
+                (f"u_{uuid.uuid4().hex[:12]}", name)).fetchone()["id"]
+            if student_id is None:
+                student_id = c.execute("INSERT INTO students (name, user_id) VALUES (%s, %s) RETURNING id",
+                                       (name, user_id)).fetchone()["id"]
+            else:
+                c.execute("UPDATE students SET user_id = %s WHERE id = %s", (user_id, student_id))
+        version = c.execute("SELECT token_version FROM users WHERE id = %s", (user_id,)).fetchone()["token_version"]
+    token = auth.create_access_token(user_id, version, st.settings.jwt_secret_key,
+                                     st.settings.jwt_access_token_expire_minutes)
+    self.headers["Authorization"] = f"Bearer {token}"
+    return student_id
+
+
+@pytest.fixture(autouse=True)
+def _signed_in_test_clients(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    enter = TestClient.__enter__
+
+    def signed_in_enter(self):
+        client = enter(self)
+        try:
+            client.student_id = client.act_as()
+        except Exception:   # noqa: BLE001 - a test of an unreachable/unmigrated database signs in nowhere
+            pass
+        return client
+
+    monkeypatch.setattr(TestClient, "__enter__", signed_in_enter)
+    monkeypatch.setattr(TestClient, "act_as", _act_as, raising=False)

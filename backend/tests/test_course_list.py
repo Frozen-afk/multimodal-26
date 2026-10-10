@@ -16,8 +16,8 @@ def test_fresh_empty_database_lists_nothing(empty_dsn, make_settings):
 
 def test_default_practice_profile_is_stable(empty_dsn, make_settings):
     with client(make_settings(database_url=empty_dsn)) as c:
-        first = c.post("/students/default")
-        second = c.post("/students/default")
+        first = c.get("/students/me")
+        second = c.get("/students/me")
         assert first.status_code == second.status_code == 200
         assert first.json()["id"] == second.json()["id"]
 

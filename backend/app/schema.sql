@@ -808,6 +808,7 @@ CREATE TABLE public.students (
     exam_date date,
     language text DEFAULT 'en'::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    user_id integer,
     CONSTRAINT students_language_check CHECK ((language = ANY (ARRAY['en'::text, 'hi'::text])))
 );
 
@@ -905,6 +906,25 @@ CREATE TABLE public.unit_tagging (
     CONSTRAINT unit_tagging_status_check CHECK ((status = ANY (ARRAY['tagged'::text, 'untagged'::text, 'needs_review'::text])))
 );
 
+CREATE TABLE public.users (
+    id integer NOT NULL,
+    username text NOT NULL,
+    password_hash text NOT NULL,
+    display_name text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    token_version integer DEFAULT 0 NOT NULL
+);
+
+CREATE SEQUENCE public.users_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+ALTER SEQUENCE public.users_id_seq OWNED BY public.users.id;
+
 CREATE TABLE public.verifications (
     id integer NOT NULL,
     target_kind text NOT NULL,
@@ -982,6 +1002,8 @@ ALTER TABLE ONLY public.students ALTER COLUMN id SET DEFAULT nextval('public.stu
 ALTER TABLE ONLY public.taxonomy_versions ALTER COLUMN id SET DEFAULT nextval('public.taxonomy_versions_id_seq'::regclass);
 
 ALTER TABLE ONLY public.thresholds ALTER COLUMN id SET DEFAULT nextval('public.thresholds_id_seq'::regclass);
+
+ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_id_seq'::regclass);
 
 ALTER TABLE ONLY public.verifications ALTER COLUMN id SET DEFAULT nextval('public.verifications_id_seq'::regclass);
 
@@ -1141,6 +1163,12 @@ ALTER TABLE ONLY public.unit_links
 ALTER TABLE ONLY public.unit_tagging
     ADD CONSTRAINT unit_tagging_pkey PRIMARY KEY (unit_id, taxonomy_version_id);
 
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT users_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT users_username_key UNIQUE (username);
+
 ALTER TABLE ONLY public.verifications
     ADD CONSTRAINT verifications_pkey PRIMARY KEY (id);
 
@@ -1157,6 +1185,10 @@ CREATE INDEX content_units_emb ON public.content_units USING hnsw (embedding pub
 CREATE INDEX content_units_source ON public.content_units USING btree (source_id, order_idx);
 
 CREATE INDEX content_units_tsv ON public.content_units USING gin (tsv);
+
+CREATE UNIQUE INDEX idx_students_user ON public.students USING btree (user_id) WHERE (user_id IS NOT NULL);
+
+CREATE UNIQUE INDEX idx_users_username_lower ON public.users USING btree (lower(username));
 
 CREATE INDEX jobs_claimable ON public.jobs USING btree (priority DESC, run_after) WHERE (status = 'queued'::text);
 
@@ -1465,6 +1497,9 @@ ALTER TABLE ONLY public.student_concepts
 
 ALTER TABLE ONLY public.student_concepts
     ADD CONSTRAINT student_concepts_student_id_fkey FOREIGN KEY (student_id) REFERENCES public.students(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.students
+    ADD CONSTRAINT students_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.taxonomy_versions
     ADD CONSTRAINT taxonomy_versions_course_id_fkey FOREIGN KEY (course_id) REFERENCES public.courses(id) ON DELETE CASCADE;

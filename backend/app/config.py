@@ -7,6 +7,7 @@ Thresholds are not configured here: they are calibrated per model and stored in
 the `thresholds` table. The values below are provisional fallbacks only.
 """
 
+import secrets
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
@@ -77,10 +78,14 @@ class Settings(BaseSettings):
     database_url: str
     data_dir: str = "./data"
 
-    # Auth
-    jwt_secret_key: str = "change-me-in-production-use-a-long-random-string"
+    # Auth. Leave JWT_SECRET_KEY unset only for local development: a random per-process secret is then used, so
+    # sessions end on restart and multiple workers cannot share them. Set COOKIE_SECURE=true when served over HTTPS.
+    jwt_secret_key: str = ""
     jwt_access_token_expire_minutes: int = 30
     jwt_refresh_token_expire_days: int = 7
+    cookie_secure: bool = False
+    login_max_failures: int = 10
+    login_window_seconds: int = 900
 
     # One endpoint serves all LLM/VLM roles. `ollama`: native /api/chat (LLM_BASE_URL may keep its /v1 suffix, which is
     # used for the model list and embeddings). `openai`: any OpenAI-compatible server (vLLM, hosted).
@@ -181,8 +186,22 @@ class Settings(BaseSettings):
         """Conditions that make results untrustworthy: shown in /ready, the logs and evaluation provenance."""
         return [PROVISIONAL_WARNING] if self.allow_provisional_thresholds else []
 
+    @property
+    def ephemeral_jwt_secret(self) -> bool:
+        """JWT_SECRET_KEY was unset: a random per-process secret signs tokens (development only)."""
+        return self._ephemeral_jwt_secret
+
+    _ephemeral_jwt_secret: bool = False
+
     @model_validator(mode="after")
     def _check(self) -> "Settings":
+        if not self.jwt_secret_key:
+            self.jwt_secret_key, self._ephemeral_jwt_secret = secrets.token_urlsafe(64), True
+        elif self.jwt_secret_key == "change-me-in-production-use-a-long-random-string" or len(self.jwt_secret_key) < 32:
+            raise ValueError("JWT_SECRET_KEY must be a random string of at least 32 characters "
+                             "(python -c 'import secrets; print(secrets.token_urlsafe(64))')")
+        if self.jwt_access_token_expire_minutes < 1 or self.jwt_refresh_token_expire_days < 1:
+            raise ValueError("JWT token lifetimes must be positive")
         if bool(self.image_base_url) != bool(self.image_model):
             raise ValueError("IMAGE_BASE_URL and IMAGE_MODEL must be set together")
         if self.image_base_url:
