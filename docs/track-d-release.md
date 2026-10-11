@@ -85,6 +85,11 @@ The template never marks a case reviewed. Check and edit each reference answer, 
 that the off-material queries really are outside the course. Only after review set `human_reviewed` to true and
 `reviewed_by` to the actual reviewer's name on each JSONL row. Then, using the separate evaluation environment:
 
+For an easier terminal review, run `python eval/review_dataset.py --dataset data/benchmark/ml-team-review.jsonl
+--reviewer "Your name"` (on one line). It shows each unreviewed case and its locations, records a review only after
+you type `REVIEWED`, allows a corrected reference, and saves after every case with an original-file backup.
+Use `SKIP` when the evidence has not been checked or locations need editing, and `QUIT` to continue later.
+
 ```sh
 "$eval_python" -u eval/pilot_ragas.py --course-id 7 --dataset data/benchmark/ml-team-review.jsonl
 ```
