@@ -3,12 +3,11 @@ no repeats, prerequisite checks, micro-checks, taxonomy-version isolation, atomi
 Models are the deterministic fakes; the rules and the bookkeeping are what is checked."""
 
 import pytest
+from app import learner
+from app.main import create_app
 from conftest import concept_id, new_student, run_pipeline
 from fastapi.testclient import TestClient
 from test_e2e import drain, gold_terms, upload
-
-from app import learner
-from app.main import create_app
 
 
 @pytest.fixture
@@ -262,11 +261,50 @@ def test_chat_answer_carries_a_micro_check_and_records_exposure(api, bankc, conn
     assert learner.replay_mismatches(conn, sid) == []
 
 
+def test_chat_does_not_generate_optional_questions_when_verified_bank_is_empty(api, bankc, conn, monkeypatch):
+    from app.assessment import bank
+
+    conn.execute("UPDATE questions SET status = 'retired' WHERE course_id = %s", (bankc.cid,))
+    conn.commit()
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("an optional micro-check must not add generation to chat latency")
+
+    monkeypatch.setattr(bank, "generate_one", unexpected)
+    result = api.post("/chat", json={"course_id": bankc.cid, "message": "What is gradient descent?"})
+    assert result.status_code == 200 and result.json()["citations"]
+    assert result.json()["micro_check"] is None
+    saved = conn.execute("SELECT latency_ms FROM answers WHERE id = %s", (result.json()["answer_id"],)).fetchone()
+    assert saved["latency_ms"] is not None and saved["latency_ms"] >= 0
+
+
 def test_refused_answer_has_no_micro_check_and_no_learner_event(api, bankc, conn):
     sid = student(api)
     ans = api.post("/chat", json={"course_id": bankc.cid, "student_id": sid, "message": "Who won the 1966 FIFA World Cup?"}).json()
     assert ans["refused"] and ans["micro_check"] is None
     assert conn.execute("SELECT count(*) AS n FROM learner_events WHERE student_id = %s", (sid,)).fetchone()["n"] == 0
+
+
+def test_saved_feedback_restores_without_regrading_or_exposing_unanswered_keys(api, bankc, conn):
+    sid = student(api)
+    question = start(api, sid, bankc.cid, n=1, types=["mcq"])["questions"][0]
+    attempt = question["attempt_id"]
+    assert api.get(f"/attempts/{attempt}/feedback").json() == {"graded": None, "response": None}
+    response = body_for(conn, attempt, True)
+    sent = api.post(f"/attempts/{attempt}", json=response).json()
+    events = conn.execute("SELECT count(*) AS n FROM learner_events").fetchone()["n"]
+    for _ in range(2):
+        restored = api.get(f"/attempts/{attempt}/feedback")
+        assert restored.status_code == 200
+        assert restored.json() == {"graded": sent, "response": response}
+    assert conn.execute("SELECT count(*) AS n FROM learner_events").fetchone()["n"] == events
+    # Existing attempts without the new snapshot still restore their stored score and cited feedback.
+    conn.execute("UPDATE attempts SET feedback = feedback - 'graded' WHERE id = %s", (attempt,))
+    conn.commit()
+    old = api.get(f"/attempts/{attempt}/feedback").json()["graded"]
+    assert old["score"] == sent["score"] and old["correct_answer"] == sent["correct_answer"] and old["citations"]
+    api.act_as(name="Other account")
+    assert api.get(f"/attempts/{attempt}/feedback").status_code == 404
 
 
 def test_outside_claims_never_reach_the_learner_model(bankc, conn, make_settings):

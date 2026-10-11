@@ -31,6 +31,8 @@ SERVICES = ("api", "bulk-worker", "voice-worker", "web")
 def classify(argv: list[str], cwd: Path) -> str | None:
     """Only processes of this checkout, identified by their actual argv and working directory."""
     if cwd == ROOT:
+        if "scripts.web_server:app" in argv and ("uvicorn" in argv or any(a.endswith("/uvicorn") for a in argv)):
+            return "web"
         if "app.main:app" in argv and ("uvicorn" in argv or any(a.endswith("/uvicorn") for a in argv)):
             return "api"
         if "-m" in argv and "app.worker" in argv:
@@ -127,7 +129,12 @@ def start(*, build: bool = True) -> None:
     for path in (python, node, npm, vite, ROOT / ".env"):
         if not path.exists():
             raise RuntimeError(f"missing {path}; install the home runtime/frontend or create .env first")
-    env = {**os.environ, "PATH": f"{RUNTIME / 'bin'}:{os.environ.get('PATH', '')}",
+    # Read only the public host allowlist here; backend auth settings are loaded by Settings in its own process.
+    # This keeps the host setting persistent across shell sessions without exporting credentials to the web server.
+    host_lines = [line.split("=", 1)[1].strip().strip("\"'") for line in (ROOT / ".env").read_text().splitlines()
+                  if line.startswith("WEB_ALLOWED_HOSTS=")]
+    env = {**os.environ, **({"WEB_ALLOWED_HOSTS": host_lines[-1]} if host_lines else {}),
+           "PATH": f"{RUNTIME / 'bin'}:{os.environ.get('PATH', '')}",
            "API_URL": f"http://127.0.0.1:{API_PORT}"}
     if build:
         print("Building frontend…", flush=True)
@@ -145,8 +152,8 @@ def start(*, build: bool = True) -> None:
         _wait(f"http://127.0.0.1:{API_PORT}/ready", api)
         _spawn("bulk-worker", [str(python), "-m", "app.worker", "--queue", "bulk"], env=env)
         _spawn("voice-worker", [str(python), "-m", "app.worker", "--queue", "voice"], env=env)
-        web = _spawn("web", [str(node), str(vite), "preview", "--host", "127.0.0.1", "--port", str(WEB_PORT),
-                             "--strictPort"], cwd=FRONTEND, env=env)
+        web = _spawn("web", [str(python), "-m", "uvicorn", "scripts.web_server:app", "--host", "127.0.0.1",
+                             "--port", str(WEB_PORT)], env=env)
         _wait(f"http://127.0.0.1:{WEB_PORT}/api/ready", web)
     except Exception:
         stop()

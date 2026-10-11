@@ -84,6 +84,8 @@ class Settings(BaseSettings):
     jwt_access_token_expire_minutes: int = 30
     jwt_refresh_token_expire_days: int = 7
     cookie_secure: bool = False
+    # Exact browser-facing hosts for the production web gateway (comma-separated). Launcher reads this from .env.
+    web_allowed_hosts: str = ""
     login_max_failures: int = 10
     login_window_seconds: int = 900
 

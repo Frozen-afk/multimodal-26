@@ -1,24 +1,26 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router";
-import { api, type CourseSummary } from "./api";
+import { api, type Course, type CourseSummary } from "./api";
 import { AuthPage } from "./AuthPage";
 import { safeNext } from "./authLogic";
-import { Chat } from "./Chat";
 import { chatStore } from "./chatStore";
 import { CourseBar } from "./CourseBar";
-import { CoursePage } from "./CoursePage";
 import { reconcile } from "./courseLogic";
-import { CourseMap } from "./CourseMap";
-import { Dashboard } from "./Dashboard";
-import { Evaluation } from "./Evaluation";
-import { Flashcards } from "./Flashcards";
 import { Icon, type IconName } from "./Icon";
 import { Library } from "./Library";
-import { Quiz } from "./Quiz";
-import { Reader } from "./Reader";
-import { Report } from "./Report";
+import { RouteBoundary } from "./RouteBoundary";
 import { logout, refresh, resumeIfStale, session, updateUser, type User } from "./session";
-import { TaxonomyReview } from "./TaxonomyReview";
+
+const Chat = lazy(() => import("./Chat").then((m) => ({ default: m.Chat })));
+const CoursePage = lazy(() => import("./CoursePage").then((m) => ({ default: m.CoursePage })));
+const Reader = lazy(() => import("./Reader").then((m) => ({ default: m.Reader })));
+const Quiz = lazy(() => import("./Quiz").then((m) => ({ default: m.Quiz })));
+const Report = lazy(() => import("./Report").then((m) => ({ default: m.Report })));
+const Dashboard = lazy(() => import("./Dashboard").then((m) => ({ default: m.Dashboard })));
+const Flashcards = lazy(() => import("./Flashcards").then((m) => ({ default: m.Flashcards })));
+const TaxonomyReview = lazy(() => import("./TaxonomyReview").then((m) => ({ default: m.TaxonomyReview })));
+const Evaluation = lazy(() => import("./Evaluation").then((m) => ({ default: m.Evaluation })));
+const CourseMap = lazy(() => import("./CourseMap").then((m) => ({ default: m.CourseMap })));
 
 const NAV: { group: string; items: [string, IconName, string][] }[] = [
   { group: "Study", items: [["/", "library", "My courses"], ["/chat", "doubt", "Ask a doubt"], ["/quiz", "practice", "Practice"],
@@ -112,6 +114,7 @@ function Workspace({ user }: { user: User }) {
   const [coursesError, setCoursesError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const navigate = useNavigate();
+  const location = useLocation();
   const choose = useCallback((id: number | null) => {
     setCourseId(id); saveCourse(id);
     if (id != null) setNotice(null);
@@ -143,6 +146,9 @@ function Workspace({ user }: { user: User }) {
     return () => { live = false; clearInterval(timer); };
   }, [studentId]);
   const created = (id: number) => { choose(id); void refreshCourses(); navigate(`/courses/${id}`); };
+  const courseUpdated = useCallback((course: Course) => {
+    setCourses((list) => list?.map((c) => c.id === course.id ? { ...c, name: course.name, state: course.state } : c) ?? null);
+  }, []);
   const deleted = () => { choose(null); void refreshCourses(); navigate("/"); };
   return (
     <div className="shell">
@@ -154,11 +160,11 @@ function Workspace({ user }: { user: User }) {
         <Account user={user} />
       </aside>
       <main id="main" className="page">
-        <Routes>
+        <RouteBoundary key={location.pathname}><Suspense fallback={<p role="status">Opening your page…</p>}><Routes>
           <Route path="/" element={<Library courses={courses} courseId={courseId} error={coursesError} notice={notice}
                                             onCreated={created} onOpen={choose} onRetry={refreshCourses} />} />
           <Route path="/courses/:id" element={<CoursePage userId={user.id} onOpen={choose} onRenamed={refreshCourses}
-                                                          onDeleted={deleted} onGone={refreshCourses} />} />
+                                                          onDeleted={deleted} onGone={refreshCourses} onUpdated={courseUpdated} />} />
           <Route path="/courses/:id/read/:sourceId" element={<Reader userId={user.id} onOpen={choose} />} />
           <Route path="/chat" element={<Chat userId={user.id} courseId={courseId} studentId={studentId} />} />
           <Route path="/quiz" element={<Quiz courseId={courseId} studentId={studentId} />} />
@@ -171,7 +177,7 @@ function Workspace({ user }: { user: User }) {
           <Route path="/login" element={<AfterSignIn />} />
           <Route path="/register" element={<AfterSignIn />} />
           <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        </Routes></Suspense></RouteBoundary>
       </main>
     </div>
   );

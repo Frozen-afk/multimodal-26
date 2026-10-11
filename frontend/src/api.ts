@@ -305,6 +305,7 @@ export const api = {
   createAssessment: (body: { student_id: number; course_id: number; kind: "quiz" | "exam" | "diagnostic"; scope: Scope; n: number; types?: QType[] }) =>
     call<AssessmentOut>("/assessments", json(body)),
   answer: (attemptId: number, body: AttemptBody) => call<Graded>(`/attempts/${attemptId}`, json(body)),
+  attemptFeedback: (attemptId: number) => call<{ graded: Graded | null; response: AttemptBody | null }>(`/attempts/${attemptId}/feedback`),
   report: (assessmentId: number) => call<Report>(`/assessments/${assessmentId}/report`),
   evalSessions: (courseId: number) => call<EvalSessionSummary[]>(`/courses/${courseId}/evaluation/sessions`),
   evalCreate: (courseId: number, name: string) => call<EvalSession>(`/courses/${courseId}/evaluation/sessions`, json({ name })),

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Course } from "./api";
 import { isCourseGone, isPreparing } from "./courseLogic";
 
@@ -8,10 +8,19 @@ export function useCourse(courseId: number | null) {
   const [course, setCourse] = useState<Course | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [gone, setGone] = useState(false);
+  const latest = useRef(0);
+  const active = useRef(courseId);
+  active.current = courseId;
   const reload = useCallback(async () => {
     if (courseId == null) return;
-    try { setCourse(await api.getCourse(courseId)); setError(null); }
+    const request = ++latest.current;
+    try {
+      const result = await api.getCourse(courseId);
+      if (active.current !== courseId || request !== latest.current) return;
+      setCourse(result); setError(null);
+    }
     catch (e) {
+      if (active.current !== courseId || request !== latest.current) return;
       if (isCourseGone(e)) { setGone(true); setCourse(null); } else setError((e as Error).message);
     }
   }, [courseId]);

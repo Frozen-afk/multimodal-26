@@ -58,8 +58,9 @@ function Material({ s, course, doubts, canManage, busy, onAsk, onRemove, onRetry
   );
 }
 
-export function CoursePage({ userId, onOpen, onRenamed, onDeleted, onGone }: {
+export function CoursePage({ userId, onOpen, onRenamed, onDeleted, onGone, onUpdated }: {
   userId: number; onOpen: (id: number) => void; onRenamed: () => void; onDeleted: () => void; onGone: () => void;
+  onUpdated?: (course: Course) => void;
 }) {
   const courseId = Number(useParams().id);
   const { course, setCourse, error: loadError, gone, reload } = useCourse(courseId);
@@ -81,6 +82,7 @@ export function CoursePage({ userId, onOpen, onRenamed, onDeleted, onGone }: {
 
   useEffect(() => { if (Number.isFinite(courseId)) onOpen(courseId); }, [courseId, onOpen]);   // the course worked on next
   useEffect(() => { if (gone) onGone(); }, [gone, onGone]);
+  useEffect(() => { if (course) onUpdated?.(course); }, [course, onUpdated]);
   useEffect(() => { if (confirmRemove) removeDialog.current?.showModal(); }, [confirmRemove]);
 
   if (gone) return <div className="empty-state"><h2>This course no longer exists</h2><p>It may have been deleted.</p><Link className="button primary" to="/">Back to my courses</Link></div>;

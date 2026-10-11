@@ -1,7 +1,7 @@
 # Home-directory GPU deployment
 
 This is the no-sudo deployment used on the shared Ubuntu GPU machine. PostgreSQL/pgserver, Ollama and the optional image
-server are separate local services. The app manager builds the React frontend, serves the built files on port 15173 with
+server are separate local services. The app manager builds the React frontend, serves the built files through the Python web gateway on port 15173 with
 `/api` proxied to port 18080, and runs the API plus two workers. One worker handles course ingestion, taxonomy and the
 question bank; the other handles voice transcription so a long bank job does not make voice wait for its next job claim.
 Both use the same database job leases. The model and verification policy are unchanged.
@@ -42,7 +42,7 @@ python scripts/home_gpu.py status
 ```
 
 `restart` builds the frontend **before** stopping the old app, then starts the API, bulk worker, voice worker and the
-built frontend. It checks `/ready` and the frontend's API proxy. If a service fails, inspect `data/api.log`,
+built frontend through `scripts.web_server` (not Vite preview). It checks `/ready` and the frontend's API proxy. If a service fails, inspect `data/api.log`,
 `data/bulk-worker.log`, `data/voice-worker.log` or `data/web.log`. Use `stop` or `start` instead of `restart` when needed:
 
 ```sh
@@ -81,3 +81,42 @@ not benchmark results for this one.
 To reset the app's own data and uploads, stop its services first, run `python scripts/reset_gpu_session.py`, then run
 `python scripts/home_gpu.py start`. The reset script checks that the database belongs to this checkout and leaves
 Ollama models and the PostgreSQL cluster intact.
+
+## HTTPS beta configuration
+
+For an HTTPS invitation test, configure the exact public hostname before restarting:
+
+```sh
+python scripts/configure_public.py --host YOUR_CURRENT_HTTPS_URL
+python scripts/home_gpu.py restart
+```
+
+Replace `YOUR_CURRENT_HTTPS_URL` with the actual URL printed by your tunnel, or your stable HTTPS domain. The helper
+keeps an existing JWT key or creates one privately, enables Secure cookies, saves the host allowlist in `.env`, and
+keeps a private backup. Use HTTPS after enabling it; an HTTP LAN page cannot restore Secure session cookies. The
+launcher also recognises the older `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` export during transition.
+
+The web gateway serves SPA deep links, streams API uploads/downloads, keeps multiple Set-Cookie headers and rewrites
+the refresh-cookie path to `/api/auth`. It passes range requests for PDF/video and returns a retryable error when the
+API is down. Missing assets return 404, not the HTML page. Build assets use immutable caching; the index is revalidated.
+
+A quick tunnel through a Mac is a temporary demo: its public hostname, SSH connection and Mac availability can all
+interrupt access. For ongoing student use, run an authenticated named HTTPS tunnel/reverse proxy directly on the GPU
+host (or another always-running app host), with a stable hostname. Arrange process supervision and database/artifact
+backups before treating it as an unattended deployment. This launcher starts services but does not supervise crashes
+or restart them after a machine reboot. Capacity must be measured on this GPU; no 100-user throughput is claimed.
+
+Before inviting students, register the owner account and verify ownership of legacy courses. The existing migration
+assigns pre-account courses to the first account, so bootstrap that account before opening registration to others.
+
+## Measure answer latency
+
+```sh
+python scripts/inference_report.py --limit 2000 --json data/inference-current.json
+# Example matched comparison windows: use your actual deployment times and timezone.
+python scripts/inference_report.py --since '2026-10-11T09:00:00+05:30' --until '2026-10-11T10:00:00+05:30'
+```
+
+The report separates stored chat latency by brief/deep mode, generator/model version and prompt version, plus model
+call/load timings. Historical chats whose mode was not saved remain `legacy/unknown`. Compare the same questions,
+models, mode, cache state and similar GPU load; a changed aggregate is not a controlled speed-up measurement.

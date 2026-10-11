@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, ApiError, type Citation, type Graded, type Question } from "./api";
 import { buildResponse, levelLabel, percent } from "./quizLogic";
 
@@ -12,9 +12,25 @@ export function QuestionCard({ q, onGraded, onOpen }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [graded, setGraded] = useState<Graded | null>(null);
+  const [restoring, setRestoring] = useState(true);
+
+  useEffect(() => {
+    let live = true;
+    setRestoring(true); setGraded(null); setChoice(null); setValue(""); setText(""); setError(null);
+    api.attemptFeedback(q.attempt_id).then((saved) => {
+      if (!live) return;
+      setGraded(saved.graded);
+      if (saved.response?.choice != null) setChoice(saved.response.choice);
+      if (saved.response?.value != null) setValue(String(saved.response.value));
+      if (saved.response?.text != null) setText(saved.response.text);
+    }).catch(() => { if (live) setError("Saved feedback could not be loaded. Try again when the connection returns."); })
+      .finally(() => { if (live) setRestoring(false); });
+    return () => { live = false; };
+  }, [q.attempt_id]);
 
   async function submit() {
     const built = buildResponse(q, { choice, value, text });
+    if (restoring || graded) return;
     if (!built.ok) { setError(built.error); return; }
     setBusy(true); setError(null);
     try {
@@ -25,9 +41,10 @@ export function QuestionCard({ q, onGraded, onOpen }: {
     } finally { setBusy(false); }
   }
 
-  const locked = graded !== null;
+  const locked = graded !== null || restoring;
   return (
     <article className="qcard" aria-label="Question">
+      {restoring && <p role="status" className="hint">Loading saved feedback…</p>}
       <header className="qhead">
         {q.prerequisite_check && <span className="badge warn">Prerequisite check{q.for_concept ? ` for ${q.for_concept}` : ""}</span>}
         <span className="badge">{q.concept_names.join(", ")}</span>

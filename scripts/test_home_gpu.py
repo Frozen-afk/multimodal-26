@@ -9,6 +9,7 @@ def test_process_classifier_limits_actions_to_this_checkout():
     assert home_gpu.classify(["python", "-m", "app.worker"], root) == "bulk-worker"
     assert home_gpu.classify(["python", "-m", "app.worker", "--queue", "voice"], root) == "voice-worker"
     assert home_gpu.classify(["node", str(frontend / "node_modules/vite/bin/vite.js"), "preview"], frontend) == "web"
+    assert home_gpu.classify(["python", "-m", "uvicorn", "scripts.web_server:app"], root) == "web"
     assert home_gpu.classify(["python", "-m", "uvicorn", "scripts.image_server:app"], root) is None
     assert home_gpu.classify(["python", "-m", "app.worker"], Path("/another/checkout")) is None
 

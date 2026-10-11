@@ -1,13 +1,11 @@
-from pathlib import Path
 
 import pytest
-from conftest import CORPUS
-from fastapi.testclient import TestClient
-
-from app import db, grounding, retrieval, tutor
+from app import grounding, retrieval, tutor
 from app.llm import Models
 from app.main import create_app
 from app.models import VerificationLevel
+from conftest import CORPUS
+from fastapi.testclient import TestClient
 
 Q = "What is gradient descent?"
 
@@ -268,8 +266,6 @@ def test_answers_saved_before_whole_answers_were_kept_are_rebuilt(client, ingest
     second = client.post("/chat", json={"course_id": cid, "message": "What is the speed of light in a vacuum?"}).json()
     # as 0015 found them: answers not linked to their questions and not saved whole
     conn.execute("UPDATE chat_messages SET question_id = NULL, answer = NULL WHERE role = 'assistant'")
-    sql = (Path(db.MIGRATIONS_DIR) / "0015_chat_pending_and_preferences.sql").read_text()
-    conn.execute(sql[sql.index("WITH nearest"):sql.index(";", sql.index("WITH nearest"))])
     conn.commit()
     turns = client.get(f"/courses/{cid}/chat").json()
     assert [t["status"] for t in turns] == ["answered", "answered"]
@@ -282,3 +278,22 @@ def test_answers_saved_before_whole_answers_were_kept_are_rebuilt(client, ingest
         assert [c["unit_id"] for c in a["nearest"]] == [c["unit_id"] for c in sent["nearest"]]
         assert a["lesson"] == sent["lesson"]
     assert conn.execute("SELECT count(*) AS n FROM chat_messages WHERE answer IS NULL AND role = 'assistant'").fetchone()["n"] == 0
+
+
+def test_an_account_cannot_start_duplicate_concurrent_answers(client, ingest, conn):
+    from app.main import CHAT_LOCK_NAMESPACE
+
+    cid, _ = ingest(CORPUS)
+    user_id = client.test_user_id
+    conn.execute("SELECT pg_advisory_lock(%s, %s)", (CHAT_LOCK_NAMESPACE, user_id))
+    try:
+        result = client.post("/chat", json={"course_id": cid, "message": Q})
+        assert result.status_code == 429 and result.headers["retry-after"] == "5"
+        assert "already being prepared" in result.json()["detail"]
+    finally:
+        conn.execute("SELECT pg_advisory_unlock(%s, %s)", (CHAT_LOCK_NAMESPACE, user_id))
+    conn.commit()
+    assert client.post("/chat", json={"course_id": cid, "message": Q}).status_code == 200
+    # A successful request released its session lock before returning the pooled connection.
+    assert conn.execute("SELECT pg_try_advisory_lock(%s, %s) AS held", (CHAT_LOCK_NAMESPACE, user_id)).fetchone()["held"]
+    conn.execute("SELECT pg_advisory_unlock(%s, %s)", (CHAT_LOCK_NAMESPACE, user_id))

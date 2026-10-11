@@ -8,6 +8,8 @@ description is stored as a `derived` unit that keeps the page and bbox of the re
 """
 
 import hashlib
+import logging
+import math
 import os
 import shutil
 import uuid
@@ -20,6 +22,7 @@ from app.models import FigureDescription
 
 FIGURE_DPI = 150
 SLIDE_TEXT_SKIP = 0.8     # slides whose text covers more than this share of the page are not rendered
+log = logging.getLogger("figures")
 
 
 @dataclass(frozen=True)
@@ -68,7 +71,12 @@ def plan_figures(blocks: list[Block], pictures: list[Picture], sizes: list[tuple
     what = "slide" if slides else "page"
     for page, (w, h) in enumerate(sizes, 1):
         for n, pic in enumerate(p for p in pictures if p.page == page):
-            plans.append(FigurePlan(page, pic.bbox, f"p{page}:f{n}", "figure", f"a figure on {what} {page}"))
+            x0, y0, x1, y1 = pic.bbox
+            bbox = (max(0.0, x0), max(0.0, y0), min(w, x1), min(h, y1))
+            if not all(math.isfinite(v) for v in pic.bbox) or bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
+                log.warning("Ignoring figure outside visible page bounds: page=%s bbox=%s size=%s", page, pic.bbox, (w, h))
+                continue
+            plans.append(FigurePlan(page, bbox, f"p{page}:f{n}", "figure", f"a figure on {what} {page}"))
         if slides and text_ratio(by_page.get(page, []), (w, h)) <= SLIDE_TEXT_SKIP:
             plans.append(FigurePlan(page, (0.0, 0.0, w, h), f"p{page}:slide", "slide", f"the whole of slide {page}"))
     return plans
@@ -91,6 +99,8 @@ class Renderer:
         import pymupdf
         page = self._doc[plan.page - 1]
         clip = pymupdf.Rect(*plan.bbox) & page.rect
+        if clip.is_empty or clip.is_infinite:
+            raise ValueError(f"figure {plan.key} has no visible area on page {plan.page}")
         return page.get_pixmap(dpi=FIGURE_DPI, clip=clip, alpha=False).tobytes("png")
 
 

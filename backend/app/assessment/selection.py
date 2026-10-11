@@ -262,7 +262,9 @@ def _try_concept(conn, models, settings, a: dict, choice: Choice, types: list[st
                                choice.concept_id, types, params, now, dedup, rng, difficulty=difficulty,
                                type_counts=type_counts, type_order=type_order)
     pick = choose()
-    if pick is None and _make_one(conn, models, settings, a["student_id"], choice.concept_id, types, params, now,
+    # Optional chat micro-checks use the verified bank only. Building a new question here would delay the
+    # already-grounded explanation by another generator/verifier cycle. Quizzes/exams keep their fallback.
+    if pick is None and a["kind"] != "microcheck" and _make_one(conn, models, settings, a["student_id"], choice.concept_id, types, params, now,
                                   difficulty):
         pick = choose()
     return pick

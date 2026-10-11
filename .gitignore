@@ -1,5 +1,6 @@
 .env
 .env.before-tutor-v4-*
+.env.before-public-*
 data/*
 !data/.gitkeep
 eval/results/*

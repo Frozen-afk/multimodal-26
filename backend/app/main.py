@@ -51,6 +51,7 @@ from app.models import (
     AssessmentIn,
     AssessmentOut,
     AttemptIn,
+    ChatTurn,
     Citation,
     ConceptUnitOut,
     CourseOut,
@@ -71,6 +72,7 @@ from app.models import (
 )
 
 log = logging.getLogger("api")
+CHAT_LOCK_NAMESPACE = 0x43544841
 VIDEO_TYPES = {".mp4": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matroska"}
 
 
@@ -677,9 +679,21 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         with request.app.state.pool.connection() as conn:
             student_id = _own_student(conn, request, body.student_id)
             _own_course(conn, request, body.course_id)
-            answer = tutor.chat_turn(conn, request.app.state.models, request.app.state.settings, body.course_id,
-                                     body.message, body.scope, student_id, body.voice_transcription_id,
-                                     response_mode=body.response_mode)
+            user_id = auth.current_user_id(request)
+            held = conn.execute("SELECT pg_try_advisory_lock(%s, %s) AS held", (CHAT_LOCK_NAMESPACE, user_id)).fetchone()["held"]
+            if not held:
+                raise HTTPException(429, "An answer is already being prepared for your account. Wait for it to finish.",
+                                    headers={"Retry-After": "5"})
+            try:
+                answer = tutor.chat_turn(conn, request.app.state.models, request.app.state.settings, body.course_id,
+                                         body.message, body.scope, student_id, body.voice_transcription_id,
+                                         response_mode=body.response_mode)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.execute("SELECT pg_advisory_unlock(%s, %s)", (CHAT_LOCK_NAMESPACE, user_id))
             settings = request.app.state.settings
             answer.visual_available = bool(settings.image_base_url and settings.image_model)
             answer.interactive_visuals = settings.interactive_visuals and not answer.refused
@@ -760,6 +774,23 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         return FileResponse(path, media_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
                             filename=f"{Path(row['run_dir']).name}_{path.name}" if path.suffix == ".zip" else path.name,
                             headers={"X-Content-Type-Options": "nosniff"})
+
+    @app.get("/courses/{course_id}/chat")
+    def chat_history(course_id: int, request: Request) -> list[ChatTurn]:
+        with request.app.state.pool.connection() as conn:
+            turns = tutor.conversation(conn, auth.current_student_id(conn, request), course_id)
+        settings = request.app.state.settings
+        for turn in turns:
+            if turn.answer is not None:
+                turn.answer.visual_available = bool(settings.image_base_url and settings.image_model)
+                turn.answer.interactive_visuals = settings.interactive_visuals and not turn.answer.refused
+        return turns
+
+    @app.delete("/courses/{course_id}/chat", status_code=204)
+    def clear_chat(course_id: int, request: Request) -> Response:
+        with request.app.state.pool.connection() as conn:
+            tutor.clear_conversation(conn, auth.current_student_id(conn, request), course_id)
+        return Response(status_code=204)
 
     # --- voice input (SPEC §10.7) -------------------------------------------------
     @app.get("/voice/config")
@@ -925,6 +956,14 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
             if owner is None or owner["student_id"] != auth.current_student_id(conn, request):
                 raise grading.AttemptNotFound(attempt_id)
             return grading.grade_attempt(conn, st.models, st.settings, attempt_id, body)
+
+    @app.get("/attempts/{attempt_id}/feedback")
+    def attempt_feedback(attempt_id: int, request: Request) -> dict:
+        with request.app.state.pool.connection() as conn:
+            owner = conn.execute("SELECT student_id FROM attempts WHERE id = %s", (attempt_id,)).fetchone()
+            if owner is None or owner["student_id"] != auth.current_student_id(conn, request):
+                raise grading.AttemptNotFound(attempt_id)
+            return grading.saved_feedback(conn, attempt_id)
 
     @app.get("/assessments/{assessment_id}/report")
     def assessment_report(assessment_id: int, request: Request) -> Report:

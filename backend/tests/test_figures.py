@@ -7,11 +7,10 @@ from pathlib import Path
 
 import pymupdf
 import pytest
-from fakes import DIAGRAM, make_pdf, make_pptx
-
 from app import jobs, retrieval
 from app.ingest import figures
 from app.ingest.pdf import Block, Picture, parse_document
+from fakes import DIAGRAM, make_pdf, make_pptx
 
 DESC = ("Neural network diagram: a neural network with input layers, hidden layers and output layers; "
         "arrows show data flowing along arrows between layers")
@@ -57,6 +56,22 @@ def test_pymupdf_finds_vector_diagram_and_ignores_table_rules(tmp_path):
     p.write_bytes(make_pdf([(TEXT, True), (TEXT, False)]))
     doc = parse_document(p, "pymupdf")
     assert [(f.page, [round(x) for x in f.bbox]) for f in doc.pictures] == [(1, [122, 430, 503, 590])]
+
+
+def test_hidden_or_empty_figure_does_not_break_visible_pdf_content(tmp_path):
+    # A crop outside a small slide page previously reached MuPDF's PNG writer as a zero-height pixmap.
+    pictures = [Picture(1, (54, 326, 332, 498)), Picture(1, (10, 10, 10, 20)),
+                Picture(1, (200, 100, 500, 400))]
+    plans = figures.plan_figures([], pictures, [(300, 200)], slides=False)
+    assert len(plans) == 1 and plans[0].bbox == (200, 100, 300, 200)
+    path = tmp_path / "small-slide.pdf"
+    with pymupdf.open() as doc:
+        doc.new_page(width=300, height=200)
+        doc.save(path)
+    with figures.Renderer(path) as renderer:
+        assert all(v > 0 for v in png_size(renderer.png(plans[0])))
+        with pytest.raises(ValueError, match="no visible area"):
+            renderer.png(figures.FigurePlan(1, (54, 326, 332, 498), "invalid", "figure", "test"))
 
 
 def test_slide_render_skipped_when_text_covers_most_of_the_page():
@@ -147,11 +162,10 @@ def test_only_ready_non_retired_units_are_retrievable(diagram_vlm, conn, ingest)
 
 
 def test_extract_figures_off_ingests_text_only(make_settings, stack, conn, dsn, tmp_path, pool):
-    from fakes import FakeChat, FakeEmbedder, FakeReranker, fake_media
-
     from app.ingest.jobs import make_ingest_source
     from app.llm import Models
     from app.worker import Worker
+    from fakes import FakeChat, FakeEmbedder, FakeReranker, fake_media
     settings = make_settings(database_url=dsn, data_dir=str(tmp_path / "d2"), extract_figures=False,
                              parser={"kind": "parser", "name": "pymupdf", "family": "pymupdf", "version": "1"})
     chat = FakeChat()

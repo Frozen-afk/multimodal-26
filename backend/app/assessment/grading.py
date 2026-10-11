@@ -152,9 +152,49 @@ def grade_attempt(conn: psycopg.Connection, models: Models, settings: Settings, 
 
     states = learner.load_states(conn, a["student_id"], list(weights))
     cites = grounding.build_citations(conn, cite_ids)
-    return Graded(
+    result = Graded(
         attempt_id=attempt_id, score=score, correct_answer=correct_answer, feedback=feedback,
         citations=[cites[u] for u in cite_ids if u in cites], misconception=description,
         mastery_after=[ConceptState(concept_id=c, mastery=learner.mastery(states[c], params, now),
                                     confidence=learner.confidence(states[c], params)) for c in sorted(states)],
         assessment_done=done, next_question=selection.question_out(conn, next_attempt) if next_attempt else None)
+    conn.execute("UPDATE attempts SET feedback = feedback || %s WHERE id = %s",
+                 (Jsonb({"graded": result.model_dump(mode="json")}), attempt_id))
+    return result
+
+
+def saved_feedback(conn: psycopg.Connection, attempt_id: int) -> dict:
+    """Read a submitted response and feedback. Never grades again or writes learner observations."""
+    row = conn.execute(
+        """SELECT a.*, q.type, q.options, q.rubric, q.numeric_spec FROM attempts a
+           JOIN questions q ON q.id = a.question_id WHERE a.id = %s""", (attempt_id,)).fetchone()
+    if row is None:
+        raise AttemptNotFound(attempt_id)
+    if row["score"] is None:
+        return {"graded": None, "response": None}
+    feedback = row["feedback"] or {}
+    if feedback.get("graded"):
+        result = Graded.model_validate(feedback["graded"])
+    else:
+        # Legacy attempts already store score and cited explanation. Rebuild the key without model grading.
+        if row["type"] == "mcq":
+            correct = next(o["text"] for o in row["options"] if o["correct"])
+        elif row["type"] == "short":
+            correct = "; ".join(r["point"] for r in row["rubric"])
+        else:
+            try:
+                correct = f"{numeric.run_solver(row['numeric_spec']['solver'], row['params']):.6g}"
+            except (numeric.SolverRejected, numeric.SolverError) as error:
+                raise GradingError(f"stored solver could not be read: {error}") from error
+        ids = feedback.get("citation_unit_ids", [])
+        cites = grounding.build_citations(conn, ids)
+        description = conn.execute("SELECT description FROM misconceptions WHERE id = %s",
+                                   (row["misconception_id"],)).fetchone() if row["misconception_id"] else None
+        done = not conn.execute("SELECT 1 FROM attempts WHERE assessment_id = %s AND score IS NULL LIMIT 1",
+                                (row["assessment_id"],)).fetchone()
+        result = Graded(attempt_id=attempt_id, score=row["score"], correct_answer=correct,
+                        feedback=feedback.get("text", ""), citations=[cites[u] for u in ids if u in cites],
+                        misconception=description["description"] if description else None,
+                        mastery_after=[], assessment_done=done)
+    response = {k: v for k, v in (row["response"] or {}).items() if k in ("choice", "value", "text")}
+    return {"graded": result.model_dump(mode="json"), "response": response}
