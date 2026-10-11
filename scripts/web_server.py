@@ -6,6 +6,7 @@ TLS is terminated by the configured external HTTPS proxy/tunnel. No Vite preview
 import os
 import re
 from contextlib import asynccontextmanager
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
 
 import httpx
@@ -31,8 +32,11 @@ def create_app(dist=None, api_url=None, transport=None, allowed_hosts=None):
     async def lifespan(app):
         if not (dist / "index.html").is_file():
             raise RuntimeError("frontend build is missing; run npm run build first")
+        # One client serves every browser: it must never keep a cookie, or it would hand the last user's session
+        # to the next request that arrives without one.
+        no_cookies = CookieJar(DefaultCookiePolicy(allowed_domains=[]))
         async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(900, connect=10, pool=10),
-                                     follow_redirects=False, trust_env=False) as client:
+                                     follow_redirects=False, trust_env=False, cookies=no_cookies) as client:
             app.state.upstream = client
             yield
 

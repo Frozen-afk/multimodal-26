@@ -71,3 +71,24 @@ def test_unavailable_upstream_returns_retryable_error(dist, error, status):
     with TestClient(app) as client:
         response = client.get("/api/ready")
         assert response.status_code == status and "detail" in response.json()
+
+
+def test_proxy_never_shares_one_browsers_cookies_with_another(dist):
+    upstream = FastAPI()
+
+    @upstream.post("/auth/login")
+    async def login(response: Response):
+        response.set_cookie("refresh_token", "alice-refresh", path="/auth", httponly=True)
+        response.set_cookie("access_token", "alice-access", path="/", httponly=True)
+        return {"ok": True}
+
+    @upstream.post("/auth/refresh")
+    async def refresh(request: Request):
+        return {"refresh": request.cookies.get("refresh_token"), "access": request.cookies.get("access_token")}
+
+    app = create_app(dist, transport=httpx.ASGITransport(app=upstream), allowed_hosts=["testserver"])
+    with TestClient(app) as alice, TestClient(app) as bob:
+        alice.post("/api/auth/login")
+        assert alice.post("/api/auth/refresh").json()["refresh"] == "alice-refresh"
+        # Bob's browser has no cookies: the gateway must not fill in the last user's.
+        assert bob.post("/api/auth/refresh").json() == {"refresh": None, "access": None}
