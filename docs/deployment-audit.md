@@ -15,6 +15,7 @@ No real GPU inference improvement is claimed without measured before/after resul
 | Auth used an ephemeral key / development cookies unless configured | Added private, idempotent-key-preserving HTTPS configuration with Secure cookies and persistent exact host allowlist. It must be applied on the GPU; no live `.env` was changed here. |
 | Every route was bundled into the first page | Lazy route loading and a recoverable route error boundary. Initial JS entry plus preloaded shared chunks shrank from about 589 KB to 95 KB gzip in the build (about 84%); this is payload size, not measured GPU inference time. |
 | Course picker kept saying “no material yet” after ingestion | Course detail updates now update the shared course summary. Late requests from a previously selected course are ignored. |
+| A hidden figure outside a small PDF page caused the entire upload to fail | Confirmed invalid page-7 bounds in the uploaded KNN PDF; skip non-visible figure regions and clip valid crops to visible page bounds. Actual PyMuPDF render regression passes. |
 | Timing averages mixed workflows | Report stored end-to-end chat latency separately by response mode, model version and prompt version; add time windows and question-free JSON export. |
 
 ## Browser evidence and limits
@@ -38,3 +39,9 @@ global GPU fairness, robust process supervision and demonstrated multi-user capa
 
 Keep benchmark annotations honest. Provisional thresholds and shared evaluator/verifier families remain disclosed;
 neither successful UI tests nor a smaller frontend bundle validates real-model latency or accuracy.
+
+## Regression result
+
+Code commit `2c86fec` passes [Linux CI](https://github.com/arywk40-hue/Multimodal-2026/actions/runs/38124241032): **831 backend/script tests**, **89 frontend tests**, frontend typecheck and production build. These automated tests use controlled/fake model providers. They do not replace the real GPU acceptance run or a controlled latency benchmark.
+
+The local interactive audit services on ports 15175/18181 were stopped at the user's request. Uploaded files and the isolated database were preserved privately in `data/audit-preserved-20261011T081243`; generated units in this copy came from fake providers and must not be imported into the GPU production knowledge base. The real GPU app is accessed through the Mac tunnel on port 15174.
