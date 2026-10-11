@@ -20,6 +20,7 @@ const PATHS = {
   zoomOut: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4M8 11h6",
   send: "M4 12l16-8-6 16-2-7z",
   signout: "M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
 } as const;
 
 export type IconName = keyof typeof PATHS;

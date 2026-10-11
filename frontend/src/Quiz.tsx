@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { api, type AssessmentOut, type Citation, type Course, type Graded, type QType, type Question, type Taxonomy } from "./api";
 import { CitationPanel } from "./CitationPanel";
+import { CoursePending } from "./CourseGate";
 import { NoCourse, PageHeading } from "./PageHeading";
 import { QuestionCard } from "./QuestionCard";
 import { buildScope, type ScopeMode, toggle, typeMix } from "./quizLogic";
@@ -100,8 +101,8 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
       <PageHeading title="Practice">
         Questions checked against your material, with feedback that points back to the page.
       </PageHeading>
-      {!ready && course && <p className="warn" role="status">The course is {course.state.replace("_", " ")}
-        {course.state === "filling_bank" ? ` (${Math.round(course.progress * 100)}%).` : "."} Quizzes open when preparation finishes.</p>}
+      {!course ? <p className="hint" role="status">Loading the course…</p>
+        : !ready ? <CoursePending course={course} need="practice" what="Practice" onChanged={() => void api.getCourse(courseId).then(setCourse)} /> : <>
       <div className="practice-layout">
       <form onSubmit={(e) => { e.preventDefault(); void begin(); }} className="stack sheet">
         <h2>Set your focus</h2>
@@ -145,6 +146,7 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
         <p>After each quiz, the report shows your weak concepts and what to study next.</p>
       </div>
       </div>
+      </>}
     </section>
   );
 }

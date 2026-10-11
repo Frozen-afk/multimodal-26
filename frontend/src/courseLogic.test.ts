@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ApiError, type CourseSummary, type Source } from "./api";
-import { courseLabel, doubtsBySource, groupMaterials, isCourseGone, materialCount, materialTitle, reconcile } from "./courseLogic";
+import { ApiError, type Course, type CourseSummary, type Job, type Source } from "./api";
+import { courseLabel, courseWait, doubtsBySource, groupMaterials, isCourseGone, materialCount, materialTitle, reconcile } from "./courseLogic";
 
 // The active course is kept with the account on the server (PATCH /auth/me); these are the client-side rules.
 const c = (id: number, name = `c${id}`): CourseSummary => ({ id, name, state: "created" });
@@ -74,4 +74,38 @@ describe("course materials", () => {
     const turn = (ids: number[]) => ({ id: 1, q: "?", mode: "brief" as const, sources: ids.map((id) => ({ id, filename: "" })) });
     expect([...doubtsBySource([turn([1]), turn([1, 2]), turn([])])]).toEqual([[1, 2], [2, 1]]);
   });
+});
+
+describe("why a course screen cannot open yet", () => {
+  const src = (id: number, state: Source["state"]): Source => ({ id, kind: "pdf", filename: `f${id}.pdf`, state, job: null });
+  const job = (kind: string, status: Job["status"], last_error: string | null = null): Job =>
+    ({ id: 9, kind, status, progress: 0, attempts: 3, max_attempts: 3, last_error });
+  const course = (patch: Partial<Course>): Course => ({ id: 1, name: "ML", state: "ingesting", progress: 0.3, taxonomy_warnings: [],
+    sources: [], jobs: [], chat_ready: false, practice_ready: false, map_ready: false, active_taxonomy_version: null, ...patch });
+
+  it("opens once the server says so", () => {
+    expect(courseWait(course({ map_ready: true }), "map").kind).toBe("ready");
+    expect(courseWait(course({ chat_ready: true }), "chat").kind).toBe("ready");
+    expect(courseWait(course({ map_ready: true }), "practice").kind).not.toBe("ready");
+  });
+  it("needs material first", () => {
+    for (const need of ["chat", "map", "practice"] as const)
+      expect(courseWait(course({ state: "created", sources: [src(1, "retired")] }), need).kind).toBe("empty");
+  });
+  it("waits for files still being read, counting the ready and failed ones", () => {
+    expect(courseWait(course({ sources: [src(1, "ready"), src(2, "processing"), src(3, "failed")] }), "map"))
+      .toEqual({ kind: "reading", done: 1, total: 3, failed: [src(3, "failed")] });
+  });
+  it("says when every file failed, so the tutor cannot open", () =>
+    expect(courseWait(course({ state: "failed", sources: [src(1, "failed")] }), "chat").kind).toBe("failed"));
+  it("reports the map build while it runs", () =>
+    expect(courseWait(course({ state: "building_taxonomy", sources: [src(1, "ready")] }), "map")).toEqual({ kind: "building", progress: 0.3 }));
+  it("reports question writing once the map is there", () =>
+    expect(courseWait(course({ state: "filling_bank", map_ready: true, sources: [src(1, "ready")] }), "practice"))
+      .toEqual({ kind: "questions", progress: 0.3 }));
+  it("offers a retry for a dead build job", () =>
+    expect(courseWait(course({ state: "failed", sources: [src(1, "ready")], jobs: [job("build_taxonomy", "dead", "LLM timeout")] }), "map"))
+      .toEqual({ kind: "failed", error: "LLM timeout", jobId: 9, files: [] }));
+  it("offers a new build for an idle course without a map", () =>
+    expect(courseWait(course({ state: "ready", sources: [src(1, "ready")] }), "map").kind).toBe("missing"));
 });

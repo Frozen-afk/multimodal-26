@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { checked, layout, otherDiagrams, sections } from "./answerView";
-import { api, ApiError, type Answer, type Citation, type Claim, type Course, type GeneratedVisual, type VisualOut } from "./api";
+import { api, ApiError, type Answer, type Citation, type Claim, type Course, type CourseSummary, type GeneratedVisual, type VisualOut } from "./api";
 import { activeSources, chatKey, chatStore, EMPTY, pending, scopeLabel, waitingOnServer, type Conversation, type Mode, type Turn } from "./chatStore";
+import { CoursePending } from "./CourseGate";
 import { CitationPanel } from "./CitationPanel";
-import { groupMaterials, KIND_LABEL, materialTitle } from "./courseLogic";
-import { ModeToggle, type AskRequest } from "./DoubtBox";
+import { courseLabel, groupMaterials, materialTitle } from "./courseLogic";
 import { Icon } from "./Icon";
 import { InteractiveVisual } from "./InteractiveVisual";
 import { Chip, Diagram, LessonView } from "./Lesson";
 import { Markdown } from "./Markdown";
 import { NoCourse, PageHeading } from "./PageHeading";
+import { useCourse } from "./useCourse";
 import { QuestionCard } from "./QuestionCard";
 import { VoiceInput } from "./VoiceInput";
 
@@ -188,50 +189,60 @@ function AnswerView({ a, onOpen }: { a: Answer; onOpen: (c: Citation) => void })
   );
 }
 
-/** What the next question is asked about: the whole course, or the files chosen. None chosen = the whole course. */
-function ScopePicker({ course, selected, onChange }: {
-  course: Course | null; selected: { id: number }[]; onChange: (ids: number[]) => void;
+/** Which course the doubt is about, and whether the tutor searches all of its material or one file. */
+function DoubtScope({ courses, course, courseId, selected, onCourse, onChange }: {
+  courses: CourseSummary[]; course: Course | null; courseId: number | null; selected: { id: number }[];
+  onCourse: (id: number) => void; onChange: (ids: number[]) => void;
 }) {
-  const [open, setOpen] = useState(selected.length > 0);
-  const ready = course ? groupMaterials(course.sources).groups.flatMap((g) => g.sources).filter((s) => s.state === "ready") : [];
-  if (ready.length < 2) return null;   // one file: "the course" and "this file" are the same question
+  const groups = course ? groupMaterials(course.sources).groups
+    .map((g) => ({ ...g, sources: g.sources.filter((s) => s.state === "ready") })).filter((g) => g.sources.length > 0) : [];
   const ids = selected.map((s) => s.id);
-  const files = open || ids.length > 0;
-  const toggle = (id: number) => {
-    const next = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
-    onChange(next.length === ready.length ? [] : next);   // every file chosen is the same as the whole course
-  };
+  const value = ids.length === 0 ? "" : ids.length === 1 ? String(ids[0]) : "several";
   return (
-    <div className="scope-bar">
-      <fieldset className="scope">
-        <legend>Ask about</legend>
-        <div className="scope-options">
-          <label className={!files ? "on" : undefined}>
-            <input type="radio" name="chat-scope" checked={!files} onChange={() => { setOpen(false); onChange([]); }} />
-            <span>Whole course</span>
-          </label>
-          <label className={files ? "on" : undefined}>
-            <input type="radio" name="chat-scope" checked={files} onChange={() => setOpen(true)} />
-            <span>{ids.length > 0 ? `${ids.length === 1 ? "1 file" : `${ids.length} files`} chosen` : "Specific files"}</span>
-          </label>
-        </div>
-      </fieldset>
-      {files && (
-        <div className="file-chips" role="group" aria-label="Files to ask about">
-          {ready.map((s) => (
-            <button key={s.id} type="button" aria-pressed={ids.includes(s.id)} onClick={() => toggle(s.id)}
-                    className={`file-chip${ids.includes(s.id) ? " on" : ""}`}>
-              <span className="kind">{KIND_LABEL[s.kind].short}</span>{materialTitle(s.filename)}
-            </button>
+    <div className="doubt-scope">
+      <label>
+        <span>Course</span>
+        <select value={courseId ?? ""} onChange={(e) => e.target.value && onCourse(Number(e.target.value))}>
+          {courseId == null && <option value="">Choose a course</option>}
+          {courses.map((c) => <option key={c.id} value={c.id}>{courseLabel(c)}</option>)}
+        </select>
+      </label>
+      <label>
+        <span>Material</span>
+        <select value={value} disabled={!course || groups.length === 0}
+                onChange={(e) => e.target.value !== "several" && onChange(e.target.value ? [Number(e.target.value)] : [])}>
+          <option value="">{groups.length === 0 ? "No processed files yet" : "All material in this course"}</option>
+          {ids.length > 1 && <option value="several">{ids.length} chosen files</option>}
+          {groups.map((g) => (
+            <optgroup key={g.kind} label={g.label}>
+              {g.sources.map((s) => <option key={s.id} value={s.id}>{materialTitle(s.filename)}</option>)}
+            </optgroup>
           ))}
-          {ids.length === 0 && <span className="hint">Choose one or more files. With none chosen, the whole course is searched.</span>}
-        </div>
-      )}
+        </select>
+      </label>
     </div>
   );
 }
 
-export function Chat({ userId, courseId, studentId }: { userId: number; courseId: number | null; studentId: number | null }) {
+/** Brief or detailed explanation, as a two-way switch. */
+function ModeToggle({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => void }) {
+  return (
+    <fieldset className="toggle">
+      <legend className="sr-only">Explanation length</legend>
+      {(["brief", "deep"] as Mode[]).map((m) => (
+        <label key={m} className={mode === m ? "on" : undefined}>
+          <input type="radio" name="chat-mode" checked={mode === m} onChange={() => onChange(m)} />
+          <span>{m === "brief" ? "Brief" : "Detailed"}</span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+/** The Ask a doubt page. `?course=` and `?file=` (from the course page or the reader) choose what it is about. */
+export function Chat({ userId, courseId, studentId, courses, onCourse }: {
+  userId: number; courseId: number | null; studentId: number | null; courses: CourseSummary[] | null; onCourse: (id: number) => void;
+}) {
   const key = courseId == null ? null : chatKey(userId, courseId);
   // The conversation is kept in chatStore, so it outlives this page: leaving and coming back finds it as it was.
   const conv = useSyncExternalStore(chatStore.subscribe, () => (key ? chatStore.get(key) : EMPTY));
@@ -239,25 +250,27 @@ export function Chat({ userId, courseId, studentId }: { userId: number; courseId
   const busy = conv.status !== "ready" || turns.some(pending);
   const [open, setOpen] = useState<Citation | null>(null);
   const [clearError, setClearError] = useState("");
-  const [course, setCourse] = useState<Course | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLDivElement>(null);
-  const location = useLocation();
-  const navigate = useNavigate();
-  const handoff = (location.state as { ask?: AskRequest } | null)?.ask ?? null;
+  const [params, setParams] = useSearchParams();
+  const { course, reload } = useCourse(courseId);
   const set = useCallback((patch: Partial<Conversation>) => {
     if (key) chatStore.update(key, (c) => ({ ...c, ...patch }));
   }, [key]);
   useEffect(() => {
-    setOpen(null); setCourse(null); setClearError("");
+    setOpen(null); setClearError("");
     if (courseId == null || key == null) return;
     void chatStore.load(key, courseId);   // the saved conversation, once per page load
-    let live = true;
-    const refresh = () => void api.getCourse(courseId).then((c) => { if (live) setCourse(c); }).catch(() => {});
-    refresh();
-    const timer = window.setInterval(refresh, 5000);
-    return () => { live = false; window.clearInterval(timer); };
   }, [courseId, key]);
+  // Opened for a course (and maybe one file): switch to it, then pick the file once that course is the open one.
+  const wantCourse = Number(params.get("course")) || null, wantFile = Number(params.get("file")) || null;
+  useEffect(() => {
+    if (wantCourse == null) return;
+    if (wantCourse !== courseId) { onCourse(wantCourse); return; }
+    if (key == null || conv.status !== "ready") return;
+    set({ sourceIds: wantFile ? [wantFile] : [] });
+    setParams({}, { replace: true });
+  }, [wantCourse, wantFile, courseId, key, conv.status, onCourse, set, setParams]);
   // A question the server is still answering (asked before a reload, or in another tab): look again until it is done.
   const waiting = waitingOnServer(conv);
   useEffect(() => {
@@ -270,19 +283,15 @@ export function Chat({ userId, courseId, studentId }: { userId: number; courseId
     if (key) chatStore.update(key, (c) => ({ ...c, draft: c.draft.trim() ? `${c.draft.trimEnd()} ${transcript}` : transcript, voiceId: id }));
     input.current?.focus();
   }, [key]);
-  // A doubt asked from the course page or the reader: ask it once the conversation and the course are loaded.
-  const canAsk = conv.status === "ready" && !busy && course?.chat_ready === true;
-  useEffect(() => {
-    if (!handoff || !canAsk || !course) return;
-    navigate(".", { replace: true, state: null });   // a reload must not ask it again
-    const sources = activeSources(handoff.sourceIds, course);
-    set({ sourceIds: handoff.sourceIds, mode: handoff.mode });
-    void ask(handoff.question, handoff.mode, sources);
-  });
   const count = turns.length;
   useEffect(() => { if (count > 0) end.current?.scrollIntoView({ block: "end", behavior: "smooth" }); }, [count]);
 
-  if (courseId == null || key == null) return <NoCourse what="Asking a doubt" />;
+  if (courses != null && courses.length === 0) return <NoCourse what="Asking a doubt" />;
+  const picker = <DoubtScope courses={courses ?? []} course={course} courseId={courseId} selected={activeSources(conv.sourceIds, course)}
+                             onCourse={onCourse} onChange={(sourceIds) => set({ sourceIds })} />;
+  if (courseId == null || key == null) {
+    return <section className="chat-main"><PageHeading title="Ask a doubt">Choose the course your doubt is about.</PageHeading>{picker}</section>;
+  }
   const scope = activeSources(conv.sourceIds, course);
 
   /** Ask a question. The answer is written to the store, so it still arrives if this page is left meanwhile. */
@@ -320,16 +329,18 @@ export function Chat({ userId, courseId, studentId }: { userId: number; courseId
                    action={turns.length > 0 && !busy ? <button type="button" onClick={() => void clear()}>Clear conversation</button> : undefined}>
         {course ? <>Answers come from <Link to={`/courses/${course.id}`}>{course.name}</Link> and cite the page they rely on.</> : "Answers come from your course material and cite the page they rely on."}
       </PageHeading>
-      {course && !course.chat_ready && <p className="notice" role="status">The tutor opens as soon as one file in this course has finished processing. <Link to={`/courses/${course.id}`}>See the course</Link></p>}
+      {picker}
+      {course && !course.chat_ready && turns.length === 0 && <CoursePending course={course} need="chat" what="The tutor" onChanged={() => void reload()} />}
+      {course && !course.chat_ready && turns.length > 0 && <p className="notice" role="status">The tutor is not available for this course right now: none of its files is processed. <Link to={`/courses/${course.id}`}>See the course</Link></p>}
       {clearError && <p role="alert" className="error">{clearError}</p>}
       <div aria-live="polite" className="log">
         {conv.status === "loading" && <p className="hint" role="status">Loading your conversation…</p>}
         {conv.status === "failed" && <p className="error" role="alert">Your saved conversation could not be loaded.{" "}
           <button type="button" onClick={() => void chatStore.load(key, courseId)}>Try again</button></p>}
-        {conv.status === "ready" && turns.length === 0 && !handoff && (
+        {conv.status === "ready" && turns.length === 0 && course?.chat_ready && (
           <div className="chat-empty">
             <h2>What is confusing you?</h2>
-            <p>Ask in your own words, about the whole course or about specific files. If your material does not cover it, the tutor says so instead of guessing.</p>
+            <p>Ask in your own words, about all of {course.name} or one file chosen above. If your material does not cover it, the tutor says so instead of guessing.</p>
           </div>
         )}
         {turns.map((t) => (
@@ -350,8 +361,7 @@ export function Chat({ userId, courseId, studentId }: { userId: number; courseId
         ))}
         <div ref={end} />
       </div>
-      <div className="composer-dock">
-        <ScopePicker course={course} selected={scope} onChange={(sourceIds) => set({ sourceIds })} />
+      {course?.chat_ready && <div className="composer-dock">
         <form className="composer" onSubmit={(e) => { e.preventDefault(); submit(); }}>
           <label className="sr-only" htmlFor="q">Your doubt</label>
           <textarea id="q" ref={input} value={text} rows={2} maxLength={4000}
@@ -365,7 +375,7 @@ export function Chat({ userId, courseId, studentId }: { userId: number; courseId
           </div>
         </form>
         <VoiceInput key={courseId} courseId={courseId} studentId={studentId} onTranscript={onTranscript} />
-      </div>
+      </div>}
     </section>
       {open ? <CitationPanel citation={open} courseId={courseId} onClose={() => setOpen(null)} /> : (
         <aside className="source-hint">

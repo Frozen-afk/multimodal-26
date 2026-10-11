@@ -96,7 +96,7 @@ export function Library({ courses, courseId, error, notice, onCreated, onOpen, o
     return () => { live = false; window.clearInterval(timer); };
   }, [ids, working]);
 
-  const ask = (id: number) => { onOpen(id); navigate("/chat"); };
+  const ask = (id: number) => { onOpen(id); navigate(`/chat?course=${id}`); };
 
   if (courses?.length === 0) {
     return (

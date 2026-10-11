@@ -16,7 +16,7 @@ export interface Source {
 }
 export interface Course {
   id: number; name: string; state: CourseState; progress: number; taxonomy_warnings: string[]; sources: Source[]; jobs: Job[];
-  chat_ready: boolean; practice_ready: boolean; map_ready: boolean;
+  chat_ready: boolean; practice_ready: boolean; map_ready: boolean; active_taxonomy_version: number | null;
 }
 export interface CourseSummary { id: number; name: string; state: CourseState }
 export interface Citation {

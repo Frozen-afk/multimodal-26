@@ -5,6 +5,7 @@ import { AuthPage } from "./AuthPage";
 import { safeNext } from "./authLogic";
 import { chatStore } from "./chatStore";
 import { CourseBar } from "./CourseBar";
+import { Gated } from "./CourseGate";
 import { reconcile } from "./courseLogic";
 import { Icon, type IconName } from "./Icon";
 import { Library } from "./Library";
@@ -165,14 +166,14 @@ function Workspace({ user }: { user: User }) {
                                             onCreated={created} onOpen={choose} onRetry={refreshCourses} />} />
           <Route path="/courses/:id" element={<CoursePage userId={user.id} onOpen={choose} onRenamed={refreshCourses}
                                                           onDeleted={deleted} onGone={refreshCourses} onUpdated={courseUpdated} />} />
-          <Route path="/courses/:id/read/:sourceId" element={<Reader userId={user.id} onOpen={choose} />} />
-          <Route path="/chat" element={<Chat userId={user.id} courseId={courseId} studentId={studentId} />} />
+          <Route path="/courses/:id/read/:sourceId" element={<Reader onOpen={choose} />} />
+          <Route path="/chat" element={<Chat userId={user.id} courseId={courseId} studentId={studentId} courses={courses} onCourse={choose} />} />
           <Route path="/quiz" element={<Quiz courseId={courseId} studentId={studentId} />} />
           <Route path="/report/:id" element={<Report courseId={courseId} studentId={studentId} />} />
           <Route path="/dashboard" element={<Dashboard courseId={courseId} studentId={studentId} />} />
-          <Route path="/flashcards" element={<Flashcards courseId={courseId} studentId={studentId} />} />
-          <Route path="/review" element={<TaxonomyReview courseId={courseId} />} />
-          <Route path="/evaluation" element={<Evaluation courseId={courseId} reviewer={user.display_name} />} />
+          <Route path="/flashcards" element={<Gated courseId={courseId} need="practice" title="Flashcards" what="Flashcards"><Flashcards courseId={courseId} studentId={studentId} /></Gated>} />
+          <Route path="/review" element={<Gated courseId={courseId} need="map" title="Review topics" what="Topic review"><TaxonomyReview courseId={courseId} /></Gated>} />
+          <Route path="/evaluation" element={<Gated courseId={courseId} need="chat" title="Evaluate the tutor" what="Evaluating the tutor"><Evaluation courseId={courseId} reviewer={user.display_name} /></Gated>} />
           <Route path="/map" element={<CourseMap courseId={courseId} studentId={studentId ?? undefined} />} />
           <Route path="/login" element={<AfterSignIn />} />
           <Route path="/register" element={<AfterSignIn />} />

@@ -2,15 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { api } from "./api";
 import { courseHue, groupMaterials, materialTitle } from "./courseLogic";
-import { DoubtBox, type DoubtScope } from "./DoubtBox";
 import { Icon } from "./Icon";
 import { PdfPage } from "./PdfView";
 import { useCourse } from "./useCourse";
 
 const ZOOMS = [0.75, 1, 1.25, 1.5, 2];
 
-/** Read one file of a course and ask doubts while reading: about the page on screen, the file, or the whole course. */
-export function Reader({ userId, onOpen }: { userId: number; onOpen: (id: number) => void }) {
+/** Read one file of a course. Doubts about it go to the Ask a doubt page with this file chosen. */
+export function Reader({ onOpen }: { onOpen: (id: number) => void }) {
   const params = useParams();
   const courseId = Number(params.id), sourceId = Number(params.sourceId);
   const { course, error } = useCourse(courseId);
@@ -18,13 +17,11 @@ export function Reader({ userId, onOpen }: { userId: number; onOpen: (id: number
   const [pages, setPages] = useState(0);
   const [pageDraft, setPageDraft] = useState("1");
   const [zoom, setZoom] = useState(1);
-  const [scope, setScope] = useState<DoubtScope>({ kind: "page", id: sourceId, page: 1 });
   const onPages = useCallback((n: number) => setPages(n), []);
 
   useEffect(() => { if (Number.isFinite(courseId)) onOpen(courseId); }, [courseId, onOpen]);
-  useEffect(() => { setPage(1); setPages(0); setScope({ kind: "page", id: sourceId, page: 1 }); }, [sourceId]);
-  // The page scope follows the page on screen.
-  useEffect(() => { setPageDraft(String(page)); setScope((s) => (s.kind === "page" ? { ...s, page } : s)); }, [page]);
+  useEffect(() => { setPage(1); setPages(0); }, [sourceId]);
+  useEffect(() => { setPageDraft(String(page)); }, [page]);
 
   const go = useCallback((p: number) => setPage((cur) => Math.min(Math.max(1, p), pages || cur)), [pages]);
   useEffect(() => {
@@ -48,8 +45,6 @@ export function Reader({ userId, onOpen }: { userId: number; onOpen: (id: number
   const others = groupMaterials(course.sources).groups.flatMap((g) => g.sources).filter((s) => s.state === "ready");   // course page order
   const index = others.findIndex((s) => s.id === sourceId);
   const isVideo = source.kind === "video";
-  const choices: DoubtScope[] = isVideo ? [{ kind: "source", id: sourceId }, { kind: "course" }]
-    : [{ kind: "page", id: sourceId, page }, { kind: "source", id: sourceId }, { kind: "course" }];
 
   return (
     <section className="reader" style={{ "--hue": courseHue(course.id) } as React.CSSProperties}>
@@ -58,10 +53,13 @@ export function Reader({ userId, onOpen }: { userId: number; onOpen: (id: number
         <Link to={`/courses/${courseId}`}>{course.name}</Link><span aria-hidden="true">/</span>
         <span aria-current="page">{materialTitle(source.filename)}</span>
       </nav>
-      <div className="reader-grid">
+      <div className="reader-grid solo">
         <div className="reader-main">
           <header className="reader-bar">
             <h1>{materialTitle(source.filename)}</h1>
+            {source.state === "ready" && course.chat_ready && (
+              <Link className="button primary" to={`/chat?course=${courseId}&file=${sourceId}`}><Icon name="doubt" size={16} /> Ask a doubt</Link>
+            )}
             {!isVideo && (
               <div className="reader-tools">
                 <button type="button" className="icon-button" onClick={() => go(page - 1)} disabled={page <= 1} aria-label="Previous page"><Icon name="back" /></button>
@@ -90,9 +88,6 @@ export function Reader({ userId, onOpen }: { userId: number; onOpen: (id: number
             </div>
           )}
         </div>
-        <aside className="reader-side">
-          <DoubtBox userId={userId} course={course} scope={scope} choices={choices} onScope={setScope} />
-        </aside>
       </div>
     </section>
   );

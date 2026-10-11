@@ -4,7 +4,6 @@ import { api, ApiError, type Course, type Source } from "./api";
 import { progressPercent } from "./bbox";
 import { chatKey, chatStore } from "./chatStore";
 import { canManageSources, courseHue, doubtsBySource, groupMaterials, KIND_LABEL, materialTitle } from "./courseLogic";
-import { DoubtBox, type DoubtBoxHandle, type DoubtScope } from "./DoubtBox";
 import { Icon } from "./Icon";
 import { CourseStatus } from "./Library";
 import { PdfThumb } from "./PdfView";
@@ -22,9 +21,9 @@ function sourceStatus(s: Source, courseProgress: number): string {
   return `Processing, ${progressPercent(job?.progress ?? courseProgress)}%`;
 }
 
-function Material({ s, course, doubts, canManage, busy, onAsk, onRemove, onRetry }: {
+function Material({ s, course, doubts, canManage, busy, onRemove, onRetry }: {
   s: Source; course: Course; doubts: number; canManage: boolean; busy: boolean;
-  onAsk: () => void; onRemove: () => void; onRetry: (jobId: number) => void;
+  onRemove: () => void; onRetry: (jobId: number) => void;
 }) {
   const ready = s.state === "ready";
   const working = s.state === "queued" || s.state === "processing";
@@ -47,7 +46,7 @@ function Material({ s, course, doubts, canManage, busy, onAsk, onRemove, onRetry
       <div className="material-actions">
         {s.job?.status === "dead" && <button type="button" onClick={() => onRetry(s.job!.id)}>Try again</button>}
         {ready && <Link className="button" to={`/courses/${course.id}/read/${s.id}`}><Icon name="read" size={16} /> Read</Link>}
-        {ready && <button type="button" onClick={onAsk}><Icon name="doubt" size={16} /> Ask about this</button>}
+        {ready && <Link className="button" to={`/chat?course=${course.id}&file=${s.id}`}><Icon name="doubt" size={16} /> Ask a doubt</Link>}
         {removable && (
           <button type="button" className="icon-button quiet" onClick={onRemove} aria-label={`Remove ${s.filename}`} title="Remove from course">
             <Icon name="close" size={16} />
@@ -71,12 +70,10 @@ export function CoursePage({ userId, onOpen, onRenamed, onDeleted, onGone, onUpd
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [filter, setFilter] = useState("");
-  const [scope, setScope] = useState<DoubtScope>({ kind: "course" });
   const [confirmRemove, setConfirmRemove] = useState<Source | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const confirmDelete = useRef<HTMLDialogElement>(null);
   const removeDialog = useRef<HTMLDialogElement>(null);
-  const doubt = useRef<DoubtBoxHandle>(null);
   const conv = useSyncExternalStore(chatStore.subscribe, () => chatStore.get(chatKey(userId, courseId)));
   const doubts = useMemo(() => doubtsBySource(conv.turns), [conv.turns]);
 
@@ -84,6 +81,7 @@ export function CoursePage({ userId, onOpen, onRenamed, onDeleted, onGone, onUpd
   useEffect(() => { if (gone) onGone(); }, [gone, onGone]);
   useEffect(() => { if (course) onUpdated?.(course); }, [course, onUpdated]);
   useEffect(() => { if (confirmRemove) removeDialog.current?.showModal(); }, [confirmRemove]);
+  useEffect(() => { if (Number.isFinite(courseId)) void chatStore.load(chatKey(userId, courseId), courseId); }, [userId, courseId]);   // doubt counts per file
 
   if (gone) return <div className="empty-state"><h2>This course no longer exists</h2><p>It may have been deleted.</p><Link className="button primary" to="/">Back to my courses</Link></div>;
   if (!course) return loadError ? <p role="alert" className="error">The course could not be loaded: {loadError} <button onClick={() => void reload()}>Try again</button></p>
@@ -127,7 +125,6 @@ export function CoursePage({ userId, onOpen, onRenamed, onDeleted, onGone, onUpd
     catch (e) { setError((e as Error).message); setBusy(false); }
   }
 
-  const askAbout = (s: Source) => { setScope({ kind: "source", id: s.id }); doubt.current?.focus(); };
   const pick = () => input.current?.click();
 
   return (
@@ -154,13 +151,12 @@ export function CoursePage({ userId, onOpen, onRenamed, onDeleted, onGone, onUpd
             </>}
           </div>
         </div>
-        <details className="menu">
-          <summary className="icon-button" aria-label="Course options"><Icon name="more" /></summary>
-          <div className="menu-list" role="menu">
-            <button type="button" role="menuitem" onClick={(e) => { (e.currentTarget.closest("details") as HTMLDetailsElement).open = false; setDraft(course.name); setEditing(true); }}>Rename course</button>
-            <button type="button" role="menuitem" className="danger" onClick={(e) => { (e.currentTarget.closest("details") as HTMLDetailsElement).open = false; confirmDelete.current?.showModal(); }}>Delete course…</button>
+        {!editing && (
+          <div className="course-actions">
+            <button type="button" onClick={() => { setDraft(course.name); setEditing(true); }}><Icon name="review" size={16} /> Rename</button>
+            <button type="button" className="danger" onClick={() => confirmDelete.current?.showModal()}><Icon name="trash" size={16} /> Delete course</button>
           </div>
-        </details>
+        )}
       </header>
 
       {error && <p role="alert" className="error">{error}</p>}
@@ -199,7 +195,7 @@ export function CoursePage({ userId, onOpen, onRenamed, onDeleted, onGone, onUpd
               <ul>
                 {g.sources.map((s) => (
                   <Material key={s.id} s={s} course={course} doubts={doubts.get(s.id) ?? 0} canManage={manage} busy={busy}
-                            onAsk={() => askAbout(s)} onRemove={() => setConfirmRemove(s)}
+                            onRemove={() => setConfirmRemove(s)}
                             onRetry={(id) => void api.retryJob(id).then(reload).catch((e: Error) => setError(e.message))} />
                 ))}
               </ul>
@@ -222,10 +218,11 @@ export function CoursePage({ userId, onOpen, onRenamed, onDeleted, onGone, onUpd
         </div>
 
         <aside className="course-side">
-          <DoubtBox ref={doubt} userId={userId} course={course} scope={scope} choices={[{ kind: "course" }]} onScope={setScope} />
           <nav className="study-links" aria-label="Study this course">
+            <Link to={`/chat?course=${course.id}`} className={course.chat_ready ? undefined : "off"}><Icon name="doubt" /><span><strong>Ask a doubt</strong>{course.chat_ready ? "About the whole course or one file" : "Opens once a file is processed"}</span></Link>
             <Link to="/quiz" className={course.practice_ready ? undefined : "off"}><Icon name="practice" /><span><strong>Practice</strong>Quizzes picked for what you know least</span></Link>
-            <Link to="/flashcards"><Icon name="cards" /><span><strong>Flashcards</strong>Quick recall from checked questions</span></Link>
+            <Link to="/flashcards" className={course.practice_ready ? undefined : "off"}><Icon name="cards" /><span><strong>Flashcards</strong>Quick recall from checked questions</span></Link>
+            <Link to="/dashboard" className={course.map_ready ? undefined : "off"}><Icon name="progress" /><span><strong>Progress</strong>Mastery by topic and what to revise</span></Link>
             <Link to="/map" className={course.map_ready ? undefined : "off"}><Icon name="map" /><span><strong>Course map</strong>Topics and what to learn first</span></Link>
           </nav>
         </aside>

@@ -81,3 +81,43 @@ export function doubtsBySource(turns: Turn[]): Map<number, number> {
   for (const t of turns) for (const s of t.sources) counts.set(s.id, (counts.get(s.id) ?? 0) + 1);
   return counts;
 }
+
+/** What a course screen needs before it can open: a processed file (the tutor), the topic map (map, progress,
+ *  review) or the question bank on top of the map (practice, flashcards). */
+export type Need = "chat" | "map" | "practice";
+
+/** Why a course screen cannot open yet, and what can be done about it. The map exists once the first taxonomy version is
+ *  active; that build starts only after every queued or processing file has finished. Practice also needs the bank. */
+export type CourseWait =
+  | { kind: "ready" }
+  | { kind: "empty" }                                              // no material
+  | { kind: "reading"; done: number; total: number; failed: Source[] }   // files still being processed
+  | { kind: "building"; progress: number }                         // the topic map is being built
+  | { kind: "questions"; progress: number }                        // practice questions are being written
+  | { kind: "failed"; error: string | null; jobId: number | null; files: Source[] }   // retry the job, or fix the files
+  | { kind: "missing" };                                           // idle course without a map: start a build
+
+const MAP_JOBS = new Set(["build_taxonomy", "activate_taxonomy"]);
+
+export function courseWait(course: Course, need: Need): CourseWait {
+  if (need === "chat" ? course.chat_ready : need === "map" ? course.map_ready : course.practice_ready) return { kind: "ready" };
+  const files = course.sources.filter((s) => s.state !== "retired");
+  if (files.length === 0) return { kind: "empty" };
+  const failedFiles = files.filter((s) => s.state === "failed");
+  const working = files.some((s) => s.state === "queued" || s.state === "processing");
+  const reading = { kind: "reading" as const, done: files.filter((s) => s.state === "ready").length, total: files.length, failed: failedFiles };
+  if (need === "chat") {
+    if (working) return reading;
+    return failedFiles.length === files.length ? { kind: "failed", error: null, jobId: null, files: failedFiles } : { kind: "building", progress: course.progress };
+  }
+  const dead = course.jobs.find((j) => j.status === "dead" && (MAP_JOBS.has(j.kind) || (course.map_ready && j.kind === "fill_bank")));
+  if (dead) return { kind: "failed", error: dead.last_error, jobId: dead.id, files: [] };
+  if (course.map_ready) return { kind: "questions", progress: course.progress };   // practice: the bank is being filled
+  if (course.state === "ingesting" || working) return reading;
+  if (course.state === "building_taxonomy" || course.state === "updating" || course.jobs.some((j) => MAP_JOBS.has(j.kind)))
+    return { kind: "building", progress: course.progress };
+  if (course.state === "failed") {
+    return { kind: "failed", error: course.jobs.find((j) => j.status === "dead")?.last_error ?? null, jobId: null, files: failedFiles };
+  }
+  return { kind: "missing" };
+}
