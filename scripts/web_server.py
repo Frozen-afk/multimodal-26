@@ -17,6 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 ROOT = Path(__file__).resolve().parents[1]
 HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
                "transfer-encoding", "upgrade"}
+FORWARDED_HEADERS = {"forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "cf-connecting-ip"}
 
 
 def create_app(dist=None, api_url=None, transport=None, allowed_hosts=None):
@@ -50,7 +51,7 @@ def create_app(dist=None, api_url=None, transport=None, allowed_hosts=None):
     async def proxy(path: str, request: Request):
         # Construct from a fixed base; a client-supplied absolute path cannot change the upstream host.
         url = httpx.URL(api_url + "/" + path.lstrip("/")).copy_with(query=request.url.query.encode())
-        blocked = HOP_HEADERS | {"host"} | set(request.headers.get("connection", "").lower().split(","))
+        blocked = HOP_HEADERS | FORWARDED_HEADERS | {"host"} | set(request.headers.get("connection", "").lower().split(","))
         headers = [(k, v) for k, v in request.headers.raw if k.decode().lower().strip() not in blocked]
         outbound = request.app.state.upstream.build_request(request.method, url, headers=headers,
                                                            content=request.stream())

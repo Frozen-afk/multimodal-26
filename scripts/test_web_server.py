@@ -40,6 +40,7 @@ def test_proxy_preserves_auth_cookies_uploads_and_range_responses(dist):
 
     @upstream.post("/upload")
     async def upload(request: Request):
+        assert "x-forwarded-for" not in request.headers and "x-forwarded-proto" not in request.headers
         return {"bytes": len(await request.body()), "auth": request.headers.get("authorization")}
 
     @upstream.get("/file")
@@ -53,7 +54,9 @@ def test_proxy_preserves_auth_cookies_uploads_and_range_responses(dist):
         cookies = response.headers.get_list("set-cookie")
         assert len(cookies) == 2 and "Path=/api/auth" in cookies[0] and "Secure" in cookies[0]
         assert client.post("/api/auth/refresh").json()["refresh"] == "test-refresh"
-        response = client.post("/api/upload", content=b"x" * 100_000, headers={"Authorization": "Bearer test"})
+        response = client.post("/api/upload", content=b"x" * 100_000,
+                               headers={"Authorization": "Bearer test", "X-Forwarded-For": "spoofed-client",
+                                        "X-Forwarded-Proto": "https"})
         assert response.json() == {"bytes": 100_000, "auth": "Bearer test"}
         response = client.get("/api/file", headers={"Range": "bytes=0-2"})
         assert response.status_code == 206 and response.content == b"PDF"

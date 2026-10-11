@@ -153,7 +153,7 @@ def start(*, build: bool = True) -> None:
         _spawn("bulk-worker", [str(python), "-m", "app.worker", "--queue", "bulk"], env=env)
         _spawn("voice-worker", [str(python), "-m", "app.worker", "--queue", "voice"], env=env)
         web = _spawn("web", [str(python), "-m", "uvicorn", "scripts.web_server:app", "--host", "127.0.0.1",
-                             "--port", str(WEB_PORT)], env=env)
+                             "--port", str(WEB_PORT), "--no-proxy-headers"], env=env)
         _wait(f"http://127.0.0.1:{WEB_PORT}/api/ready", web)
     except Exception:
         stop()
