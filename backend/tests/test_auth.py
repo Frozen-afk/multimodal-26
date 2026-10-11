@@ -5,7 +5,6 @@ from app import auth
 from fastapi.testclient import TestClient
 from test_main import app_with_fakes
 
-XHR = {"X-Requested-With": "XMLHttpRequest"}
 PASSWORD = "correct-horse-1"
 
 
@@ -35,9 +34,8 @@ def test_register_login_me_and_profile(anon):
     body = r.json()
     assert body["token_type"] == "bearer" and body["expires_in"] == 30 * 60
     assert body["user"]["username"] == "asha" and body["user"]["student_id"]
-    cookies = r.headers.get_list("set-cookie")
-    assert any(c.startswith("refresh_token=") and "HttpOnly" in c and "Path=/auth" in c and "SameSite=strict" in c
-               for c in cookies)
+    assert body["refresh_token"] and body["media_token"] and body["media_expires_in"] == 24 * 3600
+    assert not r.headers.get_list("set-cookie")   # nothing shared by the browser's tabs: each tab keeps its own tokens
     assert r.headers["cache-control"] == "no-store"
     me = anon.get("/auth/me", headers=bearer(r))
     assert me.json() == body["user"]
@@ -88,8 +86,8 @@ def test_protected_routes_need_a_valid_access_token(anon, make_settings):
     assert anon.get("/auth/me").status_code == 401
     assert anon.get("/courses", headers={"Authorization": "Bearer junk"}).status_code == 401
     r = register(anon)
-    refresh = r.cookies.get("refresh_token") or anon.cookies.get("refresh_token", path="/auth")
-    assert anon.get("/courses", headers={"Authorization": f"Bearer {refresh}"}).status_code == 401   # wrong type
+    for other in ("refresh_token", "media_token"):   # wrong type
+        assert anon.get("/courses", headers={"Authorization": f"Bearer {r.json()[other]}"}).status_code == 401
     s = anon.app.state.settings
     expired = auth.create_access_token(r.json()["user"]["id"], 0, s.jwt_secret_key, -1)
     assert anon.get("/courses", headers={"Authorization": f"Bearer {expired}"}).json()["detail"] == "token expired"
@@ -98,27 +96,57 @@ def test_protected_routes_need_a_valid_access_token(anon, make_settings):
     assert anon.get("/courses", headers=bearer(r)).status_code == 200
 
 
-def test_the_access_cookie_only_opens_media_reads(anon):
-    register(anon)
-    assert anon.cookies.get("access_token")
-    assert anon.get("/courses").status_code == 401                          # the cookie is not a bearer token
-    assert anon.get("/units/999999/image").status_code == 404               # authenticated, just missing
-    assert anon.get("/sources/999999/file").status_code == 404
+def test_the_media_token_only_opens_media_reads(anon):
+    r = register(anon)
+    media = {"media_token": r.json()["media_token"]}
+    assert anon.get("/courses", params=media).status_code == 401                   # not a bearer token anywhere else
+    assert anon.get("/units/999999/image", params=media).status_code == 404        # authenticated, just missing
+    assert anon.get("/sources/999999/file", params=media).status_code == 404
+    assert anon.get("/sources/999999/file").status_code == 401
+    access = {"media_token": r.json()["access_token"]}                             # other token types do not open media
+    assert anon.get("/sources/999999/file", params=access).status_code == 401
+    other = {"media_token": register(anon, "bobby").json()["media_token"]}
+    cid = anon.post("/courses", json={"name": "c"}, headers=bearer(r)).json()["id"]
+    with anon.app.state.pool.connection() as db:
+        sid = db.execute("INSERT INTO sources (course_id, kind, filename, path, sha256, bytes)"
+                         " VALUES (%s, 'pdf', 'a.pdf', 'x', 'h', 1) RETURNING id", (cid,)).fetchone()["id"]
+    assert anon.get(f"/sources/{sid}/file", params=media).json() == {"detail": "file not found"}   # owner gets past
+    assert anon.get(f"/sources/{sid}/file", params=other).json() == {"detail": "source not found"}   # another user does not
+    assert anon.delete(f"/courses/{cid}/chat", params=media).status_code == 401      # writes never take a media token
 
 
 def test_refresh_rotates_and_logout_revokes_every_session(anon):
     first = register(anon)
-    old_refresh = anon.cookies.get("refresh_token", path="/auth")
-    assert anon.post("/auth/refresh").status_code == 403                    # CSRF guard: header required
-    r = anon.post("/auth/refresh", headers=XHR)
+    old_refresh = first.json()["refresh_token"]
+    assert anon.post("/auth/refresh").status_code == 422                    # the tab sends its token in the body
+    r = anon.post("/auth/refresh", json={"refresh_token": old_refresh})
     assert r.status_code == 200 and anon.get("/courses", headers=bearer(r)).status_code == 200
-    assert anon.post("/auth/logout", headers=XHR).json() == {"ok": True}
-    assert anon.post("/auth/refresh", headers=XHR).status_code == 401      # cookie cleared
-    anon.cookies.set("refresh_token", old_refresh, path="/auth")            # a stolen copy is revoked too
-    gone = anon.post("/auth/refresh", headers=XHR)
+    assert r.json()["refresh_token"] and r.json()["user"]["id"] == first.json()["user"]["id"]
+    junk = anon.post("/auth/refresh", json={"refresh_token": "junk"})
+    assert junk.status_code == 401 and junk.json()["detail"] == "invalid token"
+    access = anon.post("/auth/refresh", json={"refresh_token": first.json()["access_token"]})
+    assert access.status_code == 401                                         # an access token cannot renew
+    assert anon.post("/auth/logout", json={"refresh_token": r.json()["refresh_token"]}).json() == {"ok": True}
+    gone = anon.post("/auth/refresh", json={"refresh_token": old_refresh})  # every copy is revoked
     assert gone.status_code == 401 and gone.json()["detail"] == "session revoked"
     revoked = anon.get("/courses", headers=bearer(first))                  # and so is an unexpired access token
     assert revoked.status_code == 401 and revoked.json()["detail"] == "session revoked"
+    media = anon.get("/units/999999/image", params={"media_token": first.json()["media_token"]})
+    assert media.status_code == 401 and media.json()["detail"] == "session revoked"
+    assert anon.post("/auth/logout", json={"refresh_token": "junk"}).json() == {"ok": True}
+
+
+def test_two_tabs_of_one_browser_stay_signed_in_to_two_accounts(anon):
+    """One client stands for one browser: its two tabs hold two accounts, and neither renewal changes the other."""
+    alice, bob = register(anon, "alice").json(), register(anon, "bobby").json()
+    for _ in range(2):
+        alice = anon.post("/auth/refresh", json={"refresh_token": alice["refresh_token"]}).json()
+        bob = anon.post("/auth/refresh", json={"refresh_token": bob["refresh_token"]}).json()
+        assert anon.get("/auth/me", headers={"Authorization": f"Bearer {alice['access_token']}"}).json()["username"] == "alice"
+        assert anon.get("/auth/me", headers={"Authorization": f"Bearer {bob['access_token']}"}).json()["username"] == "bobby"
+    anon.post("/auth/logout", json={"refresh_token": bob["refresh_token"]})   # Bob signing out leaves Alice's tab alone
+    assert anon.post("/auth/refresh", json={"refresh_token": alice["refresh_token"]}).status_code == 200
+    assert anon.post("/auth/refresh", json={"refresh_token": bob["refresh_token"]}).status_code == 401
 
 
 def test_a_user_cannot_touch_another_users_learner_data(anon):

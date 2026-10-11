@@ -87,7 +87,7 @@ function AfterSignIn() {
 export function App() {
   const auth = useSyncExternalStore(session.subscribe, session.get);
   useEffect(() => {
-    void refresh();   // restore the session from the refresh cookie
+    void refresh();   // restore this tab's session after a reload (a new tab starts signed out)
     const onVisible = () => { if (document.visibilityState === "visible") resumeIfStale(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);

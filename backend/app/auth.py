@@ -2,10 +2,12 @@
 
 Users register with username + password + display_name. A linked student row
 is created automatically (1:1). Access tokens (short-lived, in Authorization
-header) protect every route; refresh tokens (long-lived, httpOnly cookie) let
-the client silently renew without re-entering credentials. Both carry the user's
-token_version, checked on every request, so logout revokes every session of that
-user at once.
+header) protect every route; refresh tokens (long-lived) let the client silently
+renew without re-entering credentials. No cookie is set: each browser tab keeps
+its own refresh token, so two tabs can be signed in to two accounts. Media tokens
+open only the read-only media URLs (<img>, <video>, pdf.js and downloads cannot
+send a header). All carry the user's token_version, checked on every request, so
+logout revokes every session of that user at once.
 """
 
 import re
@@ -84,6 +86,15 @@ def create_refresh_token(user_id: int, token_version: int, secret: str, expires_
     return jwt.encode(
         {"sub": str(user_id), "type": "refresh", "ver": token_version, "iat": now,
          "exp": now + timedelta(days=expires_days)},
+        secret, algorithm="HS256",
+    )
+
+
+def create_media_token(user_id: int, token_version: int, secret: str, expires_hours: int = 24) -> str:
+    now = datetime.now(UTC)
+    return jwt.encode(
+        {"sub": str(user_id), "type": "media", "ver": token_version, "iat": now,
+         "exp": now + timedelta(hours=expires_hours)},
         secret, algorithm="HS256",
     )
 

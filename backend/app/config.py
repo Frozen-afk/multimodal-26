@@ -79,11 +79,14 @@ class Settings(BaseSettings):
     data_dir: str = "./data"
 
     # Auth. Leave JWT_SECRET_KEY unset only for local development: a random per-process secret is then used, so
-    # sessions end on restart and multiple workers cannot share them. Set COOKIE_SECURE=true when served over HTTPS.
+    # sessions end on restart and multiple workers cannot share them.
     jwt_secret_key: str = ""
     jwt_access_token_expire_minutes: int = 30
     jwt_refresh_token_expire_days: int = 7
-    cookie_secure: bool = False
+    # Media tokens open <img>/<video>/PDF URLs; the client keeps one for at least half its life so a playing video's URL
+    # does not change under it.
+    media_token_expire_hours: int = 24
+    cookie_secure: bool = False   # unused since sessions became per tab (no cookies); kept so existing .env files load
     # Exact browser-facing hosts for the production web gateway (comma-separated). Launcher reads this from .env.
     web_allowed_hosts: str = ""
     login_max_failures: int = 10
@@ -215,7 +218,7 @@ class Settings(BaseSettings):
         elif self.jwt_secret_key == "change-me-in-production-use-a-long-random-string" or len(self.jwt_secret_key) < 32:
             raise ValueError("JWT_SECRET_KEY must be a random string of at least 32 characters "
                              "(python -c 'import secrets; print(secrets.token_urlsafe(64))')")
-        if self.jwt_access_token_expire_minutes < 1 or self.jwt_refresh_token_expire_days < 1:
+        if min(self.jwt_access_token_expire_minutes, self.jwt_refresh_token_expire_days, self.media_token_expire_hours) < 1:
             raise ValueError("JWT token lifetimes must be positive")
         if bool(self.image_base_url) != bool(self.image_model):
             raise ValueError("IMAGE_BASE_URL and IMAGE_MODEL must be set together")

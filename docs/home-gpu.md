@@ -92,12 +92,13 @@ python scripts/home_gpu.py restart
 ```
 
 Replace `YOUR_CURRENT_HTTPS_URL` with the actual URL printed by your tunnel, or your stable HTTPS domain. The helper
-keeps an existing JWT key or creates one privately, enables Secure cookies, saves the host allowlist in `.env`, and
-keeps a private backup. Use HTTPS after enabling it; an HTTP LAN page cannot restore Secure session cookies. The
+keeps an existing JWT key or creates one privately, saves the host allowlist in `.env`, and keeps a private backup.
+Sessions use no cookies: each browser tab signs in on its own and keeps its refresh token for that tab only, so two tabs
+can hold two accounts, and a new tab starts signed out. `COOKIE_SECURE` is still accepted but no longer used. The
 launcher also recognises the older `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` export during transition.
 
-The web gateway serves SPA deep links, streams API uploads/downloads, keeps multiple Set-Cookie headers and rewrites
-the refresh-cookie path to `/api/auth`. It passes range requests for PDF/video and returns a retryable error when the
+The web gateway serves SPA deep links and streams API uploads/downloads. It never keeps cookies of its own, so no
+browser can receive another browser's session. It passes range requests for PDF/video and returns a retryable error when the
 API is down. Missing assets return 404, not the HTML page. Build assets use immutable caching; the index is revalidated.
 
 A quick tunnel through a Mac is a temporary demo: its public hostname, SSH connection and Mac availability can all

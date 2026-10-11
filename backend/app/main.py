@@ -110,7 +110,14 @@ class AuthResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int   # seconds
+    refresh_token: str
+    media_token: str   # ?media_token= on the read-only media URLs
+    media_expires_in: int   # seconds
     user: UserOut
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=1, max_length=2048)
 
 
 class ChatRequest(BaseModel):
@@ -279,10 +286,9 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
 
     # --- auth middleware: protect every route except the whitelist ------
     PUBLIC_PATHS = frozenset({"/health", "/ready", "/auth/register", "/auth/login", "/auth/refresh", "/auth/logout"})
-    # <img>, <video> and the PDF viewer cannot send an Authorization header; these read-only GETs also accept the
-    # SameSite=Strict access-token cookie. Nothing else does, so the cookie cannot be used for cross-site writes.
+    # <img>, <video>, the PDF viewer and download links cannot send an Authorization header; these read-only GETs also
+    # accept a media token in the query. Nothing else does, so a media token cannot change anything.
     MEDIA_PATH = re.compile(r"^/(sources/\d+/file|units/\d+/image|answers/\d+/visual/image|evaluation/reports/\d+/files/.+)$")
-    ACCESS_COOKIE, REFRESH_COOKIE = "access_token", "refresh_token"
 
     def _unauthorized(detail: str) -> JSONResponse:
         return JSONResponse({"detail": detail}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
@@ -294,13 +300,13 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
             return await call_next(request)
         authorization = request.headers.get("authorization", "")
         if authorization.startswith("Bearer "):
-            token = authorization[7:]
-        elif request.method in ("GET", "HEAD") and MEDIA_PATH.match(path) and request.cookies.get(ACCESS_COOKIE):
-            token = request.cookies[ACCESS_COOKIE]
+            token, kind = authorization[7:], "access"
+        elif request.method in ("GET", "HEAD") and MEDIA_PATH.match(path) and request.query_params.get("media_token"):
+            token, kind = request.query_params["media_token"], "media"
         else:
             return _unauthorized("not authenticated")
         try:
-            payload = auth.decode_token(token, request.app.state.settings.jwt_secret_key, "access")
+            payload = auth.decode_token(token, request.app.state.settings.jwt_secret_key, kind)
         except auth.AuthError as e:
             return _unauthorized(str(e))
         version = await run_in_threadpool(auth.token_version, request.app.state.pool, payload["sub"])
@@ -334,37 +340,23 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
     def _client(request: Request) -> str:
         return request.client.host if request.client else "unknown"
 
-    def _require_xhr(request: Request) -> None:
-        """Cookie-authenticated POSTs need a header a cross-site form cannot send (forces a CORS preflight)."""
-        if request.headers.get("x-requested-with") != "XMLHttpRequest":
-            raise HTTPException(403, "missing X-Requested-With header")
-
-    def _set_auth_cookies(response: Response, access: str, refresh: str, s: Settings) -> None:
-        response.set_cookie(key=REFRESH_COOKIE, value=refresh, httponly=True, samesite="strict",
-                            secure=s.cookie_secure, path="/auth", max_age=s.jwt_refresh_token_expire_days * 86400)
-        response.set_cookie(key=ACCESS_COOKIE, value=access, httponly=True, samesite="strict",
-                            secure=s.cookie_secure, path="/", max_age=s.jwt_access_token_expire_minutes * 60)
-
-    def _clear_auth_cookies(response: Response, s: Settings) -> None:
-        response.delete_cookie(REFRESH_COOKIE, path="/auth", httponly=True, samesite="strict", secure=s.cookie_secure)
-        response.delete_cookie(ACCESS_COOKIE, path="/", httponly=True, samesite="strict", secure=s.cookie_secure)
-
     def _user_out(u: dict) -> UserOut:
         return UserOut(id=u["id"], username=u["username"], display_name=u["display_name"], student_id=u.get("student_id"),
                        course_id=u.get("active_course_id"), voice_language=u.get("voice_language") or "auto")
 
-    def _auth_response(response: Response, user: dict, s: Settings) -> AuthResponse:
-        access = auth.create_access_token(user["id"], user["token_version"], s.jwt_secret_key,
-                                          s.jwt_access_token_expire_minutes)
-        refresh = auth.create_refresh_token(user["id"], user["token_version"], s.jwt_secret_key,
-                                            s.jwt_refresh_token_expire_days)
-        _set_auth_cookies(response, access, refresh, s)
-        return AuthResponse(access_token=access, expires_in=s.jwt_access_token_expire_minutes * 60,
-                            user=_user_out(user))
+    def _auth_response(user: dict, s: Settings) -> AuthResponse:
+        ver = user["token_version"]
+        return AuthResponse(
+            access_token=auth.create_access_token(user["id"], ver, s.jwt_secret_key, s.jwt_access_token_expire_minutes),
+            expires_in=s.jwt_access_token_expire_minutes * 60,
+            refresh_token=auth.create_refresh_token(user["id"], ver, s.jwt_secret_key, s.jwt_refresh_token_expire_days),
+            media_token=auth.create_media_token(user["id"], ver, s.jwt_secret_key, s.media_token_expire_hours),
+            media_expires_in=s.media_token_expire_hours * 3600,
+            user=_user_out(user))
 
     # --- auth routes ----------------------------------------------------
     @app.post("/auth/register", status_code=201)
-    def auth_register(body: RegisterRequest, request: Request, response: Response) -> AuthResponse:
+    def auth_register(body: RegisterRequest, request: Request) -> AuthResponse:
         if body.password != body.confirm_password:
             raise HTTPException(422, "passwords do not match")
         if problem := auth.password_problem(body.password):
@@ -377,10 +369,10 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         by_address.fail(key)   # every registration counts: bounds account creation per address
         with request.app.state.pool.connection() as conn:
             user = auth.register_user(conn, body.username, body.password, body.display_name)
-        return _auth_response(response, user, request.app.state.settings)
+        return _auth_response(user, request.app.state.settings)
 
     @app.post("/auth/login")
-    def auth_login(body: LoginRequest, request: Request, response: Response) -> AuthResponse:
+    def auth_login(body: LoginRequest, request: Request) -> AuthResponse:
         by_user, by_address = _limiters(request)
         user_key, address_key = f"user:{body.username.lower()}", f"addr:{_client(request)}"
         by_user.check(user_key)
@@ -393,41 +385,31 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                 by_address.fail(address_key)
                 raise
         by_user.reset(user_key)
-        return _auth_response(response, user, request.app.state.settings)
+        return _auth_response(user, request.app.state.settings)
 
     @app.post("/auth/refresh")
-    def auth_refresh(request: Request, response: Response) -> AuthResponse:
-        _require_xhr(request)
+    def auth_refresh(body: RefreshRequest, request: Request) -> AuthResponse:
         s = request.app.state.settings
-        token = request.cookies.get(REFRESH_COOKIE)
-        if not token:
-            raise HTTPException(401, "no refresh token")
         try:
-            payload = auth.decode_token(token, s.jwt_secret_key, "refresh")
+            payload = auth.decode_token(body.refresh_token, s.jwt_secret_key, "refresh")
             with request.app.state.pool.connection() as conn:
                 user = auth.get_user_by_id(conn, payload["sub"])
             if payload.get("ver") != user["token_version"]:
                 raise auth.AuthError("session revoked")
         except auth.AuthError as e:
-            failed = JSONResponse({"detail": str(e)}, status_code=401)
-            _clear_auth_cookies(failed, s)
-            return failed
-        return _auth_response(response, user, s)
+            return _unauthorized(str(e))
+        return _auth_response(user, s)
 
     @app.post("/auth/logout")
-    def auth_logout(request: Request, response: Response) -> dict:
-        """Ends every session of the user (all devices), not only this browser's."""
-        _require_xhr(request)
+    def auth_logout(body: RefreshRequest, request: Request) -> dict:
+        """Ends every session of the user (all tabs and devices), not only this tab's."""
         s = request.app.state.settings
-        token = request.cookies.get(REFRESH_COOKIE)
-        if token:
-            try:
-                payload = auth.decode_token(token, s.jwt_secret_key, "refresh")
-                with request.app.state.pool.connection() as conn:
-                    auth.revoke_sessions(conn, payload["sub"])
-            except auth.AuthError:
-                pass   # already invalid: nothing to revoke
-        _clear_auth_cookies(response, s)
+        try:
+            payload = auth.decode_token(body.refresh_token, s.jwt_secret_key, "refresh")
+            with request.app.state.pool.connection() as conn:
+                auth.revoke_sessions(conn, payload["sub"])
+        except auth.AuthError:
+            pass   # already invalid: nothing to revoke
         return {"ok": True}
 
     @app.get("/auth/me")

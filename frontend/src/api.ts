@@ -1,5 +1,5 @@
 // Types mirror backend/app/models.py (CourseOut, Answer, Citation). The dev proxy maps /api to the backend.
-// Every call carries the session's bearer token; a 401 renews it once from the refresh cookie and retries.
+// Every call carries the session's bearer token; a 401 renews it once from the tab's refresh token and retries.
 
 import { refresh, session, type User } from "./session";
 
@@ -212,7 +212,13 @@ function send(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   const token = session.token();
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  return fetch(`/api${path}`, { ...init, headers, credentials: "same-origin" });
+  return fetch(`/api${path}`, { ...init, headers, credentials: "omit" });
+}
+
+/** <img>, <video>, pdf.js and download links cannot send the bearer header: they carry the tab's media token. */
+export function mediaUrl(url: string): string {
+  const token = session.mediaToken();
+  return token ? `${url}${url.includes("?") ? "&" : "?"}media_token=${encodeURIComponent(token)}` : url;
 }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -319,10 +325,8 @@ export const api = {
     call<EvalSession>(`/evaluation/sessions/${id}/items/${itemId}/annotation`, { ...json(body), method: "PUT" }),
   evalGenerate: (id: number, mode: "diagnostic" | "formal", includePersonalization: boolean) =>
     call<EvalReport>(`/evaluation/sessions/${id}/reports`, json({ mode, include_personalization: includePersonalization })),
-  // a download link cannot send the bearer header either: authorized by the access cookie like the media URLs below
-  evalFileUrl: (reportId: number, name: string) => `/api/evaluation/reports/${reportId}/files/${name}`,
-  // <img>, <video> and pdf.js cannot send the bearer header: these URLs are authorized by the httpOnly access cookie.
-  fileUrl: (sourceId: number) => `/api/sources/${sourceId}/file`,
-  imageUrl: (unitId: number) => `/api/units/${unitId}/image`,
+  evalFileUrl: (reportId: number, name: string) => mediaUrl(`/api/evaluation/reports/${reportId}/files/${name}`),
+  fileUrl: (sourceId: number) => mediaUrl(`/api/sources/${sourceId}/file`),
+  imageUrl: (unitId: number) => mediaUrl(`/api/units/${unitId}/image`),
   unit: (unitId: number, courseId?: number) => call<Citation>(`/units/${unitId}${courseId ? `?course_id=${courseId}` : ""}`),
 };

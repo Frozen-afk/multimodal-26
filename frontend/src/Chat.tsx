@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link, useSearchParams } from "react-router";
 import { checked, layout, otherDiagrams, sections } from "./answerView";
-import { api, ApiError, type Answer, type Citation, type Claim, type Course, type CourseSummary, type GeneratedVisual, type VisualOut } from "./api";
+import { api, ApiError, mediaUrl, type Answer, type Citation, type Claim, type Course, type CourseSummary, type GeneratedVisual, type VisualOut } from "./api";
 import { activeSources, chatKey, chatStore, EMPTY, pending, scopeLabel, waitingOnServer, type Conversation, type Mode, type Turn } from "./chatStore";
 import { CoursePending } from "./CourseGate";
 import { CitationPanel } from "./CitationPanel";
@@ -58,7 +58,7 @@ export function VisualGenerator({ a, onOpen }: { a: Answer; onOpen: (c: Citation
       {error && <p className="error" role="alert">{error}</p>}
       {visual && (
         <figure>
-          <img src={visual.image_url} alt="AI-generated illustration of the verified explanation" loading="lazy" />
+          <img src={mediaUrl(visual.image_url)} alt="AI-generated illustration of the verified explanation" loading="lazy" />
           <figcaption>
             <strong>AI-generated illustration</strong> · {visual.caption}
             <span className="muted"> Model: {visual.model}.</span>
