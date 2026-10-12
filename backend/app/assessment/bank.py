@@ -53,6 +53,13 @@ AVOID_STEMS = 8
 ROLE_ORDER = {"definition": 0, "example": 1, "derivation": 2, "figure": 3, "mention": 4}
 # A unit "contains equations" if it has an assignment-like `=` next to a digit, an operator or a greek/math symbol.
 EQUATION = re.compile(r"(?:[A-Za-z_][\w ]*\s*=\s*\S*[\d+\-*/^(])|[∑√∫≈≤≥]|\d\s*[*/^]\s*\d")
+# A stem the student reads alone must not point at the passages the generator saw ("according to the provided text",
+# "the visual guide", "the passage above"); it names the file and page instead, and the card shows the source.
+UNSEEN_REFERENCE = re.compile(
+    r"\b(?:provided|given|accompanying|above|following|supplied|attached)\s+(?:text|texts|passage|passages|excerpt|"
+    r"excerpts|visual(?:\s+guide)?|guide|image|images|picture|diagram|figure|context|material|document|notes?)\b"
+    r"|\b(?:text|passage|excerpt|figure|diagram|image|graph|table)s?\s+(?:above|below|provided|shown here)\b"
+    r"|\b(?:the|these|this)\s+passages?\b|\bvisual guide\b|\[U\d+\]", re.I)
 _NUMBER = re.compile(r"[-+]?\d[\d,]*\.?\d*(?:[eE][-+]?\d+)?|[-+]?\.\d+")
 
 TYPE_RULES = {
@@ -91,6 +98,7 @@ class Context:
     units: dict[int, str]                       # unit id -> text, evidence order
     avoid: list[str]
     variant: int                                # how many questions of this concept and type exist, all statuses
+    labels: dict[int, str] = field(default_factory=dict)   # unit id -> where it is ("Lecture 1.pdf, page 4, figure")
 
 
 @dataclass
@@ -174,7 +182,27 @@ def load_context(conn: psycopg.Connection, concept_id: int, qtype: str) -> Conte
         """SELECT q.stem FROM questions q JOIN question_concepts qc ON qc.question_id = q.id
            WHERE qc.concept_id = %s AND q.type = %s ORDER BY q.id DESC""", (concept_id, qtype)).fetchall()
     return Context(c["id"], c["name"], c["definition"], c["taxonomy_version_id"], c["course_id"], qtype, units,
-                   [r["stem"] for r in stems[:AVOID_STEMS]], len(stems))
+                   [r["stem"] for r in stems[:AVOID_STEMS]], len(stems), unit_labels(conn, list(units)))
+
+
+def unit_labels(conn: psycopg.Connection, unit_ids: list[int]) -> dict[int, str]:
+    """Where each unit is in the student's material, as the student would name it: "Lecture 1.pdf, page 4",
+    "Week 2.pptx, slide 3", "Lecture.mp4, at 12:30"; a derived unit adds what it describes ("figure")."""
+    out: dict[int, str] = {}
+    for r in conn.execute(
+            """SELECT u.id, u.origin, u.modality, u.page, u.t_start, s.kind, s.filename FROM content_units u
+               JOIN sources s ON s.id = u.source_id WHERE u.id = ANY(%s)""", (unit_ids,)):
+        if r["kind"] == "video" and r["t_start"] is not None:
+            where = f"at {int(r['t_start']) // 60}:{int(r['t_start']) % 60:02d}"
+        elif r["page"] is not None:
+            where = f"{'slide' if r['kind'] == 'pptx' else 'page'} {r['page']}"
+        else:
+            where = ""
+        what = {"figure": "figure", "table": "table"}.get(r["modality"], "")
+        if r["origin"] == "derived" and r["kind"] == "video":
+            what = "video frame"
+        out[r["id"]] = ", ".join(x for x in (r["filename"], where, what) if x)
+    return out
 
 
 # --- Checks and keys -----------------------------------------------------------------------------------------------
@@ -195,6 +223,8 @@ def structural_check(gq: GeneratedQuestion, qtype: str, allowed: set[int], rng: 
         return "stem or explanation is empty"
     if not set(gq.source_unit_ids) <= allowed:
         return "source_unit_ids names a unit that was not given"
+    if UNSEEN_REFERENCE.search(gq.stem):
+        return "the stem points at text the student is not shown (\"the provided text\"); it must name the file and page"
     if qtype in CHOICE_TYPES:
         opts = gq.options or []
         if len(opts) != MCQ_OPTIONS:
@@ -279,8 +309,10 @@ def parse_number(answer: str) -> float | None:
         return None
 
 
-def _passages(units: dict[int, str]) -> str:
-    return "\n\n".join(f"[U{i}] {t}" for i, t in units.items())
+def _passages(units: dict[int, str], labels: dict[int, str] | None = None) -> str:
+    """Numbered passages; with `labels` each starts with a "Source:" line naming its file and page (question writing)."""
+    return "\n\n".join(f"[U{i}] Source: {labels[i]}\n{t}" if labels and i in labels else f"[U{i}] {t}"
+                       for i, t in units.items())
 
 
 def build_candidate(models: Models, settings: Settings, ctx: Context, difficulty: str, attempt: int,
@@ -292,7 +324,7 @@ def build_candidate(models: Models, settings: Settings, ctx: Context, difficulty
     try:
         gen = models.complete("gen", "gen_question", {
             "qtype": ctx.qtype, "difficulty": difficulty, "rules": TYPE_RULES[ctx.qtype], "concept": ctx.concept,
-            "definition": ctx.definition, "passages": _passages(ctx.units), "variant": str(variant),
+            "definition": ctx.definition, "passages": _passages(ctx.units, ctx.labels), "variant": str(variant),
             "avoid": "\n".join(f"- {s}" for s in ctx.avoid) or "(none)"}, GeneratedQuestion, seed=variant, job_id=job_id)
     except InvalidOutput:
         return None, "generator output invalid"

@@ -445,6 +445,17 @@ button.imgbtn { padding: 0; display: block; width: 100%; min-height: 0; backgrou
 .badge.qtype.msq { background: var(--outside-soft); color: var(--outside); }
 .badge.qtype.numeric { background: var(--ok-soft); color: var(--ok); }
 .qtype-hint { margin: -10px 0 6px; }
+.qsource { margin: -8px 0 14px; font-size: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.qsource .chip { margin: 0; }
+.mastery-note { margin: 10px 0 6px; padding-top: 10px; border-top: 1px solid var(--rule-strong); }
+.mastery-note p { margin: 4px 0; }
+.mastery-note .hint { margin-top: 8px; font-size: 13px; }
+.history { margin-top: 28px; max-width: 980px; }
+.history ul { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
+.history li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 16px; background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--r-s); }
+.history .what { flex: 1 1 260px; min-width: 0; }
+.history .what strong { margin-right: 8px; }
+.history .actions { display: flex; gap: 8px; }
 .flashcard { min-height: 260px; }
 .score { display: flex; align-items: baseline; gap: 14px; margin: 18px 0 8px; flex-wrap: wrap; }
 .score strong { font: 700 52px/1 var(--display); color: var(--pen); }

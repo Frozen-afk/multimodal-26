@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Generation, Question } from "./api";
 import {
-  buildResponse, buildScope, describeCounts, expectedTotal, levelLabel, mergeQuestions, missingNote, NO_COUNTS, percent,
+  buildResponse, buildScope, confidenceLabel, describeCounts, expectedTotal, levelLabel, masteryLine, mergeQuestions,
+  missingNote, NO_COUNTS, percent, summaryStatus, summaryTypes,
   readyShare, toggle, totalCount,
 } from "./quizLogic";
 
@@ -70,8 +71,11 @@ describe("question counts and generation", () => {
   });
   it("explains questions that will not come", () => {
     expect(missingNote(gen({}))).toBeNull();
-    expect(missingNote(gen({ missing: { mcq: 0, msq: 0, numeric: 4 } }))).toMatch(/4 Numerical could not be written: .*no formulas/);
-    expect(missingNote(gen({ status: "done", missing: { mcq: 2, msq: 0, numeric: 0 } }))).toBe("2 SCQ could not be written and checked from the chosen material.");
+    expect(missingNote(gen({ missing: { mcq: 0, msq: 0, numeric: 4 } }))).toMatch(/^4 Numerical could not be made: .*no formulas/);
+    expect(missingNote(gen({ status: "done", missing: { mcq: 2, msq: 0, numeric: 0 } }))).toMatch(/^2 SCQ could not be made: every attempt failed the check/);
+    expect(missingNote(gen({ missing: { mcq: 0, msq: 2, numeric: 2 }, reasons: { msq: "not_configured", numeric: "no_formulas" } })))
+      .toBe("2 MCQ could not be made: this server's question checker is set to an older version (PROMPT_VERSIONS blind_answer must be 2). "
+        + "2 Numerical could not be made: the chosen material has no formulas to calculate with.");
     expect(missingNote(gen({ status: "stopped", missing: { mcq: 0, msq: 2, numeric: 0 } }))).toMatch(/^Writing questions stopped before 2 MCQ could be made/);
   });
   it("appends only questions it has not seen, in server order", () => {
@@ -87,5 +91,26 @@ describe("labels", () => {
     expect(levelLabel(9)).toBe("level 9");
     expect(percent(0.456)).toBe("46%");
     expect(percent(1.4)).toBe("100%");
+  });
+});
+
+describe("mastery in words", () => {
+  it("names the concept, shows the change and how settled the estimate is", () => {
+    expect(masteryLine({ concept_id: 1, name: "Gradient descent", mastery: 0.58, mastery_before: 0.42, confidence: 0.17, answers: 1 }))
+      .toEqual({ title: "Gradient descent: mastery 42% → 58%", detail: "confidence low (17%) · based on 1 answer", up: true });
+    expect(masteryLine({ concept_id: 1, mastery: 0.3, confidence: 0.7 }))
+      .toEqual({ title: "This concept: mastery 30%", detail: "confidence high (70%)", up: null });
+    expect([0.1, 0.5, 0.9].map(confidenceLabel)).toEqual(["low", "medium", "high"]);
+  });
+});
+
+describe("past quizzes", () => {
+  const base = { id: 1, kind: "quiz" as const, created_at: "2026-10-12T10:00:00Z", requested: null, types: { mcq: 4, msq: 2 },
+    total: 6, answered: 6, score: 0.75, writing: false };
+  it("says what a quiz held and where the student stands", () => {
+    expect(summaryTypes({ ...base, finished_at: "x" })).toBe("4 SCQ and 2 MCQ");
+    expect(summaryStatus({ ...base, finished_at: "x" })).toEqual({ label: "Score 75%", canResume: false });
+    expect(summaryStatus({ ...base, finished_at: null, answered: 2, writing: true }))
+      .toEqual({ label: "2 of 6 answered · more being written", canResume: true });
   });
 });

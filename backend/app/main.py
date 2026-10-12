@@ -50,6 +50,7 @@ from app.models import (
     Answer,
     AssessmentIn,
     AssessmentOut,
+    AssessmentSummary,
     AttemptIn,
     ChatTurn,
     Citation,
@@ -931,6 +932,13 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
             return AssessmentOut(id=aid, kind=body.kind, taxonomy_version=version,
                                  questions=[selection.question_out(conn, a) for a in attempts],
                                  generation=ondemand.generation(conn, aid))
+
+    @app.get("/courses/{course_id}/assessments")
+    def course_assessments(course_id: int, request: Request) -> list[AssessmentSummary]:
+        """The caller's past quizzes, exams and diagnostics of this course, newest first."""
+        with request.app.state.pool.connection() as conn:
+            _own_course(conn, request, course_id)
+            return report.history(conn, auth.current_student_id(conn, request), course_id)
 
     @app.get("/assessments/{assessment_id}")
     def get_assessment(assessment_id: int, request: Request) -> AssessmentOut:

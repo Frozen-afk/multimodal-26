@@ -11,7 +11,7 @@ import psycopg
 from app import learner
 from app.assessment import selection
 from app.config import Settings
-from app.models import Report
+from app.models import AssessmentSummary, Report
 
 WEAK_BELOW = 0.5
 NEXT_CONCEPTS = 3
@@ -111,3 +111,23 @@ def build_report(conn: psycopg.Connection, settings: Settings, assessment_id: in
         items=[{"attempt_id": at["id"], "concepts": names.get(at["qid"], []), "score": at["score"],
                 "verification_level": at["level"], "prerequisite_check": bool(at["selection"].get("prerequisite_check"))}
                for at in attempts])
+
+
+def history(conn: psycopg.Connection, student_id: int, course_id: int, limit: int = 100) -> list[AssessmentSummary]:
+    """The student's quizzes, exams and diagnostics of one course, newest first (chat micro-checks are not listed).
+    An unfinished one can be resumed; one whose questions are still being written says so."""
+    rows = conn.execute(
+        """SELECT a.id, a.kind, a.created_at, a.finished_at, a.selection_params -> 'counts' AS requested,
+                  count(t.id) AS total, count(t.score) AS answered, avg(t.score) AS score,
+                  bool_or(j.status IN ('queued', 'running')) AS writing
+           FROM assessments a LEFT JOIN attempts t ON t.assessment_id = a.id LEFT JOIN jobs j ON j.id = a.generation_job_id
+           WHERE a.student_id = %s AND a.course_id = %s AND a.kind <> 'microcheck'
+           GROUP BY a.id ORDER BY a.created_at DESC, a.id DESC LIMIT %s""", (student_id, course_id, limit)).fetchall()
+    types: dict[int, dict[str, int]] = {}
+    for r in conn.execute(
+            """SELECT t.assessment_id, q.type, count(*) AS n FROM attempts t JOIN questions q ON q.id = t.question_id
+               WHERE t.assessment_id = ANY(%s) GROUP BY t.assessment_id, q.type""", ([r["id"] for r in rows],)):
+        types.setdefault(r["assessment_id"], {})[r["type"]] = r["n"]
+    return [AssessmentSummary(id=r["id"], kind=r["kind"], created_at=r["created_at"], finished_at=r["finished_at"],
+                              requested=r["requested"], types=types.get(r["id"], {}), total=r["total"],
+                              answered=r["answered"], score=r["score"], writing=bool(r["writing"])) for r in rows]

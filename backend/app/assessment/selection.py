@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 import psycopg
 from psycopg.types.json import Jsonb
 
-from app import courses, learner
+from app import courses, grounding, learner
 from app.assessment import bank, numeric
 from app.config import Settings
 from app.llm import Models
@@ -487,7 +487,7 @@ def assessment_questions(conn: psycopg.Connection, assessment_id: int) -> list[Q
 def question_out(conn: psycopg.Connection, attempt_id: int) -> QuestionOut:
     r = conn.execute(
         """SELECT a.id, a.rendered_stem, a.selection, q.id AS qid, q.type, q.options, q.difficulty_label, v.level,
-                  a.assessment_id FROM attempts a JOIN questions q ON q.id = a.question_id
+                  a.assessment_id, a.score FROM attempts a JOIN questions q ON q.id = a.question_id
            JOIN verifications v ON v.id = q.verification_id WHERE a.id = %s""", (attempt_id,)).fetchone()
     version = conn.execute("SELECT taxonomy_version_id AS v FROM assessments WHERE id = %s", (r["assessment_id"],)).fetchone()["v"]
     names = [x["name"] for x in conn.execute(
@@ -497,8 +497,13 @@ def question_out(conn: psycopg.Connection, attempt_id: int) -> QuestionOut:
     for_name = None
     if r["selection"].get("for_concept_id"):
         for_name = conn.execute("SELECT name FROM concepts WHERE id = %s", (r["selection"]["for_concept_id"],)).fetchone()["name"]
+    unit_ids = [x["unit_id"] for x in conn.execute(
+        "SELECT unit_id FROM question_sources WHERE question_id = %s ORDER BY unit_id", (r["qid"],))]
+    cites = grounding.build_citations(conn, unit_ids)
+    sources = [cites[u].model_copy(update={"excerpt": "", "linked": []}) for u in unit_ids if u in cites]
     return QuestionOut(
         attempt_id=r["id"], question_id=r["qid"], type=r["type"], stem=r["rendered_stem"],
         options=[o["text"] for o in r["options"]] if r["options"] else None, concept_names=names,
         difficulty=r["difficulty_label"], verification_level=VerificationLevel(r["level"]),
-        prerequisite_check=bool(r["selection"].get("prerequisite_check")), for_concept=for_name)
+        prerequisite_check=bool(r["selection"].get("prerequisite_check")), for_concept=for_name,
+        answered=r["score"] is not None, sources=sources)

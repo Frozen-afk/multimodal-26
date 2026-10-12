@@ -1,5 +1,5 @@
 // Pure helpers for the Quiz and Report screens (tested in quizLogic.test.ts).
-import type { AskType, AttemptBody, Generation, Question, QuestionCounts, QType, Scope } from "./api";
+import type { AskType, AssessmentSummary, AttemptBody, ConceptState, Generation, Question, QuestionCounts, QType, Scope } from "./api";
 
 export interface Input { choice: number | null; choices: number[]; value: string; text: string }
 export type Built = { ok: true; body: AttemptBody } | { ok: false; error: string };
@@ -81,17 +81,63 @@ export function readyShare(g: Generation): number {
   return want === 0 ? 1 : Math.min(1, totalCount(g.ready) / want);
 }
 
-/** What to tell the student about questions that will not come, or null. */
+const REASON_TEXT: Record<string, string> = {
+  no_formulas: "the chosen material has no formulas to calculate with",
+  no_material: "the chosen material has nothing these questions can be written from",
+  not_configured: "this server's question checker is set to an older version (PROMPT_VERSIONS blind_answer must be 2)",
+  not_verified: "every attempt failed the check against your material, so none is shown",
+};
+
+/** What to tell the student about questions that will not come, or null. One sentence per reason. */
 export function missingNote(g: Generation): string | null {
   const missing = describeCounts(g.missing);
   if (g.status === "stopped") {
     return `Writing questions stopped${missing ? ` before ${missing} could be made` : ""}. You can answer the ones that are ready.`;
   }
   if (!missing) return null;
-  const numericOnly = ASK_TYPES.every((t) => t === "numeric" || g.missing[t] === 0);
-  return numericOnly
-    ? `${missing} could not be written: the chosen material has no formulas to calculate with.`
-    : `${missing} could not be written and checked from the chosen material.`;
+  const byReason = new Map<string, QuestionCounts>();
+  for (const t of ASK_TYPES) {
+    if (g.missing[t] === 0) continue;
+    const reason = g.reasons?.[t] ?? (t === "numeric" ? "no_formulas" : "not_verified");
+    const c = byReason.get(reason) ?? { ...NO_COUNTS };
+    c[t] = g.missing[t];
+    byReason.set(reason, c);
+  }
+  return [...byReason].map(([reason, c]) => `${describeCounts(c)} could not be made: ${REASON_TEXT[reason] ?? reason}.`).join(" ");
+}
+
+// --- Mastery and confidence, in words ---
+
+/** How settled the mastery estimate is. Confidence is 1 - variance / starting variance: it grows with each answer. */
+export function confidenceLabel(confidence: number): "low" | "medium" | "high" {
+  return confidence < 0.34 ? "low" : confidence < 0.67 ? "medium" : "high";
+}
+
+/** "Gradient descent: mastery 42% → 58%" and "confidence low · based on 1 answer" for the feedback of one concept. */
+export function masteryLine(m: ConceptState): { title: string; detail: string; up: boolean | null } {
+  const name = m.name ?? "This concept";
+  const change = m.mastery_before != null ? `${percent(m.mastery_before)} → ${percent(m.mastery)}` : percent(m.mastery);
+  const n = m.answers ?? null;
+  const basis = n == null ? "" : ` · based on ${n} answer${n === 1 ? "" : "s"}`;
+  const up = m.mastery_before == null ? null : m.mastery >= m.mastery_before;
+  return { title: `${name}: mastery ${change}`, detail: `confidence ${confidenceLabel(m.confidence)} (${percent(m.confidence)})${basis}`, up };
+}
+
+// --- Past quizzes ---
+
+export const KIND_TITLE: Record<AssessmentSummary["kind"], string> = { quiz: "Quiz", exam: "Exam", diagnostic: "Diagnostic" };
+
+/** "4 SCQ and 2 MCQ" from what the assessment holds (falls back to the question count). */
+export function summaryTypes(a: AssessmentSummary): string {
+  const counts: QuestionCounts = { mcq: a.types.mcq ?? 0, msq: a.types.msq ?? 0, numeric: a.types.numeric ?? 0 };
+  return describeCounts(counts) || `${a.total} question${a.total === 1 ? "" : "s"}`;
+}
+
+/** Where the student stands with a past assessment. */
+export function summaryStatus(a: AssessmentSummary): { label: string; canResume: boolean } {
+  if (a.finished_at) return { label: `Score ${percent(a.score ?? 0)}`, canResume: false };
+  if (a.total === 0 && a.writing) return { label: "Questions being written", canResume: true };
+  return { label: `${a.answered} of ${a.total} answered${a.writing ? " · more being written" : ""}`, canResume: true };
 }
 
 /** Questions in `incoming` that are not in `have` yet, appended in server order (the server only ever adds). */

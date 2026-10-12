@@ -151,7 +151,8 @@ activate_taxonomy -> course ready; fill_bank (warm-up job)     # bank.py: BANK_W
 POST /students, POST /students/{id}/intake                       # students.py; topic self-ratings -> concept priors
 POST /assessments {kind: quiz|exam, counts: {mcq, msq, numeric}} # ondemand.py: bank questions now, generate_questions job for the rest
 POST /assessments {kind: diagnostic, n}                          # selection.py: assessment row + attempts (predicted p, selection record)
-GET  /assessments/{id}                                           # questions so far + generation {status, requested, ready, missing}
+GET  /assessments/{id}                                           # questions so far (+ answered, sources) + generation {status, ready, missing, reasons}
+GET  /courses/{id}/assessments                                   # the caller's past quizzes of the course, newest first
 POST /attempts/{id} {choice | choices | value | text}            # grading.py: grade -> learner.apply_observation, ONE savepoint
 GET  /assessments/{id}/report                                    # report.py
 POST /chat -> passive exposure + micro-check (assessments.kind = 'microcheck')   # tutor.py

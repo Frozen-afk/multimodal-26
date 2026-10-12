@@ -322,7 +322,8 @@ class FakeChat:
         variant = int(re.search(r"Variant number: (\d+)", system).group(1))
         concept = re.search(r"^Concept: (.*)$", user, re.M).group(1)
         body = user.split("Passages:\n", 1)[1].split("\n\nExisting stems:", 1)[0]
-        passages = {int(i): t.strip() for i, t in re.findall(r"\[U(\d+)\] (.*?)(?=\n\n\[U|\Z)", body, re.S)}
+        passages = {int(i): re.sub(r"^Source: [^\n]*\n", "", t.strip())
+                    for i, t in re.findall(r"\[U(\d+)\] (.*?)(?=\n\n\[U|\Z)", body, re.S)}
         sentences = [(uid, s) for uid, t in passages.items() for s in re.split(r"(?<=[.!?])\s+", t) if s.strip()]
         uid, sent = sentences[variant % len(sentences)]
         tag = f"(v{variant}, {difficulty})"

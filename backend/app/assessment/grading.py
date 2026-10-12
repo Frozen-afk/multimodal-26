@@ -145,6 +145,8 @@ def grade_attempt(conn: psycopg.Connection, models: Models, settings: Settings, 
                                                    (a["qid"],))]
 
     params = learner.load_params(conn, settings.learner_params_version)
+    before = {c: learner.mastery(st, params, now)
+              for c, (st, _) in learner.current_states(conn, a["student_id"], sorted(weights), params, now).items()}
     next_attempt = None
     with conn.transaction():
         conn.execute(
@@ -166,12 +168,14 @@ def grade_attempt(conn: psycopg.Connection, models: Models, settings: Settings, 
                          (now, a["assessment_id"]))
 
     states = learner.load_states(conn, a["student_id"], list(weights))
+    names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM concepts WHERE id = ANY(%s)", (list(states),))}
     cites = grounding.build_citations(conn, cite_ids)
     result = Graded(
         attempt_id=attempt_id, score=score, correct_answer=correct_answer, feedback=feedback,
         citations=[cites[u] for u in cite_ids if u in cites], misconception=description,
         mastery_after=[ConceptState(concept_id=c, mastery=learner.mastery(states[c], params, now),
-                                    confidence=learner.confidence(states[c], params)) for c in sorted(states)],
+                                    confidence=learner.confidence(states[c], params), name=names.get(c),
+                                    mastery_before=before.get(c), answers=states[c].n) for c in sorted(states)],
         assessment_done=done, next_question=selection.question_out(conn, next_attempt) if next_attempt else None)
     conn.execute("UPDATE attempts SET feedback = feedback || %s WHERE id = %s",
                  (Jsonb({"graded": result.model_dump(mode="json")}), attempt_id))

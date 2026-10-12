@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
-import { api, type AskType, type AssessmentOut, type Citation, type Course, type Graded, type QuestionCounts, type Taxonomy } from "./api";
+import { api, type AskType, type AssessmentOut, type AssessmentSummary, type Citation, type Course, type Graded, type QuestionCounts, type Taxonomy } from "./api";
 import { CitationPanel } from "./CitationPanel";
 import { CoursePending } from "./CourseGate";
 import { KIND_LABEL, materialTitle } from "./courseLogic";
 import { NoCourse, PageHeading } from "./PageHeading";
 import { QuestionCard } from "./QuestionCard";
 import {
-  ASK_TYPES, buildScope, COUNT_CHOICES, describeCounts, expectedTotal, mergeQuestions, missingNote, readyShare,
-  type ScopeMode, toggle, totalCount, TYPE_INFO,
+  ASK_TYPES, buildScope, COUNT_CHOICES, describeCounts, expectedTotal, KIND_TITLE, mergeQuestions, missingNote, readyShare,
+  type ScopeMode, summaryStatus, summaryTypes, toggle, totalCount, TYPE_INFO,
 } from "./quizLogic";
 
 type Kind = "diagnostic" | "quiz" | "exam";
@@ -39,6 +39,7 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState<Citation | null>(null);
+  const [history, setHistory] = useState<AssessmentSummary[] | null>(null);
 
   useEffect(() => {
     if (courseId == null) return;
@@ -51,6 +52,15 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
     const timer = setInterval(refresh, 2000);
     return () => { live = false; clearInterval(timer); };
   }, [courseId]);
+
+  // The student's past quizzes of this course, reloaded whenever they come back to the setup form.
+  const inRun = run != null;
+  useEffect(() => {
+    if (courseId == null || inRun) return;
+    let live = true;
+    api.courseAssessments(courseId).then((h) => { if (live) setHistory(h); }).catch(() => { if (live) setHistory([]); });
+    return () => { live = false; };
+  }, [courseId, inRun]);
 
   // While questions are still being written for this run, poll for them; new ones join the end of the list.
   const writing = run?.generation?.status === "writing";
@@ -81,6 +91,17 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
         ? { student_id: studentId, course_id: courseId, kind, scope: {}, n }
         : { student_id: studentId, course_id: courseId, kind, scope: buildScope(mode, ids), counts });
       setRun(a); setIndex(0); setDone(false); setGraded(false);
+      window.scrollTo({ top: 0 });
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+
+  /** Reopen a past quiz at its first unanswered question (answered ones keep their saved feedback). */
+  async function resume(id: number) {
+    setBusy(true); setError(null);
+    try {
+      const a = await api.getAssessment(id);
+      const first = a.questions.findIndex((q) => !q.answered);
+      setRun(a); setIndex(first === -1 ? Math.max(0, a.questions.length - 1) : first); setDone(false); setGraded(first === -1);
       window.scrollTo({ top: 0 });
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
@@ -194,6 +215,7 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
         <p>Take the diagnostic first. It starts with the basics and adapts to your answers, so later quizzes know what to focus on.</p>
       </div>
       </div>
+      <PastQuizzes history={history} busy={busy} onResume={(id) => void resume(id)} onReport={(id) => nav(`/report/${id}`)} />
       </>}
     </section>
   );
@@ -224,5 +246,36 @@ function GenerationBar({ ready, of, share, first }: { ready: number; of: number;
       <p className="hint">{first ? "Writing and checking your first question against your material…"
         : "More questions are being written and checked; they appear here as they pass."}</p>
     </div>
+  );
+}
+
+function PastQuizzes({ history, busy, onResume, onReport }: {
+  history: AssessmentSummary[] | null; busy: boolean; onResume: (id: number) => void; onReport: (id: number) => void;
+}) {
+  return (
+    <section className="history" aria-label="Past quizzes in this course">
+      <h2>Past quizzes in this course</h2>
+      {history == null ? <p className="hint" role="status">Loading your past quizzes…</p>
+        : history.length === 0 ? <p className="hint">No quiz yet. The ones you take on this course are kept here, with their reports.</p> : (
+        <ul>
+          {history.map((a) => {
+            const st = summaryStatus(a);
+            return (
+              <li key={a.id}>
+                <div className="what">
+                  <strong>{KIND_TITLE[a.kind]}</strong>
+                  <span className="muted">{new Date(a.created_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span>
+                  <div>{summaryTypes(a)} <span className="muted">· {st.label}</span></div>
+                </div>
+                <div className="actions">
+                  {st.canResume && <button type="button" className="primary" disabled={busy} onClick={() => onResume(a.id)}>Continue</button>}
+                  {a.answered > 0 && <button type="button" onClick={() => onReport(a.id)}>Report</button>}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }

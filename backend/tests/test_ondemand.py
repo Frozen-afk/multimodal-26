@@ -64,7 +64,7 @@ def test_what_the_bank_has_is_served_at_once_and_nothing_is_queued(api, bankc, c
     a = ask(api, sid, bankc.cid, {"mcq": 4})
     assert types_of(a["questions"]) == ["mcq"] * 4
     assert a["generation"] == {"status": "done", "requested": {**NONE, "mcq": 4}, "ready": {**NONE, "mcq": 4},
-                               "missing": NONE, "progress": 1.0, "error": None}
+                               "missing": NONE, "progress": 1.0, "error": None, "reasons": {}}
     assert len(bankc.chat.calls) == calls                                          # no model call in the request
     row = conn.execute("SELECT generation_job_id, selection_params FROM assessments WHERE id = %s", (a["id"],)).fetchone()
     assert row["generation_job_id"] is None and row["selection_params"]["policy"] == "on_demand"
@@ -91,7 +91,7 @@ def test_missing_questions_are_written_by_a_job_and_appear_in_the_assessment(api
     run_jobs(bankc)
     done = api.get(f"/assessments/{a['id']}").json()
     assert done["generation"] == {"status": "done", "requested": {**NONE, "mcq": 2, "msq": 4},
-                                  "ready": {**NONE, "mcq": 2, "msq": 4}, "missing": NONE, "progress": 1.0, "error": None}
+                                  "ready": {**NONE, "mcq": 2, "msq": 4}, "missing": NONE, "progress": 1.0, "error": None, "reasons": {}}
     assert [q["attempt_id"] for q in done["questions"]][:2] == [q["attempt_id"] for q in a["questions"]]
     assert all(q["verification_level"] >= 2 and len(q["options"]) == 4 for q in done["questions"])
     outcomes = [r["outcome"] for r in conn.execute("SELECT outcome FROM job_attempts WHERE job_id = %s ORDER BY started_at", (job["id"],))]
@@ -124,6 +124,17 @@ def test_a_type_the_material_cannot_carry_is_reported_missing(api, bankc):
     a = ask(api, sid, bankc.cid, {"mcq": 2, "numeric": 4})
     assert types_of(a["questions"]) == ["mcq", "mcq"]
     assert a["generation"]["status"] == "done" and a["generation"]["missing"] == {**NONE, "numeric": 4}
+    assert a["generation"]["reasons"] == {"numeric": "no_formulas"}
+
+
+def test_mcq_without_the_multiple_letter_verifier_is_reported_as_not_configured(bankc, conn, make_settings):
+    from app.main import create_app
+    s1 = bankc.settings.model_copy(update={"prompt_versions": {**bankc.settings.prompt_versions, "blind_answer": 1}})
+    assert any("blind_answer below 2" in w for w in s1.warnings())
+    with TestClient(create_app(s1, bankc.factory)) as c:
+        sid = c.act_as()
+        a = ask(c, sid, bankc.cid, {"mcq": 2, "msq": 2})
+    assert a["generation"]["missing"] == {**NONE, "msq": 2} and a["generation"]["reasons"] == {"msq": "not_configured"}
 
 
 def test_a_slot_that_never_verifies_tries_other_concepts_then_counts_as_missing(api, bankc, conn):
@@ -142,6 +153,7 @@ def test_a_slot_that_never_verifies_tries_other_concepts_then_counts_as_missing(
     done = api.get(f"/assessments/{a['id']}").json()
     assert done["questions"] == [] and done["generation"]["status"] == "done"
     assert done["generation"]["missing"] == {**NONE, "msq": 2}
+    assert done["generation"]["reasons"] == {"msq": "not_verified"}
     assert lr                                                                          # the scope had concepts to try
 
 
@@ -267,3 +279,67 @@ def test_a_quiz_being_written_is_not_course_work(api, bankc):
     course = api.get(f"/courses/{bankc.cid}").json()
     assert course["state"] == "ready" and course["progress"] == 1.0 and course["practice_ready"]
     assert all(j["kind"] != "generate_questions" for j in course["jobs"])
+
+
+# --- coverage, sources, feedback, history -------------------------------------------------------------------------------------
+
+def test_questions_go_round_every_topic_and_concept_before_repeating(api, bankc, conn):
+    sid = api.act_as()
+    a = ask(api, sid, bankc.cid, {"mcq": 4, "msq": 2})
+    run_jobs(bankc)
+    rows = conn.execute(
+        """SELECT (t.selection ->> 'concept_id')::int AS c, p.name AS topic FROM attempts t
+           JOIN concepts k ON k.id = (t.selection ->> 'concept_id')::int JOIN concepts p ON p.id = k.parent_id
+           WHERE t.assessment_id = %s""", (a["id"],)).fetchall()
+    assert len(rows) == 6
+    assert len({r["c"] for r in rows}) == 5                     # the 5 concepts of the course, then one repeat
+    assert {r["topic"] for r in rows} == {"Topic 1", "Topic 2"}
+
+
+def test_a_question_names_where_it_comes_from_without_giving_the_answer_away(api, bankc, conn):
+    sid = api.act_as()
+    q = ask(api, sid, bankc.cid, {"mcq": 2})["questions"][0]
+    assert q["sources"] and all(s["filename"] == "f.pdf" and s["page"] and s["excerpt"] == "" for s in q["sources"])
+
+
+def test_a_stem_that_points_at_unseen_text_is_dropped_before_verification(bankc, conn):
+    from app.assessment import bank
+    bankc.chat.question_hook = lambda qt, d, v, q: {**q, "stem": "According to the provided text, what does the visual guide show?"}
+    before = conn.execute("SELECT count(*) AS n FROM questions").fetchone()["n"]
+    assert bank.generate_one(conn, bankc.models, bankc.settings, concept_id(conn, bankc.cid, "overfitting"), "mcq", "easy") is None
+    assert conn.execute("SELECT count(*) AS n FROM questions").fetchone()["n"] == before
+    gen = [c for c in bankc.chat.calls if c["schema"] == "GeneratedQuestion"][-1]
+    assert "Source: f.pdf, page" in gen["user"]
+    assert "name where it is" in bankc.chat._messages[0]["content"]                 # gen_question v2 system prompt
+
+
+def test_feedback_names_the_concept_and_shows_the_mastery_change(api, bankc, conn):
+    sid = api.act_as()
+    q = ask(api, sid, bankc.cid, {"mcq": 2})["questions"][0]
+    g = api.post(f"/attempts/{q['attempt_id']}", json=correct_body(conn, q["attempt_id"])).json()
+    [m] = g["mastery_after"]
+    assert m["name"] == q["concept_names"][0] and m["answers"] == 1
+    assert m["mastery_before"] is not None and m["mastery"] > m["mastery_before"]          # a right answer raises it
+    assert 0 < m["confidence"] < 1
+
+
+def test_past_quizzes_are_listed_per_course_and_can_be_resumed(api, bankc, conn):
+    sid = api.act_as()
+    first = ask(api, sid, bankc.cid, {"mcq": 2})
+    q = first["questions"][0]
+    api.post(f"/attempts/{q['attempt_id']}", json=correct_body(conn, q["attempt_id"]))
+    second = ask(api, sid, bankc.cid, {"mcq": 2, "msq": 2})
+    hist = api.get(f"/courses/{bankc.cid}/assessments").json()
+    assert [h["id"] for h in hist] == [second["id"], first["id"]]                          # newest first
+    assert hist[1] | {"created_at": None} == {
+        "id": first["id"], "kind": "quiz", "created_at": None, "finished_at": None, "requested": {**NONE, "mcq": 2},
+        "types": {"mcq": 2}, "total": 2, "answered": 1, "score": 1.0, "writing": False}
+    assert hist[0]["writing"] is True and hist[0]["answered"] == 0
+    resumed = api.get(f"/assessments/{first['id']}").json()["questions"]
+    assert [x["answered"] for x in resumed] == [True, False]
+    # another course of the same user lists nothing of this one; another user cannot read this course
+    other = conn.execute("INSERT INTO courses (name) VALUES ('other') RETURNING id").fetchone()["id"]
+    conn.commit()
+    assert api.get(f"/courses/{other}/assessments").json() == []
+    api.act_as(name="someone else")
+    assert api.get(f"/courses/{bankc.cid}/assessments").json() == []

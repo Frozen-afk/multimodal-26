@@ -33,7 +33,7 @@ export function CitationPanel({ citation, onClose, courseId }: { citation: Citat
         </div>
         <button onClick={onClose} aria-label="Close citation viewer">×</button>
       </header>
-      <blockquote>{ai && <strong>{ai}: </strong>}{current.excerpt}{current.excerpt.length >= 300 ? "…" : ""}</blockquote>
+      {current.excerpt && <blockquote>{ai && <strong>{ai}: </strong>}{current.excerpt}{current.excerpt.length >= 300 ? "…" : ""}</blockquote>}
       {current.image_kind && <img className="described" src={api.imageUrl(current.unit_id)} alt="The image the AI description is about" />}
       {linked.length > 0 && (
         <div aria-label="Same idea in another form">

@@ -730,12 +730,19 @@ class QuestionOut(BaseModel):
     verification_level: VerificationLevel
     prerequisite_check: bool = False     # asked about a prerequisite of the concept that was due (SPEC §10.4)
     for_concept: str | None = None       # the weak concept the prerequisite check stands in for
+    answered: bool = False               # the student already submitted an answer (resuming a quiz)
+    # Where the question comes from in the student's material (file, page or time, figure). Excerpts are left empty so
+    # the reference does not give the answer away before it is submitted.
+    sources: list["Citation"] = []
 
 
 class ConceptState(BaseModel):
     concept_id: int
-    mastery: float                   # sigma(theta_eff)
-    confidence: float                # 1 - theta_var / var0
+    mastery: float                   # sigma(theta_eff): estimated chance of answering this concept correctly now
+    confidence: float                # 1 - theta_var / var0: how settled that estimate is (grows with answers)
+    name: str | None = None
+    mastery_before: float | None = None   # before this answer (graded feedback only)
+    answers: int | None = None            # graded answers the estimate rests on
 
 
 class Graded(BaseModel):
@@ -821,6 +828,23 @@ class GenerationOut(BaseModel):
     missing: dict[str, int]                            # could not be written (no material for the type, or every try failed)
     progress: float                                    # share of the questions to write that has been tried
     error: str | None = None
+    # Why a type has questions missing: no_formulas (numeric without equations), not_configured (MCQ verifier prompt
+    # older than blind_answer v2), not_verified (every try was rejected by the checks).
+    reasons: dict[str, str] = {}
+
+
+class AssessmentSummary(BaseModel):
+    """One past assessment of a course, for the practice history."""
+    id: int
+    kind: Literal["quiz", "exam", "diagnostic"]
+    created_at: datetime
+    finished_at: datetime | None
+    requested: dict[str, int] | None = None            # counts asked for (on-demand quizzes)
+    types: dict[str, int]                              # questions per type in the assessment
+    total: int
+    answered: int
+    score: float | None                                # mean over answered questions
+    writing: bool = False                              # questions still being written
 
 
 class AssessmentOut(BaseModel):

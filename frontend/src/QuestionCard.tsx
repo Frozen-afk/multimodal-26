@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, ApiError, type Citation, type Graded, type Question } from "./api";
-import { buildResponse, levelLabel, percent, toggle, TYPE_INFO } from "./quizLogic";
+import { aiLabel, locationLabel } from "./citation";
+import { buildResponse, levelLabel, masteryLine, percent, toggle, TYPE_INFO } from "./quizLogic";
 
 /** One question: the input for its type, the submit, and the feedback (answer, explanation, chips, misconception). */
 export function QuestionCard({ q, onGraded, onOpen }: {
@@ -55,6 +56,16 @@ export function QuestionCard({ q, onGraded, onOpen }: {
         <span className={`badge ${q.verification_level >= 2 ? "ready" : "warn"}`} title="How the question was checked">{levelLabel(q.verification_level)}</span>
       </header>
       <p className="stem">{q.stem}</p>
+      {q.sources && q.sources.length > 0 && (
+        <p className="qsource"><span className="muted">From your material:</span>{" "}
+          {q.sources.map((c) => (
+            <button key={c.unit_id} type="button" className={`chip ${c.origin}`} onClick={() => onOpen(c)}
+                    title="Open this place in your material">
+              {c.filename}{locationLabel(c) ? ` · ${locationLabel(c)}` : ""}{aiLabel(c) ? ` · ${c.image_kind ?? "figure"}` : ""}
+            </button>
+          ))}
+        </p>
+      )}
       {q.type === "msq" && <p className="hint qtype-hint">{TYPE_INFO.msq.hint}</p>}
       <form onSubmit={(e) => { e.preventDefault(); if (!locked) void submit(); }} className="answer">
         {q.type === "mcq" && q.options && (
@@ -104,7 +115,21 @@ export function QuestionCard({ q, onGraded, onOpen }: {
               ))}
             </p>
           )}
-          <p className="muted">{graded.mastery_after.map((m) => `mastery ${percent(m.mastery)}, confidence ${percent(m.confidence)}`).join(" · ")}</p>
+          {graded.mastery_after.length > 0 && (
+            <div className="mastery-note">
+              {graded.mastery_after.map((m) => {
+                const line = masteryLine(m);
+                return (
+                  <p key={m.concept_id}>
+                    <strong className={line.up === false ? "warn" : line.up ? "ok" : undefined}>{line.title}</strong>
+                    <span className="muted"> · {line.detail}</span>
+                  </p>
+                );
+              })}
+              <p className="hint">Mastery is the estimated chance you would answer a question on this concept correctly now.
+                Confidence is how sure that estimate is: it starts low and grows as you answer more questions on the concept.</p>
+            </div>
+          )}
         </div>
       )}
     </article>

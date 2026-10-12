@@ -2,9 +2,10 @@
 
 A student asks for so many single-correct (mcq), multiple-select (msq) and numeric questions about a scope (usually
 chosen files). `plan()` runs inside the request that creates the assessment and never calls a model:
-  * the scope's concepts are ordered weakest / most due first (an exam interleaves topics so every topic is covered);
-  * each requested question becomes a slot (type, concept, difficulty from the student's state); a type's slots go
-    round the concepts that can carry it (numeric needs equations in the concept's material);
+  * the scope's concepts go round the topics, each topic's weakest / most due concept first, so a quiz covers every
+    topic it can before repeating one;
+  * each requested question becomes a slot (type, concept, difficulty from the student's state); types take turns and
+    each slot takes the least-used concept that can carry its type (numeric needs equations in the concept's material);
   * a slot the verified bank can fill becomes an attempt at once; the rest are queued for one `generate_questions`
     job, which `assessments.generation_job_id` names.
 The job writes one slot per claim (generate -> structural checks -> blind verification -> dedup, as bank.py), stores
@@ -77,16 +78,14 @@ def plan(conn: psycopg.Connection, models: Models, settings: Settings, assessmen
     concepts = scope_concepts(conn, graph, a["scope"])
     table = concept_table(conn, a["student_id"], graph, concepts, params, now)
     ranked = sorted(concepts, key=lambda c: (-priority(table[c][1], table[c][2]), c))
-    if a["kind"] == "exam":
-        ranked = _by_topic(graph, ranked)
-    with_units = [c for c in ranked if bank.concept_units(conn, c, limit=1)]
+    order = _by_topic(graph, ranked)            # go round the topics, each topic's weakest / most due concept first
+    with_units = [c for c in order if bank.concept_units(conn, c, limit=1)]
     dedup = get_threshold(conn, settings, "dedup_stem_cosine", models.model_id("embed"))["value"]
     rng = random.Random(assessment_id)
 
-    made: list[int] = []
-    by_type: dict[str, list[dict]] = {}
     unavailable: dict[str, int] = {}
-    planned = 0
+    reasons: dict[str, str] = {}
+    eligible: dict[str, list[int]] = {}
     for qtype in bank.GEN_TYPES:
         want = int(counts.get(qtype, 0))
         if want <= 0:
@@ -94,34 +93,42 @@ def plan(conn: psycopg.Connection, models: Models, settings: Settings, assessmen
         try:
             bank.check_type_supported(settings, qtype)
         except bank.BankError:
-            unavailable[qtype] = want
+            unavailable[qtype], reasons[qtype] = want, "not_configured"
             continue
-        eligible = [c for c in with_units if qtype in bank.concept_types(conn, c, (qtype,))]
-        if not eligible:
-            unavailable[qtype] = want
+        el = [c for c in with_units if qtype in bank.concept_types(conn, c, (qtype,))]
+        if not el:
+            unavailable[qtype], reasons[qtype] = want, "no_formulas" if qtype == "numeric" else "no_material"
             continue
-        start = planned % len(eligible)            # each type starts where the last one stopped: wider coverage
-        for j in range(want):
-            k = (start + j) % len(eligible)
-            c = eligible[k]
-            state, m, r = table[c]
-            difficulty = _difficulty_for(learner.theta_eff(state, params, now))
-            pick = choose_question(conn, settings, a["student_id"], a["course_id"], a["taxonomy_version_id"], c,
-                                   [qtype], params, now, dedup, rng, assessment_id=assessment_id)
-            if pick is not None:
-                made.append(_insert_attempt(conn, assessment_id, a["student_id"], pick,
-                                            Choice(c, None, priority(m, r), m, r)))
-            else:
-                alternates = [eligible[(k + i) % len(eligible)] for i in range(1, min(MAX_ALTERNATES, len(eligible) - 1) + 1)]
-                by_type.setdefault(qtype, []).append(
-                    {"type": qtype, "concept_id": c, "difficulty": difficulty, "alternates": alternates})
-        planned += want
-    # Written in turn by type, so the first questions to arrive already mix the types.
+        eligible[qtype] = el
+    # Types in turn (mcq, msq, numeric, mcq, ...), and each question on the eligible concept used least so far, in
+    # topic order: the questions spread over every topic and concept before any concept gets a second one.
+    left = {t: int(counts[t]) for t in eligible}
+    sequence: list[str] = []
+    while any(left.values()):
+        for t in bank.GEN_TYPES:
+            if left.get(t):
+                sequence.append(t)
+                left[t] -= 1
+    used: dict[int, int] = {}
+    made: list[int] = []
     slots: list[dict] = []
-    while any(by_type.values()):
-        slots.extend(by_type[t].pop(0) for t in bank.GEN_TYPES if by_type.get(t))
+    for qtype in sequence:
+        el = eligible[qtype]
+        ranked_el = sorted(el, key=lambda c: (used.get(c, 0), el.index(c)))
+        c = ranked_el[0]
+        used[c] = used.get(c, 0) + 1
+        state, m, r = table[c]
+        difficulty = _difficulty_for(learner.theta_eff(state, params, now))
+        pick = choose_question(conn, settings, a["student_id"], a["course_id"], a["taxonomy_version_id"], c,
+                               [qtype], params, now, dedup, rng, assessment_id=assessment_id)
+        if pick is not None:
+            made.append(_insert_attempt(conn, assessment_id, a["student_id"], pick, Choice(c, None, priority(m, r), m, r)))
+        else:
+            slots.append({"type": qtype, "concept_id": c, "difficulty": difficulty,
+                          "alternates": ranked_el[1:1 + MAX_ALTERNATES]})
     conn.execute("UPDATE assessments SET selection_params = selection_params || %s WHERE id = %s",
-                 (Jsonb({"unavailable": unavailable, "from_bank": len(made)}), assessment_id))
+                 (Jsonb({"unavailable": unavailable, "unavailable_reasons": reasons, "from_bank": len(made)}),
+                  assessment_id))
     if not slots:
         return made, False
     job, _ = jobs.enqueue(conn, "generate_questions", a["course_id"], f"generate_questions:assessment:{assessment_id}",
@@ -272,6 +279,8 @@ def generation(conn: psycopg.Connection, assessment_id: int) -> GenerationOut | 
     else:
         for t, n in (a["selection_params"].get("unavailable") or {}).items():
             missing[t] = int(n)
+    known = a["selection_params"].get("unavailable_reasons") or {}
+    reasons = {t: known.get(t, "stopped" if status == "stopped" else "not_verified") for t in bank.GEN_TYPES if missing[t]}
     return GenerationOut(status=status, requested=requested, ready={t: ready.get(t, 0) for t in bank.GEN_TYPES},
                          missing=missing, progress=1.0 if status != "writing" else float(job["progress"]),
-                         error=job["last_error"] if job and status == "stopped" else None)
+                         error=job["last_error"] if job and status == "stopped" else None, reasons=reasons)

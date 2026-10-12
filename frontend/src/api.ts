@@ -96,13 +96,26 @@ export type QuestionCounts = Record<AskType, number>;
 export interface Generation {
   status: "writing" | "done" | "stopped"; requested: QuestionCounts; ready: QuestionCounts; missing: QuestionCounts;
   progress: number; error: string | null;
+  /** Why a type has questions missing: no_formulas, no_material, not_configured, not_verified, stopped. */
+  reasons?: Partial<Record<AskType, string>>;
+}
+/** One past assessment of a course (GET /courses/{id}/assessments). */
+export interface AssessmentSummary {
+  id: number; kind: "quiz" | "exam" | "diagnostic"; created_at: string; finished_at: string | null;
+  requested: QuestionCounts | null; types: Partial<Record<QType, number>>; total: number; answered: number;
+  score: number | null; writing: boolean;
 }
 export interface Question {
   attempt_id: number; question_id: number; type: QType; stem: string; options: string[] | null;
   concept_names: string[]; difficulty: "easy" | "medium" | "hard"; verification_level: number;
   prerequisite_check: boolean; for_concept: string | null;
+  answered?: boolean;            // already submitted (resuming a quiz)
+  sources?: Citation[];          // where the question comes from; excerpts are empty until it is answered
 }
-export interface ConceptState { concept_id: number; mastery: number; confidence: number }
+export interface ConceptState {
+  concept_id: number; mastery: number; confidence: number;
+  name?: string | null; mastery_before?: number | null; answers?: number | null;
+}
 export interface Graded {
   attempt_id: number; score: number; correct_answer: string; feedback: string; citations: Citation[];
   misconception: string | null; mastery_after: ConceptState[]; assessment_done: boolean; next_question: Question | null;
@@ -322,6 +335,7 @@ export const api = {
     call<AssessmentOut>("/assessments", json(body)),
   answer: (attemptId: number, body: AttemptBody) => call<Graded>(`/attempts/${attemptId}`, json(body)),
   attemptFeedback: (attemptId: number) => call<{ graded: Graded | null; response: AttemptBody | null }>(`/attempts/${attemptId}/feedback`),
+  courseAssessments: (courseId: number) => call<AssessmentSummary[]>(`/courses/${courseId}/assessments`),
   getAssessment: (assessmentId: number) => call<AssessmentOut>(`/assessments/${assessmentId}`),
   report: (assessmentId: number) => call<Report>(`/assessments/${assessmentId}/report`),
   evalSessions: (courseId: number) => call<EvalSessionSummary[]>(`/courses/${courseId}/evaluation/sessions`),

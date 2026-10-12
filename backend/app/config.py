@@ -27,7 +27,7 @@ PROMPT_NAMES = (
     "repair_lesson", "repair_equation", "interactive_visual", "verify_visual",
 )
 # Pinned version per prompt unless PROMPT_VERSIONS says otherwise. A template edit is a new file and a bump here.
-DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 4, "blind_answer": 2}
+DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 4, "blind_answer": 2, "gen_question": 2}
 # Where `node_modules/katex` lives: the frontend's own copy, so the server and the browser parse with one KaTeX.
 DEFAULT_KATEX_DIR = str(Path(__file__).resolve().parents[2] / "frontend")
 
@@ -205,7 +205,11 @@ class Settings(BaseSettings):
 
     def warnings(self) -> list[str]:
         """Conditions that make results untrustworthy: shown in /ready, the logs and evaluation provenance."""
-        return [PROVISIONAL_WARNING] if self.allow_provisional_thresholds else []
+        out = [PROVISIONAL_WARNING] if self.allow_provisional_thresholds else []
+        if self.prompt_versions.get("blind_answer", 1) < 2:
+            out.append("PROMPT_VERSIONS pins blind_answer below 2: multiple-correct (MCQ) questions cannot be verified "
+                       "and quizzes will report them as not configured. Set \"blind_answer\": 2.")
+        return out
 
     @property
     def ephemeral_jwt_secret(self) -> bool:

@@ -106,7 +106,9 @@ def test_quiz_answer_cycle_and_error_codes(api, bankc, conn):
     for q in quiz["questions"]:
         assert q["verification_level"] >= 2
         assert set(q) == {"attempt_id", "question_id", "type", "stem", "options", "concept_names", "difficulty",
-                          "verification_level", "prerequisite_check", "for_concept"}          # no key, no explanation
+                          "verification_level", "prerequisite_check", "for_concept", "answered", "sources"}  # no key, no explanation
+        assert q["sources"] and all(c["excerpt"] == "" and c["filename"] for c in q["sources"])   # where, not what
+        assert q["answered"] is False
     qs = quiz["questions"]
     a0 = qs[0]["attempt_id"]
     g = api.post(f"/attempts/{a0}", json=body_for(conn, a0, True))
