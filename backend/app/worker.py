@@ -210,6 +210,7 @@ def main(argv: list[str] | None = None) -> None:
     from app.llm import Models
     from app.taxonomy import make_build_taxonomy
     from app.taxonomy_migration import make_activate_taxonomy
+    from app.topics import make_summarize_topics
     from app.voice import make_transcribe_voice
 
     models = Models(settings, pool)  # registry sync: fails startup on a model/prompt mismatch
@@ -221,6 +222,7 @@ def main(argv: list[str] | None = None) -> None:
                 "activate_taxonomy": make_activate_taxonomy(settings, models),
                 "fill_bank": make_fill_bank(settings, models),
                 "generate_questions": make_generate_questions(settings, models),
+                "summarize_topics": make_summarize_topics(settings, models),
                 "transcribe_voice": make_transcribe_voice(settings, models)}
     try:
         Worker(pool, settings, handlers=select_handlers(handlers, args.queue)).run(stop)

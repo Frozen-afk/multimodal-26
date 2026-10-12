@@ -16,7 +16,8 @@ from app.models import CourseOut, CourseSummary, JobOut, SourceOut
 # What each state allows (SPEC §3.2 table). Routes return 409 when not allowed.
 CHAT_STATES = frozenset({"filling_bank", "ready", "updating"})
 ASSESSMENT_STATES = frozenset({"ready", "updating"})
-LEARNER_JOBS = "('transcribe_voice', 'generate_questions')"   # one learner's work, not course preparation (SQL list)
+# Background work that is not course preparation (SQL list): one learner's input or quiz, and the Topics summaries.
+LEARNER_JOBS = "('transcribe_voice', 'generate_questions', 'summarize_topics')"
 
 
 class CourseError(Exception):

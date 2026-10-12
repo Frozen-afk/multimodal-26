@@ -5,6 +5,7 @@ const PATHS = {
   practice: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 12.5l2.7 2.7L16 9.5",
   cards: "M3 7h14v12H3zM7 4h14v12",
   progress: "M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6",
+  topics: "M5 5h14M5 5v14M9 9h10M9 13h10M9 17h6M5 9h1M5 13h1M5 17h1",
   map: "M6 6m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0M18 6m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0M12 18m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7.5 7.5l3.5 8.5M16.5 7.5L13 16",
   review: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
   evaluate: "M9 4h6v3H9zM6 6H5v15h14V6h-1M9 13l2 2 4-4",

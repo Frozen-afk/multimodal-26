@@ -153,6 +153,8 @@ POST /assessments {kind: quiz|exam, counts: {mcq, msq, numeric}} # ondemand.py: 
 POST /assessments {kind: diagnostic, n}                          # selection.py: assessment row + attempts (predicted p, selection record)
 GET  /assessments/{id}                                           # questions so far (+ answered, sources) + generation {status, ready, missing, reasons}
 GET  /courses/{id}/assessments                                   # the caller's past quizzes of the course, newest first
+GET  /courses/{id}/topics                                        # topics.py: topics, concepts, verified summaries, places, prerequisites, mastery
+POST /courses/{id}/topics/summaries                              # queue the summary job of the active map (TOPIC_SUMMARIES)
 POST /attempts/{id} {choice | choices | value | text}            # grading.py: grade -> learner.apply_observation, ONE savepoint
 GET  /assessments/{id}/report                                    # report.py
 POST /chat -> passive exposure + micro-check (assessments.kind = 'microcheck')   # tutor.py

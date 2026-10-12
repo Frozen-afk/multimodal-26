@@ -39,6 +39,7 @@ from app import (
     taxonomy,
     taxonomy_api,
     taxonomy_review,
+    topics,
     tutor,
     visuals,
     voice,
@@ -69,6 +70,7 @@ from app.models import (
     StudentOut,
     StudentUpdate,
     TaxonomyOut,
+    TopicsOut,
     VisualOut,
 )
 
@@ -932,6 +934,30 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
             return AssessmentOut(id=aid, kind=body.kind, taxonomy_version=version,
                                  questions=[selection.question_out(conn, a) for a in attempts],
                                  generation=ondemand.generation(conn, aid))
+
+    @app.get("/courses/{course_id}/topics")
+    def course_topics(course_id: int, request: Request) -> TopicsOut:
+        """Topics and their concepts with summaries, where each appears in the material, prerequisites and the
+        caller's mastery. Summaries are written in the background (`summarize_topics`)."""
+        st = request.app.state
+        with st.pool.connection() as conn:
+            _own_course(conn, request, course_id)
+            return topics.topics_out(conn, st.settings, course_id, auth.current_student_id(conn, request))
+
+    @app.post("/courses/{course_id}/topics/summaries", status_code=202)
+    def write_topic_summaries(course_id: int, request: Request) -> TopicsOut:
+        """Queue the summaries of the active map when none are being written (a course mapped before summaries existed,
+        or a stopped run). Nodes already summarised are kept."""
+        st = request.app.state
+        with st.pool.connection() as conn:
+            _own_course(conn, request, course_id)
+            course = courses.get_course(conn, course_id)
+            if course["active_taxonomy_version_id"] is None:
+                raise HTTPException(409, "the course has no topic map yet")
+            if not st.settings.topic_summaries:
+                raise HTTPException(409, "topic summaries are turned off on this server (TOPIC_SUMMARIES=false)")
+            topics.enqueue(conn, st.settings, course_id, course["active_taxonomy_version_id"])
+            return topics.topics_out(conn, st.settings, course_id, auth.current_student_id(conn, request))
 
     @app.get("/courses/{course_id}/assessments")
     def course_assessments(course_id: int, request: Request) -> list[AssessmentSummary]:

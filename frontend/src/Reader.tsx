@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 import { api } from "./api";
 import { courseHue, groupMaterials, materialTitle } from "./courseLogic";
 import { Icon } from "./Icon";
@@ -13,14 +13,16 @@ export function Reader({ onOpen }: { onOpen: (id: number) => void }) {
   const params = useParams();
   const courseId = Number(params.id), sourceId = Number(params.sourceId);
   const { course, error } = useCourse(courseId);
-  const [page, setPage] = useState(1);
+  const [search] = useSearchParams();
+  const [page, setPage] = useState(() => Math.max(1, Number(search.get("page")) || 1));   // ?page= from a Topics link
   const [pages, setPages] = useState(0);
   const [pageDraft, setPageDraft] = useState("1");
   const [zoom, setZoom] = useState(1);
   const onPages = useCallback((n: number) => setPages(n), []);
 
   useEffect(() => { if (Number.isFinite(courseId)) onOpen(courseId); }, [courseId, onOpen]);
-  useEffect(() => { setPage(1); setPages(0); }, [sourceId]);
+  // A file opens at its ?page= (a link from the Topics page), else at page 1.
+  useEffect(() => { setPage(Math.max(1, Number(search.get("page")) || 1)); setPages(0); }, [sourceId]);
   useEffect(() => { setPageDraft(String(page)); }, [page]);
 
   const go = useCallback((p: number) => setPage((cur) => Math.min(Math.max(1, p), pages || cur)), [pages]);

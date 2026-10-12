@@ -236,6 +236,7 @@ def make_settings():
             "embed": model("embedder", "bge-m3", "bge"), "rerank": model("reranker", "bge-rr", "bge"),
             "asr": model("asr", "large-v3", "whisper"), "parser": model("parser", "docling", "docling"),
             "bank_warm_per_source": 0,    # tests opt in to the warm-up; `bankc` fills the whole bank itself
+            "topic_summaries": False,     # tests opt in (test_topics.py)
         }
         base.update(over)
         return Settings(_env_file=None, **base)

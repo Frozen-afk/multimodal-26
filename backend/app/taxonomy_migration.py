@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import psycopg
 from psycopg.types.json import Jsonb
 
-from app import courses, jobs, learner
+from app import courses, jobs, learner, topics
 from app.config import Settings
 from app.llm import Models
 from app.models import MigrationOut
@@ -181,6 +181,7 @@ def _activate(conn: psycopg.Connection, ctx: JobContext, settings: Settings, mod
                        job_id=ctx.id)
     jobs.enqueue(conn, "fill_bank", course["id"], f"fill_bank:version:{version['id']}", taxonomy_version_id=version["id"],
                  priority=-10, max_attempts=settings.job_max_attempts)
+    topics.enqueue(conn, settings, course["id"], version["id"])    # the Topics page summaries, lowest priority
     catch_up(conn, settings, models, course["id"], version)
     ctx.finish(conn)
     log.info("taxonomy version %s activated for course %s (%d migration rows)", version["version"], course["id"],

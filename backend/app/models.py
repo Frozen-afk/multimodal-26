@@ -508,6 +508,49 @@ class ChatTurn(BaseModel):
     error: str | None = None                       # why there is no answer (failed)
 
 
+# --- Topics page (SPEC §6.4) -------------------------------------------------
+
+class TopicPlace(BaseModel):
+    """Where a concept appears in the material: one file, its pages (or first video time) and how many passages."""
+    source_id: int
+    filename: str
+    kind: Literal["pdf", "pptx", "video"]
+    pages: list[int] = []
+    t_start: float | None = None
+    passages: int
+
+
+SummaryStatus = Literal["ready", "failed", "pending"]   # failed = no verified sentence: the definition is shown
+
+
+class TopicConcept(BaseModel):
+    id: int
+    name: str
+    definition: str
+    summary: dict | None = None        # an Answer (claims, citations); None until written or when it failed
+    summary_status: SummaryStatus
+    learn_first: list[str] = []        # accepted prerequisites
+    leads_to: list[str] = []
+    places: list[TopicPlace] = []
+    mastery: float | None = None       # the student's, once practised
+
+
+class TopicNode(BaseModel):
+    id: int                            # 0 = concepts outside every topic
+    name: str
+    definition: str
+    summary: dict | None = None
+    summary_status: SummaryStatus
+    concepts: list[TopicConcept]
+
+
+class TopicsOut(BaseModel):
+    version: int | None
+    status: Literal["missing", "writing", "done", "stopped"]   # of the summaries
+    progress: float
+    topics: list[TopicNode]
+
+
 # --- Interactive visuals (SPEC §8.3) -----------------------------------------
 # The model fills typed data for one approved component; it never writes HTML, CSS, script or a URL. `claim_ids` are
 # indexes into Answer.claims (the shown claims), which carry the provenance and the citations. Limits and cross-checks

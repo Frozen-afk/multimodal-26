@@ -263,14 +263,17 @@ export function Chat({ userId, courseId, studentId, courses, onCourse }: {
     void chatStore.load(key, courseId);   // the saved conversation, once per page load
   }, [courseId, key]);
   // Opened for a course (and maybe one file): switch to it, then pick the file once that course is the open one.
+  // `ask` (from the Topics page) puts a question in the box, ready to send or edit.
   const wantCourse = Number(params.get("course")) || null, wantFile = Number(params.get("file")) || null;
+  const wantAsk = params.get("ask")?.slice(0, 4000) ?? null;
   useEffect(() => {
     if (wantCourse == null) return;
     if (wantCourse !== courseId) { onCourse(wantCourse); return; }
     if (key == null || conv.status !== "ready") return;
-    set({ sourceIds: wantFile ? [wantFile] : [] });
+    set({ sourceIds: wantFile ? [wantFile] : [], ...(wantAsk ? { draft: wantAsk } : {}) });
     setParams({}, { replace: true });
-  }, [wantCourse, wantFile, courseId, key, conv.status, onCourse, set, setParams]);
+    if (wantAsk) input.current?.focus();
+  }, [wantCourse, wantFile, wantAsk, courseId, key, conv.status, onCourse, set, setParams]);
   // A question the server is still answering (asked before a reload, or in another tab): look again until it is done.
   const waiting = waitingOnServer(conv);
   useEffect(() => {

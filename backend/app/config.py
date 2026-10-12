@@ -184,6 +184,9 @@ class Settings(BaseSettings):
     # taxonomy activation a low-priority warm-up writes this many single-correct questions per file (0 = none).
     # bank_questions_per_cell is no longer read (the bank is not filled per cell); it is kept so older .env files load.
     bank_warm_per_source: int = Field(default=2, ge=0, le=10)
+    # Topics page (topics.py): after each map activation a lowest-priority job writes a verified summary per topic and
+    # concept. false = no summaries are written (the page shows the map's definitions).
+    topic_summaries: bool = True
     bank_questions_per_cell: int = 2
     bank_max_tries: int = 3
     diagnostic_max_questions: int = 10

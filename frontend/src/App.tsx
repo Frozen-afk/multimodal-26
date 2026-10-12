@@ -19,11 +19,12 @@ const Quiz = lazy(() => import("./Quiz").then((m) => ({ default: m.Quiz })));
 const Report = lazy(() => import("./Report").then((m) => ({ default: m.Report })));
 const Dashboard = lazy(() => import("./Dashboard").then((m) => ({ default: m.Dashboard })));
 const Flashcards = lazy(() => import("./Flashcards").then((m) => ({ default: m.Flashcards })));
+const Topics = lazy(() => import("./Topics").then((m) => ({ default: m.Topics })));
 const CourseMap = lazy(() => import("./CourseMap").then((m) => ({ default: m.CourseMap })));
 
 const NAV: { group: string; items: [string, IconName, string][] }[] = [
-  { group: "Study", items: [["/", "library", "My courses"], ["/chat", "doubt", "Ask a doubt"], ["/quiz", "practice", "Practice"],
-                            ["/flashcards", "cards", "Flashcards"]] },
+  { group: "Study", items: [["/", "library", "My courses"], ["/topics", "topics", "Topics"], ["/chat", "doubt", "Ask a doubt"],
+                            ["/quiz", "practice", "Practice"], ["/flashcards", "cards", "Flashcards"]] },
   { group: "Track", items: [["/dashboard", "progress", "Progress"], ["/map", "map", "Course map"]] },
 ];
 
@@ -169,6 +170,7 @@ function Workspace({ user }: { user: User }) {
           <Route path="/report/:id" element={<Report courseId={courseId} studentId={studentId} />} />
           <Route path="/dashboard" element={<Dashboard courseId={courseId} studentId={studentId} />} />
           <Route path="/flashcards" element={<Gated courseId={courseId} need="practice" title="Flashcards" what="Flashcards"><Flashcards courseId={courseId} studentId={studentId} /></Gated>} />
+          <Route path="/topics" element={<Gated courseId={courseId} need="map" title="Topics" what="Topics">{courseId != null && <Topics courseId={courseId} studentId={studentId} />}</Gated>} />
           <Route path="/map" element={<CourseMap courseId={courseId} studentId={studentId ?? undefined} />} />
           <Route path="/login" element={<AfterSignIn />} />
           <Route path="/register" element={<AfterSignIn />} />

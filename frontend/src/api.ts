@@ -189,6 +189,17 @@ export interface Flashcard {
   question_id: number; concept_id: number; concept: string; type: QType; difficulty: "easy" | "medium" | "hard";
   front: string; back: string; explanation: string; verification_level: number; citations: Citation[];
 }
+// Topics page (mirrors models.py TopicsOut). A summary is an Answer: verified course sentences with citations and
+// fact-checked general knowledge.
+export type SummaryStatus = "ready" | "failed" | "pending";
+export interface TopicPlace { source_id: number; filename: string; kind: "pdf" | "pptx" | "video"; pages: number[]; t_start: number | null; passages: number }
+export interface TopicConcept {
+  id: number; name: string; definition: string; summary: Answer | null; summary_status: SummaryStatus;
+  learn_first: string[]; leads_to: string[]; places: TopicPlace[]; mastery: number | null;
+}
+export interface TopicNode { id: number; name: string; definition: string; summary: Answer | null; summary_status: SummaryStatus; concepts: TopicConcept[] }
+export interface TopicsOut { version: number | null; status: "missing" | "writing" | "done" | "stopped"; progress: number; topics: TopicNode[] }
+
 export interface GraphNode {
   id: number; kind: "topic" | "concept"; name: string; parent_id: number | null; mastery: number | null;
   confidence: number | null; tagged_units: number; review_units: number;
@@ -335,6 +346,8 @@ export const api = {
     call<AssessmentOut>("/assessments", json(body)),
   answer: (attemptId: number, body: AttemptBody) => call<Graded>(`/attempts/${attemptId}`, json(body)),
   attemptFeedback: (attemptId: number) => call<{ graded: Graded | null; response: AttemptBody | null }>(`/attempts/${attemptId}/feedback`),
+  topics: (courseId: number) => call<TopicsOut>(`/courses/${courseId}/topics`),
+  writeTopicSummaries: (courseId: number) => call<TopicsOut>(`/courses/${courseId}/topics/summaries`, { method: "POST" }),
   courseAssessments: (courseId: number) => call<AssessmentSummary[]>(`/courses/${courseId}/assessments`),
   getAssessment: (assessmentId: number) => call<AssessmentOut>(`/assessments/${assessmentId}`),
   report: (assessmentId: number) => call<Report>(`/assessments/${assessmentId}/report`),

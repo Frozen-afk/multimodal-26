@@ -344,6 +344,17 @@ CREATE SEQUENCE public.concept_migrations_id_seq
 
 ALTER SEQUENCE public.concept_migrations_id_seq OWNED BY public.concept_migrations.id;
 
+CREATE TABLE public.concept_summaries (
+    concept_id integer NOT NULL,
+    status text NOT NULL,
+    summary jsonb,
+    answer_id integer,
+    error text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT concept_summaries_check CHECK (((status = 'ready'::text) = (summary IS NOT NULL))),
+    CONSTRAINT concept_summaries_status_check CHECK ((status = ANY (ARRAY['ready'::text, 'failed'::text])))
+);
+
 CREATE TABLE public.concepts (
     id integer NOT NULL,
     taxonomy_version_id integer NOT NULL,
@@ -580,7 +591,7 @@ CREATE TABLE public.jobs (
     CONSTRAINT jobs_check1 CHECK ((attempts <= max_attempts)),
     CONSTRAINT jobs_check2 CHECK (((kind <> 'ingest_source'::text) OR (source_id IS NOT NULL))),
     CONSTRAINT jobs_check3 CHECK (((kind <> ALL (ARRAY['activate_taxonomy'::text, 'fill_bank'::text])) OR (taxonomy_version_id IS NOT NULL))),
-    CONSTRAINT jobs_kind_check CHECK ((kind = ANY (ARRAY['ingest_source'::text, 'crosslink'::text, 'build_taxonomy'::text, 'activate_taxonomy'::text, 'fill_bank'::text, 'transcribe_voice'::text, 'generate_questions'::text]))),
+    CONSTRAINT jobs_kind_check CHECK ((kind = ANY (ARRAY['ingest_source'::text, 'crosslink'::text, 'build_taxonomy'::text, 'activate_taxonomy'::text, 'fill_bank'::text, 'transcribe_voice'::text, 'generate_questions'::text, 'summarize_topics'::text]))),
     CONSTRAINT jobs_max_attempts_check CHECK ((max_attempts > 0)),
     CONSTRAINT jobs_progress_check CHECK (((progress >= (0)::double precision) AND (progress <= (1)::double precision))),
     CONSTRAINT jobs_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'running'::text, 'succeeded'::text, 'dead'::text, 'cancelled'::text])))
@@ -1193,6 +1204,9 @@ ALTER TABLE ONLY public.concept_migrations
 ALTER TABLE ONLY public.concept_migrations
     ADD CONSTRAINT concept_migrations_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.concept_summaries
+    ADD CONSTRAINT concept_summaries_pkey PRIMARY KEY (concept_id);
+
 ALTER TABLE ONLY public.concepts
     ADD CONSTRAINT concepts_id_taxonomy_version_id_key UNIQUE (id, taxonomy_version_id);
 
@@ -1544,6 +1558,12 @@ ALTER TABLE ONLY public.concept_migrations
 
 ALTER TABLE ONLY public.concept_migrations
     ADD CONSTRAINT concept_migrations_to_version_id_fkey FOREIGN KEY (to_version_id) REFERENCES public.taxonomy_versions(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.concept_summaries
+    ADD CONSTRAINT concept_summaries_answer_id_fkey FOREIGN KEY (answer_id) REFERENCES public.answers(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.concept_summaries
+    ADD CONSTRAINT concept_summaries_concept_id_fkey FOREIGN KEY (concept_id) REFERENCES public.concepts(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.concepts
     ADD CONSTRAINT concepts_created_by_run_id_fkey FOREIGN KEY (created_by_run_id) REFERENCES public.model_runs(id);

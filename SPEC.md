@@ -514,6 +514,9 @@ Params v1: `var₀=1.0`, `var_min=0.05`, `q=0.02/day`, `Δθ_max=0.6`, `λ=1.0`,
 
 `learner.py` must include a `__main__` self-check: 20 correct answers on an easy item raise `m`, 20 wrong answers lower it, `b` moves in the right direction, `var` decreases monotonically with observations, and h stays within [H_MIN, H_MAX] with per-step ratio bounds.
 
+### 6.4 Topics page (`topics.py`, `summarize_topics` job)
+After each activation a lowest-priority job (`TOPIC_SUMMARIES`, default on) writes one summary per topic and concept of the version, in reading order, one node per claim. A summary is a brief tutor answer scoped to that node: retrieval limited to the node (`topic_ids` or `concept_ids`), `tutor_answer` in brief mode, claim verification and the enrichment check. Course sentences carry citations; general knowledge is shown only when fact-checked and is labelled. A node with no verified sentence is `failed` and the page shows its taxonomy definition. Summaries write no learner event. `GET /courses/{id}/topics` adds, per concept, where it appears (files, pages or first video time), accepted prerequisites and what builds on it, and the caller's mastery once practised. The course map draws the same concepts as cards in columns by topic or by learning step (one more than the latest prerequisite).
+
 ## 10. Assessment
 
 ### 10.1 Bank (`assessment/bank.py`, `assessment/ondemand.py`)
