@@ -343,3 +343,48 @@ def test_past_quizzes_are_listed_per_course_and_can_be_resumed(api, bankc, conn)
     assert api.get(f"/courses/{other}/assessments").json() == []
     api.act_as(name="someone else")
     assert api.get(f"/courses/{bankc.cid}/assessments").json() == []
+
+
+# --- an .env with prompt pins from before on-demand questions ---------------------------------------------------------------
+
+def _old_pins(settings):
+    """Settings as an .env copied from the old .env.example makes them: every prompt pinned at 1 (tutor_answer 4)."""
+    from app.config import DEFAULT_PROMPT_VERSIONS, Settings
+    old = {**dict.fromkeys(DEFAULT_PROMPT_VERSIONS, 1), "tutor_answer": 4}
+    return Settings(_env_file=None, **{**settings.model_dump(), "prompt_versions": old})
+
+
+def test_old_prompt_pins_are_raised_to_what_practice_needs(bankc):
+    s = _old_pins(bankc.settings)
+    assert s.prompt_versions["blind_answer"] == 2 and s.prompt_versions["gen_question"] == 2
+    assert s.prompt_versions["answer"] == 1                                     # other pins are left alone
+    assert any("blind_answer 1 -> 2" in w and "gen_question 1 -> 2" in w for w in s.warnings())
+
+
+def test_diagnostic_quiz_and_exam_all_work_with_old_prompt_pins(bankc, conn):
+    s = _old_pins(bankc.settings)
+    conn.execute("UPDATE questions SET status = 'retired' WHERE course_id = %s", (bankc.cid,))   # nothing in the bank
+    conn.commit()
+    with TestClient(create_app(s, bankc.factory)) as c:
+        sid = c.act_as()
+        r = c.post("/assessments", json={"student_id": sid, "course_id": bankc.cid, "kind": "diagnostic", "scope": {}, "n": 5})
+        assert r.status_code == 201, r.text
+        assert len(r.json()["questions"]) == 1
+        made = [ask(c, sid, bankc.cid, {"mcq": 2, "msq": 2}), ask(c, sid, bankc.cid, {"mcq": 2, "msq": 2}, kind="exam")]
+        run_jobs(bankc)
+        for a in made:
+            g = c.get(f"/assessments/{a['id']}").json()["generation"]
+            assert g["status"] == "done" and g["ready"] == {**NONE, "mcq": 2, "msq": 2}, g
+    gen = [x for x in bankc.chat.calls if x["schema"] == "GeneratedQuestion"][-1]
+    assert "Source: f.pdf" in gen["user"]                                      # gen_question v2 is the one used
+
+
+def test_a_diagnostic_skips_a_type_it_cannot_verify_instead_of_failing(bankc, conn):
+    s1 = bankc.settings.model_copy(update={"prompt_versions": {**bankc.settings.prompt_versions, "blind_answer": 1}})
+    conn.execute("UPDATE questions SET status = 'retired' WHERE course_id = %s", (bankc.cid,))
+    conn.commit()
+    bankc.chat.question_hook = lambda qt, d, v, q: {**q, "options": q["options"][:3]} if qt == "mcq" else q   # no mcq passes
+    with TestClient(create_app(s1, bankc.factory)) as c:
+        sid = c.act_as()
+        r = c.post("/assessments", json={"student_id": sid, "course_id": bankc.cid, "kind": "diagnostic", "scope": {}, "n": 5})
+    assert "PROMPT_VERSIONS" not in r.text and r.status_code != 409

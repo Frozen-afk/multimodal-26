@@ -162,6 +162,14 @@ def concept_types(conn: psycopg.Connection, concept_id: int, types: tuple[str, .
     return [t for t in types if t != "numeric" or has_numeric_content(conn, concept_id)]
 
 
+def type_supported(settings: Settings, qtype: str) -> bool:
+    try:
+        check_type_supported(settings, qtype)
+    except BankError:
+        return False
+    return True
+
+
 def check_type_supported(settings: Settings, qtype: str) -> None:
     """An msq needs the verifier prompt that asks for every correct letter (blind_answer v2 or later)."""
     if qtype == "msq" and settings.prompt_versions.get("blind_answer", 1) < 2:

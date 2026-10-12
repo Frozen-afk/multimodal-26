@@ -38,6 +38,10 @@ WHISPER_SIZES = frozenset({
     "large", "turbo", "large-v3-turbo", "distil-small.en", "distil-medium.en", "distil-large-v2", "distil-large-v3",
     "distil-large-v3.5"})
 
+# The oldest template of a prompt the code still works with. An older pin (an .env copied before the template changed)
+# is raised to this version at startup with a warning, instead of breaking practice: blind_answer v2 names the answer
+# format (multiple-select needs it), gen_question v2 makes stems name their source instead of "the provided text".
+MIN_PROMPT_VERSIONS = {"blind_answer": 2, "gen_question": 2}
 PROVISIONAL_WARNING = ("ALLOW_PROVISIONAL_THRESHOLDS=true: uncalibrated provisional thresholds may be used. "
                        "Results are not validated until every threshold is calibrated.")
 
@@ -206,6 +210,10 @@ class Settings(BaseSettings):
     def warnings(self) -> list[str]:
         """Conditions that make results untrustworthy: shown in /ready, the logs and evaluation provenance."""
         out = [PROVISIONAL_WARNING] if self.allow_provisional_thresholds else []
+        if self._raised_prompts:
+            pins = ", ".join(f"{n} {old} -> {new}" for n, (old, new) in sorted(self._raised_prompts.items()))
+            out.append(f"PROMPT_VERSIONS pins prompts older than practice questions support; using {pins}. "
+                       "Update PROMPT_VERSIONS in your .env to silence this.")
         if self.prompt_versions.get("blind_answer", 1) < 2:
             out.append("PROMPT_VERSIONS pins blind_answer below 2: multiple-correct (MCQ) questions cannot be verified "
                        "and quizzes will report them as not configured. Set \"blind_answer\": 2.")
@@ -217,6 +225,7 @@ class Settings(BaseSettings):
         return self._ephemeral_jwt_secret
 
     _ephemeral_jwt_secret: bool = False
+    _raised_prompts: dict = {}     # name -> (pinned, used) for pins below MIN_PROMPT_VERSIONS
 
     @model_validator(mode="after")
     def _check(self) -> "Settings":
@@ -242,6 +251,10 @@ class Settings(BaseSettings):
         missing = set(PROMPT_NAMES) - set(self.prompt_versions)
         if missing:
             raise ValueError(f"PROMPT_VERSIONS missing: {sorted(missing)}")
+        low = {n: v for n, v in MIN_PROMPT_VERSIONS.items() if self.prompt_versions.get(n, v) < v}
+        if low:
+            self._raised_prompts = {n: (self.prompt_versions[n], v) for n, v in low.items()}
+            self.prompt_versions = {**self.prompt_versions, **low}
         if self.tutor_enrichment and self.prompt_versions["tutor_answer"] < 4:
             raise ValueError("learner-aware brief/deep tutoring requires tutor_answer v4; "
                              "run python scripts/upgrade_tutor_config.py before restarting")

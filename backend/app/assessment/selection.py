@@ -240,7 +240,7 @@ def _difficulty_for(states_mean: float, p_target: float = P_TARGET) -> str:
 def _make_one(conn: psycopg.Connection, models: Models, settings: Settings, student_id: int, concept_id: int,
               types: list[str], params: dict, now: datetime, difficulty: str | None) -> bool:
     """No candidate for this concept: generate one synchronously (SPEC §10.1 last paragraph)."""
-    allowed = [t for t in bank.concept_types(conn, concept_id) if t in types]
+    allowed = [t for t in bank.concept_types(conn, concept_id) if t in types and bank.type_supported(settings, t)]
     state = learner.current_states(conn, student_id, [concept_id], params, now)[concept_id][0]
     diff = difficulty or _difficulty_for(learner.theta_eff(state, params, now))
     return any(bank.generate_one(conn, models, settings, concept_id, t, diff) is not None for t in allowed)
