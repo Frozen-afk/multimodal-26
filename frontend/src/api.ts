@@ -87,7 +87,16 @@ export interface VoiceJob {
 }
 
 // Assessment (mirrors models.py: QuestionOut, Graded, Report, AssessmentOut, StudentOut)
-export type QType = "mcq" | "short" | "numeric";
+// mcq = single correct (SCQ), msq = multiple correct (MCQ). Short answers are only graded (older banks hold them).
+export type QType = "mcq" | "msq" | "short" | "numeric";
+/** The types a quiz can ask for, and how many of each (POST /assessments `counts`). */
+export type AskType = "mcq" | "msq" | "numeric";
+export type QuestionCounts = Record<AskType, number>;
+/** Questions still being written for an assessment (mirrors models.py GenerationOut). */
+export interface Generation {
+  status: "writing" | "done" | "stopped"; requested: QuestionCounts; ready: QuestionCounts; missing: QuestionCounts;
+  progress: number; error: string | null;
+}
 export interface Question {
   attempt_id: number; question_id: number; type: QType; stem: string; options: string[] | null;
   concept_names: string[]; difficulty: "easy" | "medium" | "hard"; verification_level: number;
@@ -100,8 +109,9 @@ export interface Graded {
 }
 export interface AssessmentOut {
   id: number; kind: "quiz" | "exam" | "diagnostic" | "microcheck"; taxonomy_version: number; questions: Question[];
+  generation?: Generation | null;   // null/absent: every question was there from the start
 }
-export interface AttemptBody { choice?: number; value?: number; text?: string }
+export interface AttemptBody { choice?: number; choices?: number[]; value?: number; text?: string }
 export interface Scope { concept_ids?: number[]; topic_ids?: number[]; source_ids?: number[] }
 export interface Student { id: number; name: string; goals: string; exam_date: string | null; language: "en" | "hi" }
 export interface Report {
@@ -308,10 +318,11 @@ export const api = {
     call<Flashcard[]>(`/students/${studentId}/flashcards?course_id=${courseId}&limit=${limit}${topicId ? `&topic_ids=${topicId}` : ""}`),
   intake: (studentId: number, courseId: number, selfRatings: Record<number, number>) =>
     call<{ ok: boolean; concepts_rated: number }>(`/students/${studentId}/intake`, json({ course_id: courseId, self_ratings: selfRatings })),
-  createAssessment: (body: { student_id: number; course_id: number; kind: "quiz" | "exam" | "diagnostic"; scope: Scope; n: number; types?: QType[] }) =>
+  createAssessment: (body: { student_id: number; course_id: number; kind: "quiz" | "exam" | "diagnostic"; scope: Scope; n?: number; types?: AskType[]; counts?: QuestionCounts }) =>
     call<AssessmentOut>("/assessments", json(body)),
   answer: (attemptId: number, body: AttemptBody) => call<Graded>(`/attempts/${attemptId}`, json(body)),
   attemptFeedback: (attemptId: number) => call<{ graded: Graded | null; response: AttemptBody | null }>(`/attempts/${attemptId}/feedback`),
+  getAssessment: (assessmentId: number) => call<AssessmentOut>(`/assessments/${assessmentId}`),
   report: (assessmentId: number) => call<Report>(`/assessments/${assessmentId}/report`),
   evalSessions: (courseId: number) => call<EvalSessionSummary[]>(`/courses/${courseId}/evaluation/sessions`),
   evalCreate: (courseId: number, name: string) => call<EvalSession>(`/courses/${courseId}/evaluation/sessions`, json({ name })),

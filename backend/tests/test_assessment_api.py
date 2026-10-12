@@ -5,7 +5,7 @@ Models are the deterministic fakes; the rules and the bookkeeping are what is ch
 import pytest
 from app import learner
 from app.main import create_app
-from conftest import concept_id, new_student, run_pipeline
+from conftest import concept_id, first_question, make_attempt, new_student, run_pipeline
 from fastapi.testclient import TestClient
 from test_e2e import drain, gold_terms, upload
 
@@ -32,6 +32,11 @@ def body_for(conn, attempt_id, correct=True, distractor=None):
         if distractor is not None:
             return {"choice": distractor}
         return {"choice": next(i for i, o in enumerate(a["options"]) if o["correct"] == correct)}
+    if a["type"] == "msq":
+        if distractor is not None:
+            return {"choices": [distractor]}
+        return {"choices": [i for i, o in enumerate(a["options"]) if o["correct"]] if correct
+                else [next(i for i, o in enumerate(a["options"]) if not o["correct"])]}
     if a["type"] == "numeric":
         from app.assessment import numeric
         truth = numeric.run_solver(a["numeric_spec"]["solver"], a["params"])
@@ -139,31 +144,40 @@ def test_quiz_answer_cycle_and_error_codes(api, bankc, conn):
     assert api.post("/assessments", json={"student_id": sid, "course_id": bankc.cid, "kind": "quiz", "n": 2}).status_code == 409
 
 
-def test_course_that_is_still_filling_its_bank_cannot_assess(stack, seed, conn):
+def test_course_is_ready_for_practice_as_soon_as_its_map_is_active(stack, seed, conn):
+    """No bank stage: right after activation a quiz can be asked for; its questions are queued, chat has no
+    micro-check yet (micro-checks only use the verified bank), and a course still mapping cannot assess."""
     from test_taxonomy import TERMS, TEXTS, TRUTH
 
     stack.chat.terms, stack.chat.prereq_truth = TERMS, TRUTH
     cid, _, _ = seed(TEXTS)
-    for kind in ("ingest_source", "build_taxonomy", "activate_taxonomy"):       # everything except the bank fill
-        while conn.execute("SELECT 1 FROM jobs WHERE course_id = %s AND kind = %s AND status = 'queued'", (cid, kind)).fetchone():
-            stack.pipeline.run_once()
-            conn.commit()
-            if conn.execute("SELECT state FROM courses WHERE id = %s", (cid,)).fetchone()["state"] == "filling_bank":
-                break
-    assert conn.execute("SELECT state FROM courses WHERE id = %s", (cid,)).fetchone()["state"] == "filling_bank"
     sid = new_student(conn)
+    while conn.execute("SELECT 1 FROM jobs WHERE course_id = %s AND kind = 'ingest_source' AND status = 'queued'", (cid,)).fetchone():
+        stack.pipeline.run_once()
+        conn.commit()
+    assert conn.execute("SELECT state FROM courses WHERE id = %s", (cid,)).fetchone()["state"] == "building_taxonomy"
     with TestClient(create_app(stack.settings, stack.factory)) as c:
         c.act_as(sid)
-        assert c.post("/assessments", json={"student_id": sid, "course_id": cid, "kind": "quiz", "n": 2}).status_code == 409
+        assert c.post("/assessments", json={"student_id": sid, "course_id": cid, "kind": "quiz",
+                                            "counts": {"mcq": 2}}).status_code == 409
+        for kind in ("build_taxonomy", "activate_taxonomy"):
+            while conn.execute("SELECT 1 FROM jobs WHERE course_id = %s AND kind = %s AND status = 'queued'", (cid, kind)).fetchone():
+                stack.pipeline.run_once()
+                conn.commit()
+        assert conn.execute("SELECT state FROM courses WHERE id = %s", (cid,)).fetchone()["state"] == "ready"
+        assert c.get(f"/courses/{cid}").json()["practice_ready"] is True
+        r = c.post("/assessments", json={"student_id": sid, "course_id": cid, "kind": "quiz", "counts": {"mcq": 2}})
+        assert r.status_code == 201, r.text
+        assert r.json()["questions"] == [] and r.json()["generation"]["status"] == "writing"
         ans = c.post("/chat", json={"course_id": cid, "message": "What is gradient descent?", "student_id": sid}).json()
-        assert not ans["refused"] and ans["micro_check"] is None                # chat works while filling, no micro-check
+        assert not ans["refused"] and ans["micro_check"] is None                # no verified question yet
 
 
 def test_grading_failure_returns_503_and_records_nothing(api, bankc, conn):
     sid = student(api)
-    sel = {"concept_ids": [concept_id(conn, bankc.cid, "overfitting")]}
-    qs = start(api, sid, bankc.cid, n=1, scope=sel, types=["short"])["questions"]
-    at = qs[0]["attempt_id"]
+    # short answers are no longer written, but older banks hold them and they are still graded
+    at = make_attempt(conn, sid, bankc.cid, first_question(conn, bankc.cid, "overfitting", "short"))
+    conn.commit()
     bankc.chat.marks_hook = lambda points, answer, hits: []
     r = api.post(f"/attempts/{at}", json={"text": "an answer"})
     assert r.status_code == 503 and "nothing was recorded" in r.json()["detail"]
@@ -415,17 +429,16 @@ def test_misconception_of_a_carried_question_resolves_to_the_new_versions_copy(a
 # --- the whole demo on the gold course --------------------------------------------------------------------------------------------------------------------
 
 def test_new_student_diagnostic_then_adaptive_quizzes_on_the_gold_course(stack, conn):
-    """Upload -> ingest -> taxonomy -> bank -> a new student: intake, diagnostic, adaptive quiz with a deliberate
-    misconception, report, a second quiz with no repeated question, prerequisite check, replay."""
+    """Upload -> ingest -> taxonomy -> ready (no bank yet) -> a new student: diagnostic (questions made on the spot),
+    a quiz asking 2 single-correct, 2 multiple-select and 2 numeric questions (written by the generate_questions job)
+    with a deliberate misconception, report, a second quiz with no repeated question, replay."""
     stack.chat.terms, stack.chat.prereq_truth = gold_terms()
     with TestClient(create_app(stack.settings, stack.factory)) as api:
         cid = api.post("/courses", json={"name": "ML"}).json()["id"]
         upload(api, cid, stack.pdf)
         drain(stack.pipeline)
         assert api.get(f"/courses/{cid}").json()["state"] == "ready"
-        types = {r["type"]: r["n"] for r in conn.execute("SELECT type, count(*) AS n FROM questions WHERE status = 'verified' GROUP BY type")}
-        assert set(types) == {"mcq", "short", "numeric"} and all(n >= 20 * 4 for n in types.values()), types
-        # (the lexical fake cannot always make 2 distinct questions per cell; the real target is 20 concepts x 3 x 2 per type)
+        assert conn.execute("SELECT count(*) AS n FROM questions WHERE course_id = %s", (cid,)).fetchone()["n"] == 0
         sid = student(api, "New student")
 
         # diagnostic
@@ -445,31 +458,42 @@ def test_new_student_diagnostic_then_adaptive_quizzes_on_the_gold_course(stack, 
         assert conn.execute("SELECT finished_at FROM assessments WHERE id = %s", (diag["id"],)).fetchone()["finished_at"] is not None
         assert learner.replay_mismatches(conn, sid) == []
 
+        def ask(counts):
+            made = start(api, sid, cid, "quiz", counts=counts)
+            assert made["generation"]["requested"] == {"mcq": 0, "msq": 0, "numeric": 0, **counts}
+            drain(stack.pipeline)                                         # the generate_questions job
+            done = api.get(f"/assessments/{made['id']}").json()
+            assert done["generation"]["status"] == "done" and done["generation"]["missing"] == {"mcq": 0, "msq": 0, "numeric": 0}
+            assert [q["attempt_id"] for q in done["questions"]][:len(made["questions"])] == [q["attempt_id"] for q in made["questions"]]
+            return done
+
         # adaptive quiz with a deliberate misconception
         before = mastery(api, cid, sid)
-        quiz = start(api, sid, cid, "quiz", n=6)
+        quiz = ask({"mcq": 2, "msq": 2, "numeric": 2})
         assert len(quiz["questions"]) == 6 and all(q["verification_level"] >= 2 for q in quiz["questions"])
-        mcq = next((q for q in quiz["questions"] if q["type"] == "mcq"), None)
-        assert mcq is not None
+        assert sorted(q["type"] for q in quiz["questions"]) == ["mcq", "mcq", "msq", "msq", "numeric", "numeric"]
+        assert all(len(q["options"]) == 4 for q in quiz["questions"] if q["type"] in ("mcq", "msq"))
+        mcq = next(q for q in quiz["questions"] if q["type"] == "mcq")
         opts = conn.execute("SELECT q.options FROM attempts a JOIN questions q ON q.id = a.question_id WHERE a.id = %s", (mcq["attempt_id"],)).fetchone()["options"]
         pick = next(i for i, o in enumerate(opts) if o["misconception_id"])
         concept = mcq["concept_names"][0]
         g = api.post(f"/attempts/{mcq['attempt_id']}", json={"choice": pick}).json()
-        assert g["score"] == 0.0 and g["misconception"]
+        assert g["score"] == 0.0 and g["misconception"] and not g["assessment_done"]
         after = mastery(api, cid, sid)[concept]
         assert after < 0.5 and (before[concept] is None or after < before[concept])
-        for q in quiz["questions"]:
-            if q["attempt_id"] != mcq["attempt_id"]:
-                api.post(f"/attempts/{q['attempt_id']}", json=body_for(conn, q["attempt_id"], correct=True))
+        rest = [q for q in quiz["questions"] if q["attempt_id"] != mcq["attempt_id"]]
+        for q in rest:
+            g = api.post(f"/attempts/{q['attempt_id']}", json=body_for(conn, q["attempt_id"], correct=True)).json()
+            assert g["score"] == 1.0
+        assert g["assessment_done"]
         rep = api.get(f"/assessments/{quiz['id']}/report").json()
-        assert g["misconception"] in [m["description"] for m in rep["misconceptions"]]
-        assert concept in {w["name"] for w in rep["weak_topics"]} or rep["score"] > 0
+        assert g["misconception"] is None and rep["misconceptions"]
         assert rep["answered"] == 6 and len(rep["next_concepts"]) == 3 and all(n["reason"] for n in rep["next_concepts"])
 
         # a second quiz repeats no question
         first = conn.execute("SELECT a.question_id, q.signature, q.type, a.params FROM attempts a JOIN questions q ON q.id = a.question_id"
                              " WHERE a.student_id = %s", (sid,)).fetchall()
-        quiz2 = start(api, sid, cid, "quiz", n=6)
+        quiz2 = ask({"mcq": 2, "msq": 2, "numeric": 2})
         second = conn.execute("SELECT a.question_id, q.signature, q.type, a.params FROM attempts a JOIN questions q ON q.id = a.question_id"
                               " WHERE a.assessment_id = %s", (quiz2["id"],)).fetchall()
         assert len(second) == 6

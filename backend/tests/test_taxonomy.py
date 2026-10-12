@@ -65,9 +65,9 @@ def test_build_and_activate_first_version(tx, conn):
     assert order == ["loss function", "mean squared error", "gradient descent", "learning rate", "overfitting"]
     topics = rows(conn, "SELECT * FROM concepts WHERE taxonomy_version_id = %s AND kind = 'topic' ORDER BY syllabus_order", v["id"])
     assert [t["name"] for t in topics] == ["Topic 1", "Topic 2"] and all(t["parent_id"] is None for t in topics)
-    # course-state history: ingesting -> building_taxonomy -> filling_bank -> ready (bank fill is slice 3)
+    # course-state history: ingesting -> building_taxonomy -> ready (questions are written per quiz, not as a stage)
     events = [(e["from_state"], e["to_state"]) for e in rows(conn, "SELECT * FROM course_events WHERE course_id = %s ORDER BY id", c)]
-    assert events[-3:] == [("ingesting", "building_taxonomy"), ("building_taxonomy", "filling_bank"), ("filling_bank", "ready")]
+    assert events[-2:] == [("ingesting", "building_taxonomy"), ("building_taxonomy", "ready")]
     assert rows(conn, "SELECT count(*) AS n FROM concept_migrations")[0]["n"] == 0    # first version: nothing to migrate
 
 

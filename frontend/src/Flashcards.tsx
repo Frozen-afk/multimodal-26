@@ -45,7 +45,7 @@ export function Flashcards({ courseId, studentId }: { courseId: number | null; s
           </select>
         </label>
         {error && <p role="alert" className="error">{error}</p>}
-        {!error && cards.length === 0 && <div className="empty-state"><h2>No cards yet</h2><p>Cards are made from practice questions once the course has finished processing.</p></div>}
+        {!error && cards.length === 0 && <div className="empty-state"><h2>No cards yet</h2><p>Cards are made from checked practice questions. Take a quiz on this course and its questions become cards here.</p></div>}
         {card && (
           <article className="qcard flashcard" aria-label="Flashcard">
             <header className="qhead">

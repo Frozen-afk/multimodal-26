@@ -235,6 +235,7 @@ def make_settings():
             "vlm": model("vlm", "qwen-vl", "qwen"), "judge": model("llm", "llama", "llama"),
             "embed": model("embedder", "bge-m3", "bge"), "rerank": model("reranker", "bge-rr", "bge"),
             "asr": model("asr", "large-v3", "whisper"), "parser": model("parser", "docling", "docling"),
+            "bank_warm_per_source": 0,    # tests opt in to the warm-up; `bankc` fills the whole bank itself
         }
         base.update(over)
         return Settings(_env_file=None, **base)
@@ -251,6 +252,7 @@ def stack(dsn, pool, make_settings, tmp_path):
     from fakes import FakeChat, FakeEmbedder, FakeMath, FakeReranker, fake_media
 
     from app.assessment.bank import make_fill_bank
+    from app.assessment.ondemand import make_generate_questions
     from app.ingest.crosslink import make_crosslink
     from app.ingest.jobs import make_ingest_source
     from app.llm import Models
@@ -272,8 +274,9 @@ def stack(dsn, pool, make_settings, tmp_path):
                        math=st.math)
     st.worker = Worker(pool, st.settings, handlers={"ingest_source": make_ingest_source(st.settings, st.models)},
                        name="test-worker")
-    # the whole pipeline: ingest -> build_taxonomy -> activate_taxonomy -> fill_bank
+    # the whole pipeline: ingest -> build_taxonomy -> activate_taxonomy -> fill_bank (warm-up), and quiz generation
     st.pipeline = Worker(pool, st.settings, name="test-pipeline", handlers={
+        "generate_questions": make_generate_questions(st.settings, st.models),
         "ingest_source": make_ingest_source(st.settings, st.models),
         "crosslink": make_crosslink(st.settings, st.models),
         "build_taxonomy": make_build_taxonomy(st.settings, st.models),
@@ -317,7 +320,7 @@ def serve(pool, course_id: int) -> None:
                        " VALUES (%s, (SELECT coalesce(max(version), 0) + 1 FROM taxonomy_versions WHERE course_id = %s),"
                        " 'activated', '{}', now()) RETURNING id", (course_id, course_id)).fetchone()["id"]
         c.execute("UPDATE courses SET active_taxonomy_version_id = %s WHERE id = %s", (tv, course_id))
-        for to in ("filling_bank", "ready"):
+        for to in ("ready",):
             c.execute("INSERT INTO course_events (course_id, from_state, to_state, reason)"
                       " SELECT id, state, %s::course_state, 'test' FROM courses WHERE id = %s", (to, course_id))
 
@@ -395,6 +398,37 @@ def run_pipeline(stack) -> None:
         pass
 
 
+FULL_BANK_TYPES = ("mcq", "short", "numeric")
+
+
+def fill_full_bank(stack, course_id: int, per_cell: int = 2, types: tuple[str, ...] = FULL_BANK_TYPES) -> None:
+    """The bank as the old per-cell fill made it: for every concept of the active version (syllabus order), every type
+    it can carry and every difficulty, generate until `per_cell` servable questions exist; a cell whose tries all fail
+    is skipped. Production writes questions on demand (ondemand.py); fixtures that test grading, selection, reports or
+    flashcards need a full bank to choose from."""
+    from app.assessment import bank
+
+    with stack.pool.connection() as c:
+        v = c.execute("SELECT active_taxonomy_version_id AS v FROM courses WHERE id = %s", (course_id,)).fetchone()["v"]
+        concepts = [r["id"] for r in c.execute("SELECT id FROM concepts WHERE taxonomy_version_id = %s AND kind = 'concept'"
+                                               " ORDER BY syllabus_order, id", (v,))]
+        cells = [(cid, t, d) for cid in concepts for t in bank.concept_types(c, cid, types) for d in bank.DIFFICULTIES]
+    for cid, qtype, difficulty in cells:
+        while True:
+            with stack.pool.connection() as c:
+                if bank.servable_count(c, stack.settings, cid, qtype, difficulty) >= per_cell:
+                    break
+                ctx = bank.load_context(c, cid, qtype)
+            if ctx is None:
+                break
+
+            def store(cand):
+                with stack.pool.connection() as c, c.transaction():
+                    return bank.store_candidate(c, stack.settings, cand)
+            if bank._try_loop(stack.models, stack.settings, ctx, difficulty, None, store) is None:
+                break
+
+
 @pytest.fixture
 def bankc(stack, seed):
     """A course with an activated taxonomy (the slice-2 TEXTS corpus) and a filled question bank, all through the
@@ -413,6 +447,7 @@ def bankc(stack, seed):
     else:
         cid, sid, units = seed(TEXTS)
         run_pipeline(stack)
+        fill_full_bank(stack, cid)
         stack.cid, stack.sid, stack.units = cid, sid, units
         if before is not None:
             built = _Build.between(before, _State.take(stack), stack)

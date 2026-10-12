@@ -12,7 +12,8 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 Role = Literal["definition", "example", "derivation", "figure", "mention"]
-QType = Literal["mcq", "short", "numeric"]
+QType = Literal["mcq", "msq", "short", "numeric"]       # mcq = single correct, msq = multiple correct
+AskType = Literal["mcq", "msq", "numeric"]              # the types a quiz can ask for (short answers are not written)
 Difficulty = Literal["easy", "medium", "hard"]
 Origin = Literal["source", "derived", "generated"]
 CourseState = Literal[
@@ -776,13 +777,50 @@ class IntakeIn(BaseModel):
     self_ratings: dict[int, int]     # topic concept id -> 1..5
 
 
+COUNT_CHOICES = (0, 2, 4, 6, 8, 10)  # questions per type a student can ask for
+
+
+class QuestionCounts(BaseModel):
+    """How many questions of each type a quiz or exam asks for: single correct, multiple correct, numeric."""
+    model_config = ConfigDict(extra="forbid")
+    mcq: int = 0
+    msq: int = 0
+    numeric: int = 0
+
+    def model_post_init(self, _ctx: Any) -> None:
+        for name in ("mcq", "msq", "numeric"):
+            if getattr(self, name) not in COUNT_CHOICES:
+                raise ValueError(f"{name} must be one of {', '.join(map(str, COUNT_CHOICES))}")
+        if self.total == 0:
+            raise ValueError("ask for at least one question")
+
+    @property
+    def total(self) -> int:
+        return self.mcq + self.msq + self.numeric
+
+    def as_dict(self) -> dict[str, int]:
+        return {"mcq": self.mcq, "msq": self.msq, "numeric": self.numeric}
+
+
 class AssessmentIn(BaseModel):
     student_id: int
     course_id: int
     kind: Literal["quiz", "exam", "diagnostic"]
     scope: dict = {}                 # {concept_ids?, topic_ids?, source_ids?}
     n: int = Field(default=5, ge=1, le=30)
-    types: list[QType] | None = None  # type mix; default all types the bank has
+    types: list[AskType] | None = None  # type mix; default every type a quiz can ask for
+    # Quiz/exam: exact questions per type. What the bank cannot supply is written in the background (generation).
+    counts: QuestionCounts | None = None
+
+
+class GenerationOut(BaseModel):
+    """Questions still being written for an assessment (ondemand.py). Counts are per type."""
+    status: Literal["writing", "done", "stopped"]      # stopped = the job failed; the questions made so far stay
+    requested: dict[str, int]
+    ready: dict[str, int]                              # questions already in the assessment
+    missing: dict[str, int]                            # could not be written (no material for the type, or every try failed)
+    progress: float                                    # share of the questions to write that has been tried
+    error: str | None = None
 
 
 class AssessmentOut(BaseModel):
@@ -790,11 +828,14 @@ class AssessmentOut(BaseModel):
     kind: Literal["quiz", "exam", "diagnostic", "microcheck"]
     taxonomy_version: int
     questions: list[QuestionOut]
+    generation: GenerationOut | None = None            # None: every question was there from the start
 
 
 class AttemptIn(BaseModel):
-    """The student's response. Exactly the field for the question type: mcq `choice`, numeric `value`, short `text`."""
+    """The student's response. Exactly the field for the question type: mcq `choice`, msq `choices` (every option the
+    student marks), numeric `value`, short `text`."""
     choice: int | None = Field(default=None, ge=0, le=9)
+    choices: list[Annotated[int, Field(ge=0, le=9)]] | None = Field(default=None, max_length=10)
     value: float | None = Field(default=None, allow_inf_nan=False)
     text: str | None = Field(default=None, max_length=4000)
 

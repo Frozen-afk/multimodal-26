@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.devices import DEVICE
@@ -27,7 +27,7 @@ PROMPT_NAMES = (
     "repair_lesson", "repair_equation", "interactive_visual", "verify_visual",
 )
 # Pinned version per prompt unless PROMPT_VERSIONS says otherwise. A template edit is a new file and a bump here.
-DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 4}
+DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 4, "blind_answer": 2}
 # Where `node_modules/katex` lives: the frontend's own copy, so the server and the browser parse with one KaTeX.
 DEFAULT_KATEX_DIR = str(Path(__file__).resolve().parents[2] / "frontend")
 
@@ -173,7 +173,10 @@ class Settings(BaseSettings):
     concept_count_range: tuple[int, int] = (30, 80)
     topic_count_range: tuple[int, int] = (5, 12)
 
-    # Question bank (SPEC §10.1): servable questions wanted per concept x type x difficulty, and tries per question.
+    # Question bank (SPEC §10.1). Questions are written on demand for each quiz (assessment/ondemand.py); after the first
+    # taxonomy activation a low-priority warm-up writes this many single-correct questions per file (0 = none).
+    # bank_questions_per_cell is no longer read (the bank is not filled per cell); it is kept so older .env files load.
+    bank_warm_per_source: int = Field(default=2, ge=0, le=10)
     bank_questions_per_cell: int = 2
     bank_max_tries: int = 3
     diagnostic_max_questions: int = 10

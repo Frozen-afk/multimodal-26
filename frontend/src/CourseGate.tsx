@@ -42,11 +42,6 @@ export function CoursePending({ course, need, what, onChanged }: { course: Cours
         : `The concepts in your files, and the order to learn them in, are being worked out. ${opens}`;
       pct = progressPercent(wait.progress);
       break;
-    case "questions":
-      title = "Writing practice questions";
-      body = `Questions are being written and checked against your material. ${opens}`;
-      pct = progressPercent(wait.progress);
-      break;
     case "failed":
       title = wait.files.length > 0 && wait.jobId == null ? "Your files could not be processed" : "Preparation stopped";
       body = <>{wait.error ? <>The last attempt stopped with: <code>{wait.error}</code>. </> : null}

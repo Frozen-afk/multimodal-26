@@ -179,7 +179,7 @@ def test_exam_does_not_substitute_and_covers_topics_in_proportion(bankc, conn):
     for r in rows:
         per_topic[topics[r["selection"]["concept_id"]]] = per_topic.get(topics[r["selection"]["concept_id"]], 0) + 1
     assert per_topic == {"Topic 1": 3, "Topic 2": 2}                             # 3 of 5 concepts vs 2 of 5, n = 5
-    assert len({r["type"] for r in rows}) >= 2                                   # mixed types
+    assert {r["type"] for r in rows} <= {"mcq", "msq", "numeric"}                # never a short answer
     sel = conn.execute("SELECT selection_params, kind FROM assessments WHERE id = %s", (aid,)).fetchone()
     assert sel["kind"] == "exam" and sel["selection_params"]["policy"] == "exam" and not sel["selection_params"]["prerequisite_substitution"]
 

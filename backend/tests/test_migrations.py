@@ -21,11 +21,11 @@ def mdir(tmp_path):
 
 
 def test_applies_in_order_and_records_checksums(empty_dsn):
-    assert db.migrate(empty_dsn) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    assert db.migrate(empty_dsn) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
     with psycopg.connect(empty_dsn, row_factory=dict_row) as c:
         rows = c.execute("SELECT * FROM schema_migrations ORDER BY version").fetchall()
         assert [r["sha256"] for r in rows] == [m.sha256 for m in db.load_migrations()]
-        assert c.execute("SELECT count(*) AS n FROM course_state_transitions").fetchone()["n"] == 19
+        assert c.execute("SELECT count(*) AS n FROM course_state_transitions").fetchone()["n"] == 20
 
 
 def test_rerun_is_noop(empty_dsn):
@@ -35,24 +35,44 @@ def test_rerun_is_noop(empty_dsn):
 
 def test_live_evaluation_upgrade_preserves_existing_course_and_chat_migrations(empty_dsn, mdir):
     (mdir / "0016_live_evaluation.sql").unlink()
+    (mdir / "0017_on_demand_questions.sql").unlink()
     assert db.migrate(empty_dsn, mdir)[-1] == 15
     with psycopg.connect(empty_dsn) as c:
         course_id = c.execute("INSERT INTO courses(name) VALUES ('Existing course') RETURNING id").fetchone()[0]
-    assert db.migrate(empty_dsn) == [16]
+    assert db.migrate(empty_dsn) == [16, 17]
     with psycopg.connect(empty_dsn) as c:
         assert c.execute("SELECT name FROM courses WHERE id = %s", (course_id,)).fetchone()[0] == "Existing course"
         assert c.execute("SELECT to_regclass('evaluation_sessions')").fetchone()[0] == "evaluation_sessions"
-    assert versions(empty_dsn)[-3:] == [(14, "chat_history"), (15, "chat_pending_and_preferences"), (16, "live_evaluation")]
+    assert versions(empty_dsn)[-3:] == [(15, "chat_pending_and_preferences"), (16, "live_evaluation"), (17, "on_demand_questions")]
+
+
+def test_on_demand_upgrade_moves_a_course_filling_its_bank_to_ready(empty_dsn, mdir):
+    (mdir / "0017_on_demand_questions.sql").unlink()
+    db.migrate(empty_dsn, mdir)
+    with psycopg.connect(empty_dsn, row_factory=dict_row) as c:
+        cid = c.execute("INSERT INTO courses (name) VALUES ('Old course') RETURNING id").fetchone()["id"]
+        tv = c.execute("INSERT INTO taxonomy_versions (course_id, version, status, config, activated_at)"
+                       " VALUES (%s, 1, 'activated', '{}', now()) RETURNING id", (cid,)).fetchone()["id"]
+        c.execute("UPDATE courses SET active_taxonomy_version_id = %s WHERE id = %s", (tv, cid))
+        for a, b in (("created", "ingesting"), ("ingesting", "building_taxonomy"), ("building_taxonomy", "filling_bank")):
+            c.execute("INSERT INTO course_events (course_id, from_state, to_state, reason) VALUES (%s, %s, %s, 'x')",
+                      (cid, a, b))
+    assert db.migrate(empty_dsn) == [17]
+    with psycopg.connect(empty_dsn, row_factory=dict_row) as c:
+        assert c.execute("SELECT state FROM courses WHERE id = %s", (cid,)).fetchone()["state"] == "ready"
+        last = c.execute("SELECT from_state, to_state, reason FROM course_events WHERE course_id = %s ORDER BY id DESC"
+                         " LIMIT 1", (cid,)).fetchone()
+        assert (last["from_state"], last["to_state"], last["reason"]) == ("filling_bank", "ready", "on_demand_questions")
 
 
 def test_new_files_apply_in_numeric_order(empty_dsn, mdir):
     (mdir / "0103_c.sql").write_text("CREATE TABLE t3 (n int); INSERT INTO t3 VALUES (3);")
     (mdir / "0102_b.sql").write_text("CREATE TABLE t2 (n int);")
-    assert db.migrate(empty_dsn, mdir) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 102, 103]
+    assert db.migrate(empty_dsn, mdir) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 102, 103]
     assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (3, "assessment_slice3"), (4, "media_slice4"),
                                  (5, "tutor_enrichment"), (6, "enrichment_verification"), (7, "tutor_lesson"),
                                  (8, "cooperative_bank"), (9, "voice_transcription"), (10, "interactive_visuals"),
-                                 (11, "auth"), (12, "auth_sessions"), (13, "course_owner"), (14, "chat_history"), (15, "chat_pending_and_preferences"), (16, "live_evaluation"), (102, "b"), (103, "c")]
+                                 (11, "auth"), (12, "auth_sessions"), (13, "course_owner"), (14, "chat_history"), (15, "chat_pending_and_preferences"), (16, "live_evaluation"), (17, "on_demand_questions"), (102, "b"), (103, "c")]
 
 
 def test_modified_applied_file_fails(empty_dsn, mdir):
@@ -93,7 +113,7 @@ def test_failed_migration_rolls_back_only_itself(empty_dsn, mdir):
     (mdir / "0103_bad.sql").write_text("CREATE TABLE half3 (n int); SELECT 1/0;")
     with pytest.raises(psycopg.errors.DivisionByZero):
         db.migrate(empty_dsn, mdir)
-    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (3, "assessment_slice3"), (4, "media_slice4"), (5, "tutor_enrichment"), (6, "enrichment_verification"), (7, "tutor_lesson"), (8, "cooperative_bank"), (9, "voice_transcription"), (10, "interactive_visuals"), (11, "auth"), (12, "auth_sessions"), (13, "course_owner"), (14, "chat_history"), (15, "chat_pending_and_preferences"), (16, "live_evaluation"), (102, "ok")]
+    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (3, "assessment_slice3"), (4, "media_slice4"), (5, "tutor_enrichment"), (6, "enrichment_verification"), (7, "tutor_lesson"), (8, "cooperative_bank"), (9, "voice_transcription"), (10, "interactive_visuals"), (11, "auth"), (12, "auth_sessions"), (13, "course_owner"), (14, "chat_history"), (15, "chat_pending_and_preferences"), (16, "live_evaluation"), (17, "on_demand_questions"), (102, "ok")]
     with psycopg.connect(empty_dsn) as c:
         assert c.execute("SELECT to_regclass('half3')").fetchone()[0] is None
         assert c.execute("SELECT to_regclass('ok2')").fetchone()[0] is not None
@@ -112,8 +132,8 @@ def test_concurrent_startups_apply_once(empty_dsn):
     [t.start() for t in threads]
     [t.join(30) for t in threads]
     assert not errs
-    assert sorted(map(tuple, results)) == [(), (), (), (), (), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)]  # exactly one runner did the work
-    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (3, "assessment_slice3"), (4, "media_slice4"), (5, "tutor_enrichment"), (6, "enrichment_verification"), (7, "tutor_lesson"), (8, "cooperative_bank"), (9, "voice_transcription"), (10, "interactive_visuals"), (11, "auth"), (12, "auth_sessions"), (13, "course_owner"), (14, "chat_history"), (15, "chat_pending_and_preferences"), (16, "live_evaluation")]
+    assert sorted(map(tuple, results)) == [(), (), (), (), (), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17)]  # exactly one runner did the work
+    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (3, "assessment_slice3"), (4, "media_slice4"), (5, "tutor_enrichment"), (6, "enrichment_verification"), (7, "tutor_lesson"), (8, "cooperative_bank"), (9, "voice_transcription"), (10, "interactive_visuals"), (11, "auth"), (12, "auth_sessions"), (13, "course_owner"), (14, "chat_history"), (15, "chat_pending_and_preferences"), (16, "live_evaluation"), (17, "on_demand_questions")]
 
 
 def test_advisory_lock_blocks_runner(empty_dsn):
@@ -129,7 +149,7 @@ def test_advisory_lock_blocks_runner(empty_dsn):
     finally:
         holder.close()
         t.join(15)
-    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (3, "assessment_slice3"), (4, "media_slice4"), (5, "tutor_enrichment"), (6, "enrichment_verification"), (7, "tutor_lesson"), (8, "cooperative_bank"), (9, "voice_transcription"), (10, "interactive_visuals"), (11, "auth"), (12, "auth_sessions"), (13, "course_owner"), (14, "chat_history"), (15, "chat_pending_and_preferences"), (16, "live_evaluation")]
+    assert versions(empty_dsn) == [(1, "initial"), (2, "taxonomy_slice2"), (3, "assessment_slice3"), (4, "media_slice4"), (5, "tutor_enrichment"), (6, "enrichment_verification"), (7, "tutor_lesson"), (8, "cooperative_bank"), (9, "voice_transcription"), (10, "interactive_visuals"), (11, "auth"), (12, "auth_sessions"), (13, "course_owner"), (14, "chat_history"), (15, "chat_pending_and_preferences"), (16, "live_evaluation"), (17, "on_demand_questions")]
 
 
 def test_lock_released_after_failure(empty_dsn, mdir):

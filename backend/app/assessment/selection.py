@@ -6,8 +6,9 @@ a missing row would get); the first graded answer creates the row. What selectio
 (taxonomy version + selection params) and one `attempts` row per chosen question, with the predicted p.
 
 Only questions that `bank.servable_sql` admits are candidates, so an unverified question, or one whose verification
-level is below VERIFY_MIN_LEVEL, is never served. A concept with no candidate gets one made synchronously
-(`bank.generate_one`).
+level is below VERIFY_MIN_LEVEL, is never served. A quiz or exam with per-type `counts` takes what the bank has and
+leaves the rest to a background job (ondemand.py); without counts (diagnostic, the `n`/`types` API) a concept with no
+candidate gets one made synchronously (`bank.generate_one`).
 """
 
 import math
@@ -152,16 +153,18 @@ def rank_concepts(graph: Graph, table: dict[int, tuple[learner.State, float, flo
 # --- Choosing a question for a concept -------------------------------------------------------------------------------
 
 def _candidates(conn: psycopg.Connection, settings: Settings, student_id: int, course_id: int, concept_id: int,
-                types: list[str], dedup: float, difficulty: str | None = None) -> list[dict]:
+                types: list[str], dedup: float, difficulty: str | None = None, assessment_id: int | None = None
+                ) -> list[dict]:
     """Servable, unseen questions for a concept. Seen = this student already has an attempt with the same signature,
     or whose stem has cosine >= the dedup threshold to it. A numeric question is the exception to its own past
-    attempts (fresh parameters each time), never to another question's."""
+    attempts (fresh parameters each time), never to another question's, and never inside one assessment."""
     return conn.execute(
         f"""SELECT q.id, q.type, q.stem, q.b, q.difficulty_label, q.numeric_spec, q.options, q.rubric, v.level
             FROM questions q JOIN verifications v ON v.id = q.verification_id
             JOIN question_concepts qc ON qc.question_id = q.id
             WHERE qc.concept_id = %(c)s AND q.course_id = %(course)s AND q.type = ANY(%(types)s)
                   AND (%(diff)s::text IS NULL OR q.difficulty_label = %(diff)s) AND {bank.servable_sql()}
+                  AND NOT EXISTS (SELECT 1 FROM attempts x WHERE x.assessment_id = %(aid)s AND x.question_id = q.id)
                   AND NOT EXISTS (
                       SELECT 1 FROM attempts a JOIN questions pq ON pq.id = a.question_id
                       WHERE a.student_id = %(s)s AND NOT (q.type = 'numeric' AND pq.id = q.id)
@@ -170,7 +173,7 @@ def _candidates(conn: psycopg.Connection, settings: Settings, student_id: int, c
                                      AND 1 - (pq.stem_embedding <=> q.stem_embedding) >= %(dedup)s)))
             ORDER BY q.id""",
         {"c": concept_id, "course": course_id, "types": types, "diff": difficulty, "s": student_id, "dedup": dedup,
-         "min_level": int(settings.verify_min_level)}).fetchall()
+         "aid": assessment_id, "min_level": int(settings.verify_min_level)}).fetchall()
 
 
 def _question_weights(conn: psycopg.Connection, question_ids: list[int], version_id: int) -> dict[int, dict[int, float]]:
@@ -194,10 +197,10 @@ class Picked:
 def choose_question(conn: psycopg.Connection, settings: Settings, student_id: int, course_id: int, version_id: int,
                     concept_id: int, types: list[str], params: dict, now: datetime, dedup: float, rng: random.Random,
                     *, difficulty: str | None = None, type_counts: dict[str, int] | None = None,
-                    type_order: list[str] | None = None) -> Picked | None:
+                    type_order: list[str] | None = None, assessment_id: int | None = None) -> Picked | None:
     """The unseen question whose predicted p is closest to 0.675, preferring 0.6 <= p <= 0.75. `type_counts`
     (mixed exams and explicit type mixes) balances types first; `type_order` (diagnostic) prefers earlier types."""
-    cands = _candidates(conn, settings, student_id, course_id, concept_id, types, dedup, difficulty)
+    cands = _candidates(conn, settings, student_id, course_id, concept_id, types, dedup, difficulty, assessment_id)
     if not cands:
         return None
     weights = _question_weights(conn, [c["id"] for c in cands], version_id)
@@ -285,7 +288,7 @@ def next_questions(conn: psycopg.Connection, models: Models, settings: Settings,
     dedup = get_threshold(conn, settings, "dedup_stem_cosine", models.model_id("embed"))["value"]
     rng = random.Random(assessment_id)
     mixed = a["kind"] == "exam" or (types is not None and len(types) > 1)
-    types = types or list(bank.TYPES)
+    types = types or list(bank.GEN_TYPES)
     counts: dict[str, int] = {}
     made: list[int] = []
 
@@ -405,11 +408,11 @@ def diagnostic_next(conn: psycopg.Connection, models: Models, settings: Settings
         table = concept_table(conn, a["student_id"], graph, [c], params, now)
         _, m, r = table[c]
         choice = Choice(c, None, priority(m, r), m, r)
-        pick = _try_concept(conn, models, settings, a, choice, list(bank.TYPES), params, now, dedup, rng,
-                            difficulty="medium", type_order=list(bank.TYPES))
+        pick = _try_concept(conn, models, settings, a, choice, list(bank.GEN_TYPES), params, now, dedup, rng,
+                            difficulty="medium", type_order=list(bank.GEN_TYPES))
         if pick is None:                                     # no medium question: any difficulty, closest p
-            pick = _try_concept(conn, models, settings, a, choice, list(bank.TYPES), params, now, dedup, rng,
-                                type_order=list(bank.TYPES))
+            pick = _try_concept(conn, models, settings, a, choice, list(bank.GEN_TYPES), params, now, dedup, rng,
+                                type_order=list(bank.GEN_TYPES))
         if pick is not None:
             return _insert_attempt(conn, assessment_id, a["student_id"], pick, choice)
         unavailable.add(c)
@@ -422,11 +425,16 @@ def diagnostic_next(conn: psycopg.Connection, models: Models, settings: Settings
 
 def create_assessment(conn: psycopg.Connection, models: Models, settings: Settings, student_id: int, course_id: int,
                       kind: str, scope: dict, n: int, types: list[str] | None = None,
-                      now: datetime | None = None) -> tuple[int, list[int]]:
+                      now: datetime | None = None, counts: dict[str, int] | None = None) -> tuple[int, list[int]]:
     """One transaction's worth of work: the assessment row (taxonomy version + selection params) and its first attempts.
-    Returns (assessment id, attempt ids). Raises AssessmentNotAllowed (409) or SelectionError (422)."""
+    Returns (assessment id, attempt ids). Raises AssessmentNotAllowed (409) or SelectionError (422).
+
+    With `counts` ({mcq, msq, numeric}: questions per type; quiz and exam only) the attempts are the questions the
+    bank already had, and a `generate_questions` job is queued for the rest (ondemand.py). Nothing is generated here."""
     if kind not in KINDS:
         raise SelectionError(f"unknown assessment kind {kind!r}")
+    if counts is not None and kind not in ("quiz", "exam"):
+        raise SelectionError("question counts are for a quiz or an exam")
     course = courses.get_course(conn, course_id)
     if course["state"] not in courses.ASSESSMENT_STATES:
         raise AssessmentNotAllowed(f"course is {course['state']}; assessments need a ready course")
@@ -435,19 +443,29 @@ def create_assessment(conn: psycopg.Connection, models: Models, settings: Settin
         raise SelectionError(f"student {student_id} does not exist")
     dedup = get_threshold(conn, settings, "dedup_stem_cosine", models.model_id("embed"))
     policy = {"quiz": "adaptive", "exam": "exam", "diagnostic": "diagnostic", "microcheck": "adaptive_no_substitution"}[kind]
+    if counts is not None:
+        policy, n, types = "on_demand", sum(counts.values()), [t for t in bank.GEN_TYPES if counts.get(t)]
     n_eff = min(n, settings.diagnostic_max_questions) if kind == "diagnostic" else n
     sel_params = {"policy": policy, "n": n_eff, "types": types, "p_target": P_TARGET, "p_band": list(P_BAND),
                   "priority": {"weak": W_WEAK, "due": W_DUE}, "prerequisite_m": PREREQ_M,
-                  "prerequisite_substitution": kind == "quiz", "dedup_stem_cosine": dedup["value"],
+                  "prerequisite_substitution": kind == "quiz" and counts is None, "dedup_stem_cosine": dedup["value"],
                   "dedup_threshold_id": dedup["id"], "learner_params_version": settings.learner_params_version,
                   "verify_min_level": int(settings.verify_min_level), "max_repeat_per_concept": math.ceil(n_eff / 3),
                   "diagnostic_max_questions": settings.diagnostic_max_questions if kind == "diagnostic" else None}
+    if counts is not None:
+        sel_params.update(counts={t: int(counts.get(t, 0)) for t in bank.GEN_TYPES}, max_repeat_per_concept=None)
     graph = load_graph(conn, version_id)
     scope_concepts(conn, graph, scope)                      # validates the scope before anything is written
     aid = conn.execute(
         """INSERT INTO assessments (student_id, course_id, taxonomy_version_id, kind, scope, selection_params)
            VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
         (student_id, course_id, version_id, kind, Jsonb(scope), Jsonb(sel_params))).fetchone()["id"]
+    if counts is not None:
+        from app.assessment import ondemand  # ondemand builds on this module
+        made, queued = ondemand.plan(conn, models, settings, aid, now)
+        if not made and not queued:
+            raise SelectionError("the chosen material has no content these question types can be written from")
+        return aid, made
     if kind == "diagnostic":
         first = diagnostic_next(conn, models, settings, aid, now)
         made = [first] if first else []
@@ -456,6 +474,12 @@ def create_assessment(conn: psycopg.Connection, models: Models, settings: Settin
     if not made:
         raise SelectionError("no servable question is available for this scope yet")
     return aid, made
+
+
+def assessment_questions(conn: psycopg.Connection, assessment_id: int) -> list[QuestionOut]:
+    """Every question of an assessment so far, in the order they were added."""
+    return [question_out(conn, r["id"]) for r in conn.execute(
+        "SELECT id FROM attempts WHERE assessment_id = %s ORDER BY id", (assessment_id,))]
 
 
 # --- Student-facing view of an attempt ----------------------------------------------------------------------------------------

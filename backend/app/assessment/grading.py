@@ -1,6 +1,7 @@
-"""Grade attempts: MCQ/numeric by code, short answer by key-point marks. Cited feedback. SPEC §10.3.
+"""Grade attempts: MCQ/MSQ/numeric by code, short answer by key-point marks. Cited feedback. SPEC §10.3.
 
-MCQ: index compare. Numeric: |x - solve(params)| <= tol * |solve(params)| with the solver run in the sandbox. Short:
+MCQ: index compare. MSQ (multiple select): all or nothing, the marked set must equal the correct set; the first wrong
+option marked names the misconception. Numeric: |x - solve(params)| <= tol * |solve(params)| with the solver run in the sandbox. Short:
 `verify` marks each rubric key point hit or missed (recorded as `grading_run_id`) and code computes hits / total.
 A wrong MCQ distractor sets `attempts.misconception_id` directly; a wrong short answer asks `verify` to pick from the
 concept's misconception list, and only a named match is recorded.
@@ -16,7 +17,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from app import grounding, learner
-from app.assessment import numeric, selection
+from app.assessment import numeric, ondemand, selection
 from app.config import Settings
 from app.llm import Models
 from app.models import AttemptIn, ConceptState, Graded, KeyPointMarks, MisconceptionPick
@@ -56,6 +57,8 @@ def resolve_misconception(conn: psycopg.Connection, misconception_id: int, versi
 def _check_shape(qtype: str, resp: AttemptIn) -> None:
     if qtype == "mcq" and resp.choice is None:
         raise BadResponse("a multiple-choice answer needs `choice`")
+    if qtype == "msq" and not resp.choices:
+        raise BadResponse("a multiple-select answer needs `choices` (at least one option)")
     if qtype == "numeric" and resp.value is None:
         raise BadResponse("a numeric answer needs `value`")
     if qtype == "short" and not (resp.text or "").strip():
@@ -92,6 +95,18 @@ def grade_attempt(conn: psycopg.Connection, models: Models, settings: Settings, 
             misconception_id = resolve_misconception(conn, options[response.choice]["misconception_id"], version_id)
         correct_answer = next(o["text"] for o in options if o["correct"])
         stored = {"choice": response.choice}
+    elif a["type"] == "msq":
+        options = a["options"]
+        marked = sorted(set(response.choices))
+        if any(not 0 <= c < len(options) for c in marked):
+            raise BadResponse(f"choices must be 0..{len(options) - 1}")
+        right = [i for i, o in enumerate(options) if o["correct"]]
+        score = 1.0 if marked == right else 0.0
+        wrong = next((options[c] for c in marked if not options[c]["correct"] and options[c].get("misconception_id")), None)
+        if wrong:
+            misconception_id = resolve_misconception(conn, wrong["misconception_id"], version_id)
+        correct_answer = "; ".join(options[i]["text"] for i in right)
+        stored = {"choices": marked}
     elif a["type"] == "numeric":
         spec = a["numeric_spec"]
         try:
@@ -143,9 +158,9 @@ def grade_attempt(conn: psycopg.Connection, models: Models, settings: Settings, 
         if kind == "diagnostic":
             next_attempt = selection.diagnostic_next(conn, models, settings, a["assessment_id"], now)
             done = next_attempt is None
-        else:
+        else:   # questions still being written for it (ondemand.py) keep the assessment open
             done = conn.execute("SELECT count(*) AS n FROM attempts WHERE assessment_id = %s AND score IS NULL",
-                                (a["assessment_id"],)).fetchone()["n"] == 0
+                                (a["assessment_id"],)).fetchone()["n"] == 0 and not ondemand.is_writing(conn, a["assessment_id"])
         if done:
             conn.execute("UPDATE assessments SET finished_at = coalesce(finished_at, %s) WHERE id = %s",
                          (now, a["assessment_id"]))
@@ -179,6 +194,8 @@ def saved_feedback(conn: psycopg.Connection, attempt_id: int) -> dict:
         # Legacy attempts already store score and cited explanation. Rebuild the key without model grading.
         if row["type"] == "mcq":
             correct = next(o["text"] for o in row["options"] if o["correct"])
+        elif row["type"] == "msq":
+            correct = "; ".join(o["text"] for o in row["options"] if o["correct"])
         elif row["type"] == "short":
             correct = "; ".join(r["point"] for r in row["rubric"])
         else:
@@ -196,5 +213,5 @@ def saved_feedback(conn: psycopg.Connection, attempt_id: int) -> dict:
                         feedback=feedback.get("text", ""), citations=[cites[u] for u in ids if u in cites],
                         misconception=description["description"] if description else None,
                         mastery_after=[], assessment_done=done)
-    response = {k: v for k, v in (row["response"] or {}).items() if k in ("choice", "value", "text")}
+    response = {k: v for k, v in (row["response"] or {}).items() if k in ("choice", "choices", "value", "text")}
     return {"graded": result.model_dump(mode="json"), "response": response}

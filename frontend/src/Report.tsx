@@ -20,8 +20,8 @@ export function Report({ courseId, studentId }: { courseId: number | null; stude
     if (!r || courseId == null || studentId == null) return;
     setBusy(true);
     try {
-      const a = await api.createAssessment({ student_id: studentId, course_id: courseId, kind: "quiz", n: 5,
-        scope: { concept_ids: r.next_concepts.map((c) => c.concept_id) } });
+      const a = await api.createAssessment({ student_id: studentId, course_id: courseId, kind: "quiz",
+        counts: { mcq: 2, msq: 2, numeric: 0 }, scope: { concept_ids: r.next_concepts.map((c) => c.concept_id) } });
       nav("/quiz", { state: { assessment: a } });
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
@@ -51,7 +51,7 @@ export function Report({ courseId, studentId }: { courseId: number | null; stude
 
       <h2>Study next</h2>
       <ol>{r.next_concepts.map((c) => <li key={c.concept_id}><strong>{c.name}</strong> <span className="muted">· {c.reason}</span></li>)}</ol>
-      <button className="primary" onClick={() => void practice()} disabled={busy || r.next_concepts.length === 0}>{busy ? "Choosing questions…" : "Practice these concepts"}</button>
+      <button className="primary" onClick={() => void practice()} disabled={busy || r.next_concepts.length === 0}>{busy ? "Preparing…" : "Practice these concepts"}</button>
 
       <details>
         <summary>Questions in this assessment ({r.items.length})</summary>

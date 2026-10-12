@@ -3,7 +3,7 @@
 import random
 
 import pytest
-from conftest import concept_id
+from conftest import FULL_BANK_TYPES, concept_id
 from fakes import FakeChat
 
 from app.assessment import bank
@@ -29,15 +29,41 @@ def qrows(conn, cid, **where):
     return conn.execute(sql + " ORDER BY q.id", args).fetchall()
 
 
-def test_fill_bank_runs_after_activation_and_ends_ready(bankc, conn):
-    c = bankc.cid
-    course = conn.execute("SELECT * FROM courses WHERE id = %s", (c,)).fetchone()
+def test_activation_ends_ready_and_the_warm_up_writes_one_mcq_per_top_concept(stack, seed, conn):
+    from conftest import run_pipeline
+    from test_taxonomy import TERMS, TEXTS, TRUTH
+
+    stack.chat.terms, stack.chat.prereq_truth = TERMS, TRUTH
+    stack.settings.bank_warm_per_source = 2
+    cid, _, _ = seed(TEXTS)
+    run_pipeline(stack)
+    course = conn.execute("SELECT * FROM courses WHERE id = %s", (cid,)).fetchone()
     assert course["state"] == "ready"
-    events = [(e["from_state"], e["to_state"]) for e in conn.execute("SELECT * FROM course_events WHERE course_id = %s ORDER BY id", (c,))]
-    assert events[-3:] == [("ingesting", "building_taxonomy"), ("building_taxonomy", "filling_bank"), ("filling_bank", "ready")]
-    job = conn.execute("SELECT * FROM jobs WHERE course_id = %s AND kind = 'fill_bank'", (c,)).fetchone()
+    events = [(e["from_state"], e["to_state"]) for e in conn.execute("SELECT * FROM course_events WHERE course_id = %s ORDER BY id", (cid,))]
+    assert events[-2:] == [("ingesting", "building_taxonomy"), ("building_taxonomy", "ready")]   # no bank stage
+    job = conn.execute("SELECT * FROM jobs WHERE course_id = %s AND kind = 'fill_bank'", (cid,)).fetchone()
     assert job["status"] == "succeeded" and job["taxonomy_version_id"] == course["active_taxonomy_version_id"]
-    assert job["checkpoint"]["made"] > 0
+    assert job["priority"] < 0                                                    # below ingestion and quizzes
+    cells = bank.warm_cells(conn, stack.settings, course["active_taxonomy_version_id"])
+    assert 1 <= len(cells) <= 2 * conn.execute("SELECT count(*) AS n FROM sources WHERE course_id = %s", (cid,)).fetchone()["n"]
+    assert len(set(cells)) == len(cells) and job["checkpoint"]["made"] == len(cells)
+    verified = qrows(conn, cid, status="verified")
+    assert {(q["type"], q["difficulty_label"]) for q in verified} == {("mcq", "medium")}
+    by_concept = {r["concept_id"] for r in conn.execute(
+        "SELECT qc.concept_id FROM question_concepts qc JOIN questions q ON q.id = qc.question_id"
+        " WHERE q.course_id = %s AND q.status = 'verified'", (cid,))}
+    assert by_concept == set(cells)
+
+
+def test_warm_up_off_writes_nothing(stack, seed, conn):
+    from conftest import run_pipeline
+    from test_taxonomy import TERMS, TEXTS, TRUTH
+
+    stack.chat.terms, stack.chat.prereq_truth = TERMS, TRUTH
+    cid, _, _ = seed(TEXTS)                                     # tests default to BANK_WARM_PER_SOURCE=0
+    run_pipeline(stack)
+    assert conn.execute("SELECT state FROM courses WHERE id = %s", (cid,)).fetchone()["state"] == "ready"
+    assert qrows(conn, cid) == [] and not [c for c in stack.chat.calls if c["schema"] == "GeneratedQuestion"]
 
 
 def test_every_cell_has_two_servable_questions_with_levels(bankc, conn, settings=None):
@@ -46,7 +72,7 @@ def test_every_cell_has_two_servable_questions_with_levels(bankc, conn, settings
     concepts = conn.execute("SELECT id, name FROM concepts WHERE taxonomy_version_id = %s AND kind = 'concept'", (v,)).fetchall()
     assert len(concepts) == 5
     for con in concepts:
-        types = bank.concept_types(conn, con["id"])
+        types = bank.concept_types(conn, con["id"], FULL_BANK_TYPES)
         assert {"mcq", "short"} <= set(types)
         for t in types:
             for d in bank.DIFFICULTIES:
@@ -198,6 +224,7 @@ def test_failed_cell_is_skipped_not_fatal(stack, seed, conn):
     from test_taxonomy import TERMS, TEXTS, TRUTH
 
     stack.chat.terms, stack.chat.prereq_truth = TERMS, TRUTH
+    stack.settings.bank_warm_per_source = 2
     stack.chat.blind_hook = lambda q, out: {**out, "answerable": False}         # nothing ever verifies
     cid, _, _ = seed(TEXTS)
     run_pipeline(stack)
@@ -212,6 +239,7 @@ def test_infrastructure_failure_retries_the_job_not_the_cell(stack, seed, conn):
     from test_taxonomy import TERMS, TEXTS, TRUTH
 
     stack.chat.terms, stack.chat.prereq_truth = TERMS, TRUTH
+    stack.settings.bank_warm_per_source = 2
     calls = {"n": 0}
 
     def boom(schema):
@@ -230,3 +258,68 @@ def test_infrastructure_failure_retries_the_job_not_the_cell(stack, seed, conn):
     job = conn.execute("SELECT * FROM jobs WHERE course_id = %s AND kind = 'fill_bank'", (cid,)).fetchone()
     assert job["status"] == "succeeded" and job["attempts"] == 2 and "endpoint down" in (job["last_error"] or "")
     assert conn.execute("SELECT state FROM courses WHERE id = %s", (cid,)).fetchone()["state"] == "ready"
+
+
+# --- Multiple select (msq) ----------------------------------------------------------------------------------------------
+
+def test_msq_is_written_verified_with_every_correct_letter(bankc, conn):
+    con = concept_id(conn, bankc.cid, "overfitting")
+    qid = bank.generate_one(conn, bankc.models, bankc.settings, con, "msq", "medium")
+    conn.commit()
+    assert qid
+    q = qrows(conn, bankc.cid, id=qid)[0]
+    assert q["type"] == "msq" and q["status"] == "verified" and q["level"] == 3
+    assert len(q["options"]) == 4 and bank.MSQ_CORRECT[0] <= sum(o["correct"] for o in q["options"]) <= bank.MSQ_CORRECT[1]
+    assert all((o["misconception_id"] is None) == o["correct"] for o in q["options"])
+    v = conn.execute("SELECT details FROM verifications WHERE id = %s", (q["verification_id"],)).fetchone()["details"]
+    assert v["verifier_choices"] == v["key_choices"] == sorted(i for i, o in enumerate(q["options"]) if o["correct"])
+    blind = [c for c in bankc.chat.calls if c["schema"] == "BlindAnswer"][-1]
+    assert "Answer format: multiple" in blind["user"] and "correct" not in blind["user"].lower().split("options:")[1].split("passages:")[0]
+
+
+def test_msq_verifier_that_misses_a_correct_option_rejects(bankc, conn):
+    bankc.chat.blind_hook = lambda q, out: {**out, "answer": out["answer"].split(",")[0]}   # only the first letter
+    con = concept_id(conn, bankc.cid, "overfitting")
+    assert bank.generate_one(conn, bankc.models, bankc.settings, con, "msq", "easy") is None
+    assert "options differ from the key" in qrows(conn, bankc.cid)[-1]["reason"]
+
+
+@pytest.mark.parametrize("mutate,why", [
+    (lambda q: {**q, "options": [{**o, "correct": i == 0} for i, o in enumerate(q["options"])]}, "2 to 3 correct"),
+    (lambda q: {**q, "options": [{**o, "correct": True} for o in q["options"]]}, "2 to 3 correct"),
+    (lambda q: {**q, "options": q["options"][:3]}, "exactly 4 options"),
+])
+def test_msq_structure(bankc, conn, mutate, why):
+    import random as _random
+
+    from app.models import GeneratedQuestion as GQ
+    bankc.chat.question_hook = lambda qt, d, v, q: mutate(q)
+    con = concept_id(conn, bankc.cid, "overfitting")
+    before = len(qrows(conn, bankc.cid))
+    assert bank.generate_one(conn, bankc.models, bankc.settings, con, "msq", "medium") is None
+    assert len(qrows(conn, bankc.cid)) == before                              # dropped before verification
+    sample = mutate({"type": "msq", "stem": "Which are right? Select all that apply.", "explanation": "e", "difficulty": "easy",
+                     "source_unit_ids": [1], "options": [{"text": t, "correct": t in "ab", "misconception": None if t in "ab" else "m"}
+                                                         for t in "abcd"]})
+    assert why in bank.structural_check(GQ.model_validate(sample), "msq", {1}, _random.Random(0))
+
+
+def test_msq_needs_the_multiple_letter_verifier_prompt(bankc, conn):
+    old = bankc.settings.prompt_versions
+    s1 = bankc.settings.model_copy(update={"prompt_versions": {**old, "blind_answer": 1}})
+    with pytest.raises(bank.BankError, match="blind_answer >= 2"):
+        bank.generate_one(conn, bankc.models, s1, concept_id(conn, bankc.cid, "overfitting"), "msq", "easy")
+
+
+@pytest.mark.parametrize("answer,letters", [
+    ("A, C", {0, 2}), ("c and a", {0, 2}), ("(B) (D)", {1, 3}), ("B", {1}), ("A, E", None), ("", None),
+    ("Answer: A", None),
+])
+def test_parse_letters(answer, letters):
+    assert bank.parse_letters(answer) == letters
+
+
+def test_short_answers_are_no_longer_a_type_a_quiz_asks_for(bankc, conn):
+    assert "short" not in bank.GEN_TYPES and "short" in bank.TYPES
+    con = concept_id(conn, bankc.cid, "overfitting")
+    assert "short" not in bank.concept_types(conn, con) and "msq" in bank.concept_types(conn, con)

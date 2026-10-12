@@ -69,7 +69,7 @@ PG_DUMP="docker compose exec -T db pg_dump -U tutor" pytest
 
 - `jobs.enqueue(conn, ...)` runs in the caller's transaction (transactional enqueue). `dedupe_key` allows one queued/running job per key; a second enqueue returns the existing job.
 - `jobs.claim` uses `FOR UPDATE SKIP LOCKED`, sets a lease (`JOB_LEASE_SECONDS`) and logs a `job_attempts` row.
-- The question-bank filler yields its lease after each generated question or skipped cell. Ingestion and taxonomy jobs have higher priority, so new uploads can move through the pipeline without waiting for the full bank. A yield keeps its checkpoint and retry budget.
+- The bank warm-up (`fill_bank`) and a quiz's `generate_questions` job yield their lease after each question. A quiz's job (priority 5) runs before ingestion and taxonomy work (0) and the warm-up (-10). A yield keeps its checkpoint and retry budget.
 - The worker heartbeats every `JOB_HEARTBEAT_SECONDS`. Every handler write goes through `ctx.transaction()` (`jobs.fenced`), which row-locks the job and checks `lease_token`. A worker that lost its lease gets `LeaseLost` and commits nothing.
 - Reaper (every 30 s in each worker) requeues expired leases; jobs out of attempts become `dead`.
 - Failure: back to `queued` with `min(cap, base*2^(n-1)) * U(0.5, 1)` delay; at `max_attempts` the job is `dead`. A dead job fails the course (first-build stage of the same state) or returns an `updating` course to `ready` and marks the building taxonomy version `failed`.
@@ -133,8 +133,8 @@ POST /courses/{id}/rebuild-taxonomy : ready -> updating, next version building, 
   same / renamed / merged / split with weights / dropped / new), then one transaction: `concept_migrations` (a deferred DB trigger checks
   weights sum to 1), student state carry-over (`learner_events(kind='migration')`, math in `app/learner.py`), questions and misconceptions
   carry-over (same/renamed/merged only), pointer switch, course `ready`. Any error rolls everything back; the old version keeps serving.
-  Activation queues `fill_bank` (slice 3): the first version goes `building_taxonomy -> filling_bank`, the fill job moves it to `ready`;
-  after an update the course is `ready` at once and the fill tops up. A source that became ready during a build is covered by the next
+  Activation moves the first version's course `building_taxonomy -> ready` and queues the `fill_bank` warm-up;
+  after an update the course is `ready` at once as well. A source that became ready during a build is covered by the next
   version, started once the course is `ready` (`taxonomy_migration.catch_up`).
 - **Failure**: a dead build/activation during `updating` marks the version `failed` and returns the course to `ready` on the old version.
   A dead first-build job fails the course; `POST /jobs/{id}/retry` resumes the same version. A failed version is not retried: rebuild.
@@ -147,10 +147,12 @@ POST /courses/{id}/rebuild-taxonomy : ready -> updating, next version building, 
 ## Slice 3: learner model, question bank, assessment
 
 ```
-activate_taxonomy -> fill_bank (job) -> course ready           # bank.py, per concept x type x difficulty, target 2 servable each
+activate_taxonomy -> course ready; fill_bank (warm-up job)     # bank.py: BANK_WARM_PER_SOURCE single-correct questions per file
 POST /students, POST /students/{id}/intake                       # students.py; topic self-ratings -> concept priors
-POST /assessments {kind: diagnostic|quiz|exam}                   # selection.py: assessment row + attempts (predicted p, selection record)
-POST /attempts/{id} {choice | value | text}                      # grading.py: grade -> learner.apply_observation, ONE savepoint
+POST /assessments {kind: quiz|exam, counts: {mcq, msq, numeric}} # ondemand.py: bank questions now, generate_questions job for the rest
+POST /assessments {kind: diagnostic, n}                          # selection.py: assessment row + attempts (predicted p, selection record)
+GET  /assessments/{id}                                           # questions so far + generation {status, requested, ready, missing}
+POST /attempts/{id} {choice | choices | value | text}            # grading.py: grade -> learner.apply_observation, ONE savepoint
 GET  /assessments/{id}/report                                    # report.py
 POST /chat -> passive exposure + micro-check (assessments.kind = 'microcheck')   # tutor.py
 ```
@@ -180,8 +182,12 @@ POST /chat -> passive exposure + micro-check (assessments.kind = 'microcheck')  
   A carried question keeps its v1 misconception ids in `options`; grading resolves them to the new version's copy (`migrated_from_id`).
 - **Errors**: 404 unknown student/course/attempt/assessment, 409 course state or already answered, 422 bad scope/response/intake, 503 model
   or solver failure while grading (nothing is recorded; the attempt can be answered again).
-- New settings: `BANK_QUESTIONS_PER_CELL` (2), `BANK_MAX_TRIES` (3), `DIAGNOSTIC_MAX_QUESTIONS` (10). New prompts (v1): `gen_question`,
-  `blind_answer`, `mark_keypoints`, `pick_misconception`.
+- New settings: `BANK_MAX_TRIES` (3), `DIAGNOSTIC_MAX_QUESTIONS` (10), `BANK_WARM_PER_SOURCE` (2; `BANK_QUESTIONS_PER_CELL` is no
+  longer read). Prompts: `gen_question`, `blind_answer` (v2 adds the answer format, needed for multiple-select), `mark_keypoints`,
+  `pick_misconception`.
+- **On demand** (`assessment/ondemand.py`, migration 0017): question types are `mcq` (single correct), `msq` (multiple correct) and
+  `numeric`; short answers are graded but no longer written. Tests that need a full bank use `conftest.fill_full_bank` (the `bankc` fixture
+  calls it); the test settings turn the warm-up off (`bank_warm_per_source=0`) unless a test sets it.
 - Tests use the lexical fakes in `tests/fakes.py`; hooks on `FakeChat` (`question_hook`, `blind_hook`, `marks_hook`, `pick_hook`) let a
   test make the generator or verifier misbehave.
 

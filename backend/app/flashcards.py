@@ -31,6 +31,10 @@ def _card_text(q: dict) -> tuple[str, str]:
         front = q["stem"] + "\n" + "\n".join(f"{LETTERS[i]}. {o['text']}" for i, o in enumerate(q["options"]))
         right = next(i for i, o in enumerate(q["options"]) if o["correct"])
         return front, f"{LETTERS[right]}. {q['options'][right]['text']}"
+    if q["type"] == "msq":
+        front = (q["stem"] + "\n" + "\n".join(f"{LETTERS[i]}. {o['text']}" for i, o in enumerate(q["options"]))
+                 + "\n(Select all that apply.)")
+        return front, "\n".join(f"{LETTERS[i]}. {o['text']}" for i, o in enumerate(q["options"]) if o["correct"])
     if q["type"] == "short":
         return q["stem"], "; ".join(r["point"] for r in q["rubric"])
     spec = q["numeric_spec"]

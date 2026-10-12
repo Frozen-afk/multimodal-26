@@ -16,6 +16,7 @@ from app.models import CourseOut, CourseSummary, JobOut, SourceOut
 # What each state allows (SPEC §3.2 table). Routes return 409 when not allowed.
 CHAT_STATES = frozenset({"filling_bank", "ready", "updating"})
 ASSESSMENT_STATES = frozenset({"ready", "updating"})
+LEARNER_JOBS = "('transcribe_voice', 'generate_questions')"   # one learner's work, not course preparation (SQL list)
 
 
 class CourseError(Exception):
@@ -59,11 +60,12 @@ def get_course(conn: psycopg.Connection, course_id: int, *, lock: bool = False) 
 
 def active_jobs(conn: psycopg.Connection, course_id: int) -> list[dict]:
     """Lock claimable/running pipeline jobs without waiting behind a worker's fenced transaction.
-    A `transcribe_voice` job (SPEC §10.7) is a learner's chat input, not course work, and is not listed."""
+    A `transcribe_voice` job (SPEC §10.7) is a learner's chat input and a `generate_questions` job one learner's quiz
+    (assessment/ondemand.py), not course work: neither is listed."""
     try:
         with conn.transaction():
             return conn.execute("SELECT id, kind, status, source_id FROM jobs WHERE course_id = %s"
-                                " AND kind <> 'transcribe_voice'"
+                                f" AND kind NOT IN {LEARNER_JOBS}"
                                 " AND status IN ('queued', 'running') ORDER BY id FOR UPDATE NOWAIT",
                                 (course_id,)).fetchall()
     except errors.LockNotAvailable as e:
@@ -111,30 +113,27 @@ def transition(conn: psycopg.Connection, course_id: int, to_state: str, reason: 
 
 
 def pipeline_progress(state: str, sources: list[SourceOut], course_jobs: list[JobOut]) -> float:
-    """Progress across ingestion (60%), taxonomy (25%) and question-bank fill (15%).
+    """Progress across ingestion (70%) and the topic map (30%): practice questions are written per quiz, so preparation
+    ends when the taxonomy is active.
 
-    A source reaching 100% ingestion cannot make the course 100% while the remaining stages still run.
-    New uploads and background bank top-ups also lower a previously ready course below 100% until caught up.
+    A source reaching 100% ingestion cannot make the course 100% while the map is still being built. New uploads lower a
+    previously ready course below 100% until they are processed and mapped. The `fill_bank` warm-up and a quiz's
+    `generate_questions` job run on a ready course and never count here.
     """
     live = [s for s in sources if s.state != "retired"]
     ingest = sum(1.0 if s.state == "ready" else s.job.progress if s.job else 0.0 for s in live) / len(live) if live else 0.0
     active = [j for j in course_jobs if j.status in ("queued", "running")]
     visible = active or ([j for j in course_jobs if j.status == "dead"] if state == "failed" else [])
-    def stage(*kinds: str) -> JobOut | None:
-        return next((j for j in reversed(visible) if j.kind in kinds), None)
-    bank = stage("fill_bank")
-    taxonomy = stage("build_taxonomy", "activate_taxonomy")
+    taxonomy = next((j for j in reversed(visible) if j.kind in ("build_taxonomy", "activate_taxonomy")), None)
     if state == "created":
         return 0.0
     if state == "ingesting" or (state in ("ready", "updating") and ingest < 1.0):
-        return min(0.59, 0.60 * ingest) if state == "ingesting" else 0.60 + 0.24 * ingest
+        return min(0.69, 0.70 * ingest)
     if state == "building_taxonomy" or taxonomy:
-        return 0.85 if taxonomy and taxonomy.kind == "activate_taxonomy" else 0.60 + 0.24 * (taxonomy.progress if taxonomy else 0)
-    if state == "filling_bank" or bank:
-        return min(0.99, 0.85 + 0.14 * (bank.progress if bank else 0))
-    if state == "ready":
+        return 0.98 if taxonomy and taxonomy.kind == "activate_taxonomy" else 0.70 + 0.28 * (taxonomy.progress if taxonomy else 0)
+    if state in ("ready", "filling_bank"):        # filling_bank: legacy, moved to ready by migration 0017
         return 1.0
-    return min(0.99, 0.60 * ingest)
+    return min(0.99, 0.70 * ingest)
 
 
 def readiness(conn: psycopg.Connection, course: dict) -> dict[str, bool]:
@@ -173,7 +172,7 @@ def course_out(conn: psycopg.Connection, course_id: int) -> CourseOut:
         if r["job_id"] else None) for r in rows]
     course_jobs = conn.execute(
         "SELECT id, kind, status, progress, attempts, max_attempts, last_error FROM jobs"
-        " WHERE course_id = %s AND source_id IS NULL AND kind <> 'transcribe_voice'"
+        f" WHERE course_id = %s AND source_id IS NULL AND kind NOT IN {LEARNER_JOBS}"
         " AND status IN ('queued', 'running', 'dead') ORDER BY id",
         (course_id,)).fetchall()
     return CourseOut(id=course["id"], name=course["name"], state=course["state"], **readiness(conn, course),

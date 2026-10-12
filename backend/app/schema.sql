@@ -203,6 +203,7 @@ CREATE TABLE public.assessments (
     selection_params jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     finished_at timestamp with time zone,
+    generation_job_id bigint,
     CONSTRAINT assessments_kind_check CHECK ((kind = ANY (ARRAY['quiz'::text, 'exam'::text, 'diagnostic'::text, 'microcheck'::text])))
 );
 
@@ -579,7 +580,7 @@ CREATE TABLE public.jobs (
     CONSTRAINT jobs_check1 CHECK ((attempts <= max_attempts)),
     CONSTRAINT jobs_check2 CHECK (((kind <> 'ingest_source'::text) OR (source_id IS NOT NULL))),
     CONSTRAINT jobs_check3 CHECK (((kind <> ALL (ARRAY['activate_taxonomy'::text, 'fill_bank'::text])) OR (taxonomy_version_id IS NOT NULL))),
-    CONSTRAINT jobs_kind_check CHECK ((kind = ANY (ARRAY['ingest_source'::text, 'crosslink'::text, 'build_taxonomy'::text, 'activate_taxonomy'::text, 'fill_bank'::text, 'transcribe_voice'::text]))),
+    CONSTRAINT jobs_kind_check CHECK ((kind = ANY (ARRAY['ingest_source'::text, 'crosslink'::text, 'build_taxonomy'::text, 'activate_taxonomy'::text, 'fill_bank'::text, 'transcribe_voice'::text, 'generate_questions'::text]))),
     CONSTRAINT jobs_max_attempts_check CHECK ((max_attempts > 0)),
     CONSTRAINT jobs_progress_check CHECK (((progress >= (0)::double precision) AND (progress <= (1)::double precision))),
     CONSTRAINT jobs_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'running'::text, 'succeeded'::text, 'dead'::text, 'cancelled'::text])))
@@ -772,7 +773,7 @@ CREATE TABLE public.questions (
     CONSTRAINT questions_difficulty_label_check CHECK ((difficulty_label = ANY (ARRAY['easy'::text, 'medium'::text, 'hard'::text]))),
     CONSTRAINT questions_rejected_reason CHECK (((status <> 'rejected'::text) OR (reason IS NOT NULL))),
     CONSTRAINT questions_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'verified'::text, 'rejected'::text, 'retired'::text]))),
-    CONSTRAINT questions_type_check CHECK ((type = ANY (ARRAY['mcq'::text, 'short'::text, 'numeric'::text])))
+    CONSTRAINT questions_type_check CHECK ((type = ANY (ARRAY['mcq'::text, 'msq'::text, 'short'::text, 'numeric'::text])))
 );
 
 CREATE SEQUENCE public.questions_id_seq
@@ -1470,6 +1471,9 @@ ALTER TABLE ONLY public.assessments
     ADD CONSTRAINT assessments_course_id_fkey FOREIGN KEY (course_id) REFERENCES public.courses(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.assessments
+    ADD CONSTRAINT assessments_generation_job_id_fkey FOREIGN KEY (generation_job_id) REFERENCES public.jobs(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.assessments
     ADD CONSTRAINT assessments_student_id_fkey FOREIGN KEY (student_id) REFERENCES public.students(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.assessments
@@ -1806,3 +1810,4 @@ INSERT INTO public.course_state_transitions VALUES ('failed', 'archived');
 INSERT INTO public.course_state_transitions VALUES ('ready', 'created');
 INSERT INTO public.course_state_transitions VALUES ('failed', 'created');
 INSERT INTO public.course_state_transitions VALUES ('ingesting', 'created');
+INSERT INTO public.course_state_transitions VALUES ('building_taxonomy', 'ready');

@@ -43,7 +43,7 @@ from app import (
     visuals,
     voice,
 )
-from app.assessment import bank, grading, report, selection
+from app.assessment import bank, grading, ondemand, report, selection
 from app.config import Settings
 from app.llm import LLMError, Models
 from app.models import (
@@ -923,12 +923,27 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
             _own_student(conn, request, body.student_id)
             _own_course(conn, request, body.course_id)
             aid, attempts = selection.create_assessment(conn, st.models, st.settings, body.student_id, body.course_id,
-                                                        body.kind, body.scope, body.n, body.types)
+                                                        body.kind, body.scope, body.n, body.types,
+                                                        counts=body.counts.as_dict() if body.counts else None)
             version = conn.execute(
                 "SELECT v.version FROM assessments a JOIN taxonomy_versions v ON v.id = a.taxonomy_version_id"
                 " WHERE a.id = %s", (aid,)).fetchone()["version"]
             return AssessmentOut(id=aid, kind=body.kind, taxonomy_version=version,
-                                 questions=[selection.question_out(conn, a) for a in attempts])
+                                 questions=[selection.question_out(conn, a) for a in attempts],
+                                 generation=ondemand.generation(conn, aid))
+
+    @app.get("/assessments/{assessment_id}")
+    def get_assessment(assessment_id: int, request: Request) -> AssessmentOut:
+        """Every question so far and, while questions are still being written for it, how far that is (poll this)."""
+        with request.app.state.pool.connection() as conn:
+            row = conn.execute(
+                """SELECT a.student_id, a.kind, v.version FROM assessments a
+                   JOIN taxonomy_versions v ON v.id = a.taxonomy_version_id WHERE a.id = %s""", (assessment_id,)).fetchone()
+            if row is None or row["student_id"] != auth.current_student_id(conn, request):
+                raise report.AssessmentNotFound(assessment_id)
+            return AssessmentOut(id=assessment_id, kind=row["kind"], taxonomy_version=row["version"],
+                                 questions=selection.assessment_questions(conn, assessment_id),
+                                 generation=ondemand.generation(conn, assessment_id))
 
     @app.post("/attempts/{attempt_id}")
     def answer_attempt(attempt_id: int, body: AttemptIn, request: Request) -> Graded:

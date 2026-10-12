@@ -12,7 +12,7 @@ export const isCourseGone = (e: unknown): boolean => e instanceof ApiError && e.
 /** What a student needs to know about a course's state, in their words. */
 export const STATE_LABEL: Record<CourseState, string> = {
   created: "No material yet", ingesting: "Reading material", building_taxonomy: "Mapping topics",
-  filling_bank: "Writing practice questions", ready: "Ready", updating: "Adding new material", failed: "Needs attention",
+  filling_bank: "Finishing up", ready: "Ready", updating: "Adding new material", failed: "Needs attention",
   archived: "Archived",
 };
 
@@ -83,17 +83,17 @@ export function doubtsBySource(turns: Turn[]): Map<number, number> {
 }
 
 /** What a course screen needs before it can open: a processed file (the tutor), the topic map (map, progress,
- *  review) or the question bank on top of the map (practice, flashcards). */
+ *  review) or a ready course with its map (practice, flashcards). Practice questions are written per quiz, so practice
+ *  never waits for a question bank. */
 export type Need = "chat" | "map" | "practice";
 
 /** Why a course screen cannot open yet, and what can be done about it. The map exists once the first taxonomy version is
- *  active; that build starts only after every queued or processing file has finished. Practice also needs the bank. */
+ *  active; that build starts only after every queued or processing file has finished. */
 export type CourseWait =
   | { kind: "ready" }
   | { kind: "empty" }                                              // no material
   | { kind: "reading"; done: number; total: number; failed: Source[] }   // files still being processed
   | { kind: "building"; progress: number }                         // the topic map is being built
-  | { kind: "questions"; progress: number }                        // practice questions are being written
   | { kind: "failed"; error: string | null; jobId: number | null; files: Source[] }   // retry the job, or fix the files
   | { kind: "missing" };                                           // idle course without a map: start a build
 
@@ -110,14 +110,15 @@ export function courseWait(course: Course, need: Need): CourseWait {
     if (working) return reading;
     return failedFiles.length === files.length ? { kind: "failed", error: null, jobId: null, files: failedFiles } : { kind: "building", progress: course.progress };
   }
-  const dead = course.jobs.find((j) => j.status === "dead" && (MAP_JOBS.has(j.kind) || (course.map_ready && j.kind === "fill_bank")));
+  // A failed bank warm-up (fill_bank) never blocks anything: quizzes write their own questions.
+  const dead = course.jobs.find((j) => j.status === "dead" && MAP_JOBS.has(j.kind));
   if (dead) return { kind: "failed", error: dead.last_error, jobId: dead.id, files: [] };
-  if (course.map_ready) return { kind: "questions", progress: course.progress };   // practice: the bank is being filled
   if (course.state === "ingesting" || working) return reading;
   if (course.state === "building_taxonomy" || course.state === "updating" || course.jobs.some((j) => MAP_JOBS.has(j.kind)))
     return { kind: "building", progress: course.progress };
   if (course.state === "failed") {
     return { kind: "failed", error: course.jobs.find((j) => j.status === "dead")?.last_error ?? null, jobId: null, files: failedFiles };
   }
+  if (course.map_ready) return { kind: "building", progress: course.progress };   // finishing a step (legacy filling_bank)
   return { kind: "missing" };
 }

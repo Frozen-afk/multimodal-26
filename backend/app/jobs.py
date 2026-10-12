@@ -19,11 +19,11 @@ from psycopg_pool import ConnectionPool
 
 from app import courses
 
-# Course state a job's stage runs in (SPEC §3.2, §5.0 pipeline).
+# Course state a job's stage runs in (SPEC §3.2, §5.0 pipeline). The bank is not a stage: `fill_bank` (warm-up) and
+# `generate_questions` (one quiz's questions) run on a ready course, and their failure changes no course state.
 STAGE_STATE = {
     "ingest_source": "ingesting", "crosslink": "ingesting",
     "build_taxonomy": "building_taxonomy", "activate_taxonomy": "building_taxonomy",
-    "fill_bank": "filling_bank",
 }
 FIRST_BUILD_STATES = frozenset({"ingesting", "building_taxonomy", "filling_bank"})
 
@@ -265,7 +265,7 @@ def retry(conn: psycopg.Connection, job_id: int) -> dict:
     """Manual retry of a dead job: fresh attempt budget, checkpoint kept so it resumes.
 
     A course that failed because of this stage returns to the stage state
-    (SPEC §3.2 `failed -> ingesting | building_taxonomy | filling_bank`).
+    (SPEC §3.2 `failed -> ingesting | building_taxonomy`).
     """
     job = conn.execute("SELECT * FROM jobs WHERE id = %s FOR UPDATE", (job_id,)).fetchone()
     if job is None:

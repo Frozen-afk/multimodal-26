@@ -1,6 +1,12 @@
 """Question bank: generate per concept x type x difficulty, cross-model blind verification, dedup signature + stem
 embedding. SPEC §10.1.
 
+Questions are written on demand: a quiz asks for so many single-correct (mcq), multiple-select (msq) and numeric
+questions, and what the verified bank cannot supply is written for it by `generate_questions` (ondemand.py). After the
+first taxonomy activation the `fill_bank` job only warms the bank up: BANK_WARM_PER_SOURCE single-correct questions
+per file, on the concepts that file teaches most. Short answers are still graded (older banks hold them) but no
+longer written by any product path.
+
 One question = gen (`gen_question`) -> structural checks by code -> blind verification by `verify` (fresh run, never sees
 the key) -> dedup (signature, stem cosine) -> stored as `verified` only if it passed and the DB-computed level reaches
 VERIFY_MIN_LEVEL, else `rejected` with a reason. Only `verified` questions at that level are served (`servable_sql`).
@@ -9,7 +15,8 @@ The work is split so no database transaction is held open across a model call:
   load_context()    read what the prompt needs (concept, evidence units, earlier stems)
   build_candidate() all model calls and checks, no database connection
   store_candidate() writes the verification row, the question and its links in the caller's transaction
-`generate_one` (synchronous, for a quiz that finds nothing) and the `fill_bank` job both use these.
+`generate_one` (synchronous, for a diagnostic that finds nothing), the `fill_bank` warm-up and the per-quiz
+`generate_questions` job all use these.
 """
 
 import hashlib
@@ -33,10 +40,13 @@ from app.worker import Handler, JobContext
 
 log = logging.getLogger("bank")
 
-TYPES = ("mcq", "short", "numeric")
+TYPES = ("mcq", "msq", "short", "numeric")          # every type the bank stores and grading accepts
+GEN_TYPES = ("mcq", "msq", "numeric")                # types a quiz can ask for; short answers are no longer written
 DIFFICULTIES = ("easy", "medium", "hard")
 DIFFICULTY_B = {"easy": -1.0, "medium": 0.0, "hard": 1.0}      # starting value of b; the data moves it (SPEC §3.4)
 MCQ_OPTIONS = 4
+MSQ_CORRECT = (2, 3)                                           # an msq has 2 or 3 correct options out of MCQ_OPTIONS
+CHOICE_TYPES = ("mcq", "msq")
 UNITS_PER_QUESTION = 4
 SHORT_PASS = 0.75                                              # verifier's own short answer must score >= this
 AVOID_STEMS = 8
@@ -50,6 +60,12 @@ TYPE_RULES = {
             'are plausible wrong answers, each with correct=false and a "misconception" naming the specific mistaken idea a '
             'student who picks it holds (one short sentence). Leave "misconception" null on the correct option. '
             'Set "type" to "mcq".'),
+    "msq": ('Write a multiple-select question with exactly 4 options in "options": exactly 2 or 3 have correct=true, and '
+            'each wrong option has correct=false and a "misconception" naming the specific mistaken idea a student who picks '
+            'it holds (one short sentence). Leave "misconception" null on the correct options. Every correct option must '
+            'be stated or directly implied by the passages on its own. Do not write "all of the above" or "none of the '
+            'above". The stem must say that more than one option is correct (for example "Select all that apply."). '
+            'Set "type" to "msq".'),
     "short": ('Write a short-answer question. "rubric" lists 2 to 4 key points a complete answer states, each '
               '{"point": "...", "unit_id": <passage id that supports it>}. Set "type" to "short".'),
     "numeric": ('Write a numeric question with a parameterised stem. Put parameter slots in the stem as {name}. '
@@ -133,8 +149,15 @@ def has_numeric_content(conn: psycopg.Connection, concept_id: int) -> bool:
     return any(EQUATION.search(r["text"]) for r in rows)
 
 
-def concept_types(conn: psycopg.Connection, concept_id: int) -> list[str]:
-    return [t for t in TYPES if t != "numeric" or has_numeric_content(conn, concept_id)]
+def concept_types(conn: psycopg.Connection, concept_id: int, types: tuple[str, ...] = GEN_TYPES) -> list[str]:
+    """The types a question about this concept can have: numeric only when its units contain equations."""
+    return [t for t in types if t != "numeric" or has_numeric_content(conn, concept_id)]
+
+
+def check_type_supported(settings: Settings, qtype: str) -> None:
+    """An msq needs the verifier prompt that asks for every correct letter (blind_answer v2 or later)."""
+    if qtype == "msq" and settings.prompt_versions.get("blind_answer", 1) < 2:
+        raise BankError("multiple-select questions need PROMPT_VERSIONS blind_answer >= 2")
 
 
 def load_context(conn: psycopg.Connection, concept_id: int, qtype: str) -> Context | None:
@@ -172,12 +195,15 @@ def structural_check(gq: GeneratedQuestion, qtype: str, allowed: set[int], rng: 
         return "stem or explanation is empty"
     if not set(gq.source_unit_ids) <= allowed:
         return "source_unit_ids names a unit that was not given"
-    if qtype == "mcq":
+    if qtype in CHOICE_TYPES:
         opts = gq.options or []
         if len(opts) != MCQ_OPTIONS:
-            return f"mcq needs exactly {MCQ_OPTIONS} options, got {len(opts)}"
-        if sum(o.correct for o in opts) != 1:
+            return f"{qtype} needs exactly {MCQ_OPTIONS} options, got {len(opts)}"
+        right = sum(o.correct for o in opts)
+        if qtype == "mcq" and right != 1:
             return "mcq needs exactly one correct option"
+        if qtype == "msq" and not MSQ_CORRECT[0] <= right <= MSQ_CORRECT[1]:
+            return f"msq needs {MSQ_CORRECT[0]} to {MSQ_CORRECT[1]} correct options, got {right}"
         if any(not o.correct and not (o.misconception or "").strip() for o in opts):
             return "every distractor must name a misconception"
         if len({_norm(o.text) for o in opts}) != len(opts) or any(not o.text.strip() for o in opts):
@@ -209,6 +235,8 @@ def signature(concept_names: list[str], unit_ids: list[int], answer: str) -> str
 def normalized_answer(gq: GeneratedQuestion, options: list[dict]) -> str:
     if gq.type == "mcq":
         return _norm(next(o["text"] for o in options if o["correct"]))
+    if gq.type == "msq":
+        return "|".join(sorted(_norm(o["text"]) for o in options if o["correct"]))
     if gq.type == "short":
         return "|".join(sorted(_norm(r.point) for r in gq.rubric or []))
     return _norm(gq.numeric.solver)
@@ -222,6 +250,25 @@ def parse_letter(answer: str) -> int | None:
         return None
     i = ord(m.group(1).upper()) - ord("A")
     return i if 0 <= i < MCQ_OPTIONS else None
+
+
+def parse_letters(answer: str) -> set[int] | None:
+    """Every option letter in an answer such as "A, C" or "A and C". None when a token is not an option letter."""
+    tokens = [t for t in re.split(r"[\s,;/&+]+|\bAND\b", answer.strip().upper()) if t]
+    out: set[int] = set()
+    for t in tokens:
+        t = t.strip("().:[]")
+        if len(t) != 1 or not "A" <= t <= chr(64 + MCQ_OPTIONS):
+            return None
+        out.add(ord(t) - ord("A"))
+    return out or None
+
+
+def correct_set(options: list[dict]) -> set[int]:
+    return {i for i, o in enumerate(options) if o["correct"]}
+
+
+ANSWER_FORMAT = {"mcq": "single", "msq": "multiple", "numeric": "number", "short": "text"}
 
 
 def parse_number(answer: str) -> float | None:
@@ -241,6 +288,7 @@ def build_candidate(models: Models, settings: Settings, ctx: Context, difficulty
     """Generate and blind-verify one question. Returns (candidate, None) or (None, why it was dropped before
     verification). Infrastructure failures (LLMError) propagate so a job retries; invalid model output is a failed try."""
     variant = ctx.variant + attempt
+    check_type_supported(settings, ctx.qtype)
     try:
         gen = models.complete("gen", "gen_question", {
             "qtype": ctx.qtype, "difficulty": difficulty, "rules": TYPE_RULES[ctx.qtype], "concept": ctx.concept,
@@ -253,7 +301,7 @@ def build_candidate(models: Models, settings: Settings, ctx: Context, difficulty
     if (why := structural_check(gq, ctx.qtype, set(ctx.units), rng)):
         return None, why
     options: list[dict] = []
-    if ctx.qtype == "mcq":
+    if ctx.qtype in CHOICE_TYPES:
         options = [{"text": o.text.strip(), "correct": o.correct, "misconception": (o.misconception or "").strip() or None}
                    for o in gq.options or []]
         rng.shuffle(options)                                # generators favour a fixed position for the key
@@ -271,7 +319,7 @@ def build_candidate(models: Models, settings: Settings, ctx: Context, difficulty
     texts = {u: ctx.units[u] for u in gq.source_unit_ids}
     try:
         blind = models.complete("verify", "blind_answer", {
-            "question": shown_stem,
+            "format": ANSWER_FORMAT[ctx.qtype], "question": shown_stem,
             "options": "\n".join(f"{chr(65 + i)}. {o['text']}" for i, o in enumerate(options)) or "(none)",
             "passages": _passages(texts)}, BlindAnswer, fresh=True, job_id=job_id)
     except InvalidOutput:
@@ -287,6 +335,12 @@ def build_candidate(models: Models, settings: Settings, ctx: Context, difficulty
         cand.passed = got == want
         cand.details.update(verifier_choice=got, key_choice=want)
         cand.reason = None if cand.passed else "verifier's option differs from the key"
+    elif ctx.qtype == "msq":
+        got_set = parse_letters(b.answer)
+        want_set = correct_set(options)
+        cand.passed = got_set == want_set
+        cand.details.update(verifier_choices=sorted(got_set) if got_set else None, key_choices=sorted(want_set))
+        cand.reason = None if cand.passed else "verifier's options differ from the key"
     elif ctx.qtype == "numeric":
         got_n = parse_number(b.answer)
         cand.passed = got_n is not None and numeric.within_tolerance(got_n, truth, gq.numeric.tolerance)
@@ -354,7 +408,7 @@ def store_candidate(conn: psycopg.Connection, settings: Settings, cand: Candidat
         status, reason = "rejected", f"verification level {ver['level']} < VERIFY_MIN_LEVEL {int(settings.verify_min_level)}"
 
     options = None
-    if ctx.qtype == "mcq":
+    if ctx.qtype in CHOICE_TYPES:
         options = [{"text": o["text"], "correct": o["correct"],
                     "misconception_id": None if o["correct"] else _misconception(
                         conn, ctx.concept_id, o["misconception"], cand.gen_run_id)} for o in cand.options]
@@ -395,6 +449,7 @@ def generate_one(conn: psycopg.Connection, models: Models, settings: Settings, c
     Returns the question id, or None if every try was dropped or rejected."""
     if qtype not in TYPES or difficulty not in DIFFICULTIES:
         raise BankError(f"unknown type/difficulty {qtype!r}/{difficulty!r}")
+    check_type_supported(settings, qtype)
     ctx = load_context(conn, concept_id, qtype)
     if ctx is None:
         return None
@@ -421,7 +476,10 @@ def _try_loop(models: Models, settings: Settings, ctx: Context, difficulty: str,
     return None
 
 
-# --- fill_bank job -----------------------------------------------------------------------------------------------------
+# --- fill_bank job: warm-up -------------------------------------------------------------------------------------------
+
+WARM_TYPE, WARM_DIFFICULTY = "mcq", "medium"
+
 
 def make_fill_bank(settings: Settings, models: Models) -> Handler:
     def fill_bank(ctx: JobContext) -> None:
@@ -429,17 +487,48 @@ def make_fill_bank(settings: Settings, models: Models) -> Handler:
     return fill_bank
 
 
+def warm_cells(conn: psycopg.Connection, settings: Settings, version_id: int) -> list[int]:
+    """Concepts the warm-up writes one single-correct question for: per file of the version, in file order, the
+    BANK_WARM_PER_SOURCE concepts with the most accepted units in that file (ties: syllabus order). A concept is
+    taken once even when several files teach it."""
+    per = settings.bank_warm_per_source
+    if per <= 0:
+        return []
+    rows = conn.execute(
+        """SELECT u.source_id, uc.concept_id, count(*) AS n, min(c.syllabus_order) AS ord
+           FROM unit_concepts uc JOIN content_units u ON u.id = uc.unit_id JOIN concepts c ON c.id = uc.concept_id
+           JOIN sources s ON s.id = u.source_id
+           WHERE c.taxonomy_version_id = %s AND c.kind = 'concept' AND uc.status = 'accepted'
+                 AND u.origin IN ('source', 'derived') AND u.retired_at IS NULL
+                 AND s.state = 'ready' AND s.retired_at IS NULL
+           GROUP BY u.source_id, uc.concept_id
+           ORDER BY u.source_id, n DESC, ord, uc.concept_id""", (version_id,)).fetchall()
+    out: list[int] = []
+    taken: dict[int, int] = {}
+    for r in rows:
+        if taken.get(r["source_id"], 0) >= per or r["concept_id"] in out:
+            continue
+        out.append(r["concept_id"])
+        taken[r["source_id"]] = taken.get(r["source_id"], 0) + 1
+    return out
+
+
+def servable_of_type(conn: psycopg.Connection, settings: Settings, concept_id: int, qtype: str) -> int:
+    return conn.execute(
+        f"""SELECT count(DISTINCT q.id) AS n FROM questions q JOIN verifications v ON v.id = q.verification_id
+            JOIN question_concepts qc ON qc.question_id = q.id
+            WHERE qc.concept_id = %(c)s AND q.type = %(t)s AND {servable_sql()}""",
+        {"c": concept_id, "t": qtype, "min_level": int(settings.verify_min_level)}).fetchone()["n"]
+
+
 def _fill(jc: JobContext, settings: Settings, models: Models) -> None:
-    """For every concept of the version, every type and difficulty, generate until `bank_questions_per_cell` servable
-    questions exist (carried ones count). Each claim makes at most one question or skips one cell, then yields so
-    an uploaded source can run before the next model call. A retry rechecks the current cell."""
+    """Warm-up after a taxonomy activation: one verified single-correct question for each concept of `warm_cells`
+    that has none yet (carried ones count), so a first quiz on any file can start at once. Each claim makes at most
+    one question or skips one concept, then yields so interactive work (a quiz's own questions, voice) runs first.
+    A retry rechecks the current concept. A course still in the legacy `filling_bank` state moves to `ready`."""
     job = jc.job
     with models.pool.connection() as conn:
-        concepts = conn.execute("SELECT id FROM concepts WHERE taxonomy_version_id = %s AND kind = 'concept'"
-                                " ORDER BY syllabus_order, id", (job["taxonomy_version_id"],)).fetchall()
-        types = {c["id"]: concept_types(conn, c["id"]) for c in concepts}
-    cells = [(c["id"], qtype, difficulty) for c in concepts for qtype in types[c["id"]]
-             for difficulty in DIFFICULTIES]
+        cells = warm_cells(conn, settings, job["taxonomy_version_id"])
     saved = job["checkpoint"] or {}
     index = min(max(int(saved.get("next_cell", 0)), 0), len(cells))
     skipped = list(saved.get("skipped_cells", []))
@@ -452,29 +541,20 @@ def _fill(jc: JobContext, settings: Settings, models: Models) -> None:
             jc.finish(conn)
         return
     if index < len(cells):
-        concept_id, qtype, difficulty = cells[index]
+        concept_id = cells[index]
         jc.check_lease()
         with models.pool.connection() as conn:
-            need = settings.bank_questions_per_cell - servable_count(conn, settings, concept_id, qtype, difficulty)
-            ctx = load_context(conn, concept_id, qtype) if need > 0 else None
-        if need > 0 and ctx is not None:
+            have = servable_of_type(conn, settings, concept_id, WARM_TYPE)
+            ctx = load_context(conn, concept_id, WARM_TYPE) if have == 0 else None
+        if ctx is not None:
             def store(cand: Candidate):
                 with jc.transaction() as conn:
                     return store_candidate(conn, settings, cand)
-            if _try_loop(models, settings, ctx, difficulty, jc.id, store) is None:
-                skipped.append(f"{ctx.concept}/{qtype}/{difficulty}")
-                index += 1
+            if _try_loop(models, settings, ctx, WARM_DIFFICULTY, jc.id, store) is None:
+                skipped.append(f"{ctx.concept}/{WARM_TYPE}/{WARM_DIFFICULTY}")
             else:
                 made += 1
-                # Recheck this cell on the next claim; questions carried from an older version count too.
-                progress = (index + min(1.0, (settings.bank_questions_per_cell - need + 1)
-                                         / settings.bank_questions_per_cell)) / len(cells)
-                with jc.transaction() as conn:
-                    jc.yield_to_queue(conn, progress=progress,
-                                      checkpoint={"next_cell": index, "made": made, "skipped_cells": skipped[:200]})
-                return
-        else:
-            index += 1
+        index += 1
         if index < len(cells):
             with jc.transaction() as conn:
                 jc.yield_to_queue(conn, progress=index / len(cells),
@@ -491,4 +571,4 @@ def _fill(jc: JobContext, settings: Settings, models: Models) -> None:
                      (Jsonb({"next_cell": len(cells), "made": made, "skipped_cells": skipped[:200]}), jc.id))
         jc.finish(conn)
     if skipped:
-        log.warning("fill_bank: %d cells left below target: %s", len(skipped), skipped[:10])
+        log.warning("fill_bank: %d warm-up concepts got no question: %s", len(skipped), skipped[:10])

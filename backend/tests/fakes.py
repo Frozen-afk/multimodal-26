@@ -334,6 +334,14 @@ class FakeChat:
                       "misconception": f"Confuses {concept} with something else ({chr(97 + i)})"} for i in range(3)],
                  "rubric": None, "numeric": None}
             q["source_unit_ids"] = [uid]
+        elif qtype == "msq":
+            picks = [sentences[(variant + k) % len(sentences)] for k in range(2)]
+            q = {"type": "msq", "stem": f"Which statements about {concept} are correct? Select all that apply. {focus} {tag}",
+                 "options": [{"text": f"{p} Note {variant}{k}", "correct": True, "misconception": None}
+                             for k, (_, p) in enumerate(picks)] + [
+                     {"text": f"Nothing of this is covered anywhere {variant}{chr(97 + i)}", "correct": False,
+                      "misconception": f"Confuses {concept} with something else ({chr(97 + i)})"} for i in range(2)],
+                 "rubric": None, "numeric": None, "source_unit_ids": sorted({u for u, _ in picks})}
         elif qtype == "short":
             picks = [sentences[(variant + k) % len(sentences)] for k in range(2)]
             rubric = [{"point": p + (f" (point {variant})" if k == 0 else ""), "unit_id": u} for k, (u, p) in enumerate(picks)]
@@ -352,7 +360,14 @@ class FakeChat:
         options = re.search(r"Options:\n(.*?)\n\nPassages:", user, re.S).group(1)
         passages = user.split("Passages:\n", 1)[1]
         pw = set(words(passages))
-        if options.strip() != "(none)":
+        fmt = re.search(r"^Answer format: (\w+)$", user, re.M)
+        if fmt and fmt.group(1) == "multiple":
+            lines = [ln for ln in options.splitlines() if ln.strip()]
+            # an option is "stated in the passages" when most of its words are there
+            share = [len(set(words(ln[3:])) & pw) / max(1, len(set(words(ln[3:])))) for ln in lines]
+            picked = [chr(65 + i) for i, sh in enumerate(share) if sh >= 0.5]
+            out = {"answer": ", ".join(picked), "answerable": bool(picked)}
+        elif options.strip() != "(none)":
             lines = [ln for ln in options.splitlines() if ln.strip()]
             scores = [len(set(words(ln[3:])) & pw) for ln in lines]
             best = max(range(len(lines)), key=lambda i: (scores[i], -i))

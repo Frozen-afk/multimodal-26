@@ -204,6 +204,7 @@ def main(argv: list[str] | None = None) -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
     from app.assessment.bank import make_fill_bank
+    from app.assessment.ondemand import make_generate_questions
     from app.ingest.crosslink import make_crosslink
     from app.ingest.jobs import make_ingest_source
     from app.llm import Models
@@ -219,6 +220,7 @@ def main(argv: list[str] | None = None) -> None:
                 "build_taxonomy": make_build_taxonomy(settings, models),
                 "activate_taxonomy": make_activate_taxonomy(settings, models),
                 "fill_bank": make_fill_bank(settings, models),
+                "generate_questions": make_generate_questions(settings, models),
                 "transcribe_voice": make_transcribe_voice(settings, models)}
     try:
         Worker(pool, settings, handlers=select_handlers(handlers, args.queue)).run(stop)

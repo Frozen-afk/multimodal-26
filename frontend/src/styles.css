@@ -81,6 +81,9 @@ form input:not([type]) { flex: 1; }
 .stack { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 12px; align-items: flex-start; }
 .stack label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 14px; }
 .stack label input, .stack label select { font-weight: 400; }
+/* Choice labels (radio, checkbox) and the count rows read in a line, not as a stacked field label. */
+.stack label.option, .stack .pick label, .stack .count-row label { flex-direction: row; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; font-weight: 400; font-size: 15px; }
+.stack label.option input, .stack .pick label input { align-self: center; flex: none; }
 .field { display: flex; flex-direction: column; gap: 6px; width: 100%; font-weight: 600; font-size: 14px; }
 .field input { font-weight: 400; width: 100%; font-size: 16px; padding: 11px 12px; }
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; width: 100%; margin-top: 8px; flex-wrap: wrap; }
@@ -422,6 +425,26 @@ button.imgbtn { padding: 0; display: block; width: 100%; min-height: 0; backgrou
 .answer .option:has(input:checked) { border-color: var(--pen); background: var(--pen-soft); }
 .answer .option input { margin-top: 5px; }
 .feedback { margin-top: 18px; background: var(--sunk); padding: 8px 18px; border-radius: var(--r-s); font-size: 15px; }
+/* Question counts per type (SCQ / MCQ / Numerical) and the "being written" bar of a run. */
+.counts { display: grid; gap: 4px; }
+.count-row { display: grid; grid-template-columns: minmax(0, 1fr) 88px; column-gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.count-row label { font-weight: 400; }
+.count-row label strong { display: inline-block; min-width: 9.5ch; }
+.count-row select { width: 88px; font-variant-numeric: tabular-nums; }
+.count-row .hint { grid-column: 1 / -1; margin: 2px 0 0; }
+.count-total { margin: 10px 0 0; font-size: 14px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.count-total strong { color: var(--ink); }
+.gen-bar { max-width: 820px; margin: 10px 0 4px; padding: 12px 16px; background: var(--pen-soft); border-radius: var(--r-s); }
+.gen-bar .pending-progress { margin-top: 0; }
+.gen-bar .pending-progress progress { flex: 1; min-width: 0; background: var(--sheet); }
+.gen-bar progress::-webkit-progress-bar { background: var(--sheet); }
+.gen-bar .hint { margin: 6px 0 0; }
+.gen-note { max-width: 820px; margin: 8px 0; font-size: 14px; color: var(--warn); }
+.gen-note.error, .count-total.error { color: var(--red); }
+.badge.qtype { background: var(--pen-soft); color: var(--pen); }
+.badge.qtype.msq { background: var(--outside-soft); color: var(--outside); }
+.badge.qtype.numeric { background: var(--ok-soft); color: var(--ok); }
+.qtype-hint { margin: -10px 0 6px; }
 .flashcard { min-height: 260px; }
 .score { display: flex; align-items: baseline; gap: 14px; margin: 18px 0 8px; flex-wrap: wrap; }
 .score strong { font: 700 52px/1 var(--display); color: var(--pen); }
@@ -435,7 +458,7 @@ button.imgbtn { padding: 0; display: block; width: 100%; min-height: 0; backgrou
 .pending-card .form-actions { justify-content: flex-start; margin-top: 16px; }
 .pending-icon { display: inline-grid; place-items: center; width: 48px; height: 48px; border-radius: 12px; background: var(--pen-soft); color: var(--pen); }
 .pending-card.failed .pending-icon { background: var(--red-soft); color: var(--red); }
-.pending-card.reading .pending-icon, .pending-card.building .pending-icon, .pending-card.questions .pending-icon { animation: pulse 1.8s ease-in-out infinite; }
+.pending-card.reading .pending-icon, .pending-card.building .pending-icon { animation: pulse 1.8s ease-in-out infinite; }
 .pending-progress { display: flex; align-items: center; gap: 12px; margin-top: 14px; font-size: 14px; font-weight: 700; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .pending-progress progress { height: 8px; border-radius: 4px; }
 

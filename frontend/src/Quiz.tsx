@@ -1,18 +1,26 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
-import { api, type AssessmentOut, type Citation, type Course, type Graded, type QType, type Question, type Taxonomy } from "./api";
+import { api, type AskType, type AssessmentOut, type Citation, type Course, type Graded, type QuestionCounts, type Taxonomy } from "./api";
 import { CitationPanel } from "./CitationPanel";
 import { CoursePending } from "./CourseGate";
+import { KIND_LABEL, materialTitle } from "./courseLogic";
 import { NoCourse, PageHeading } from "./PageHeading";
 import { QuestionCard } from "./QuestionCard";
-import { buildScope, type ScopeMode, toggle, typeMix } from "./quizLogic";
+import {
+  ASK_TYPES, buildScope, COUNT_CHOICES, describeCounts, expectedTotal, mergeQuestions, missingNote, readyShare,
+  type ScopeMode, toggle, totalCount, TYPE_INFO,
+} from "./quizLogic";
 
 type Kind = "diagnostic" | "quiz" | "exam";
 const KIND_HELP: Record<Kind, string> = {
   diagnostic: "A new student's first check: starts at the basics and adapts to your answers (up to 10 questions).",
-  quiz: "Questions picked for what you know least and are due to review, with prerequisite checks.",
+  quiz: "Questions picked for what you know least and are due to review.",
   exam: "Fixed coverage of every topic in proportion, mixed question types.",
 };
+const SCOPE_LABEL: Record<ScopeMode, string> = {
+  sources: "Chosen files", course: "Whole course", topics: "Chosen topics", concepts: "Chosen concepts",
+};
+const POLL_MS = 2000;
 
 export function Quiz({ courseId, studentId }: { courseId: number | null; studentId: number | null }) {
   const nav = useNavigate();
@@ -20,19 +28,17 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
   const [tax, setTax] = useState<Taxonomy | null>(null);
   const [course, setCourse] = useState<Course | null>(null);
   const [kind, setKind] = useState<Kind>("quiz");
-  const [mode, setMode] = useState<ScopeMode>("course");
+  const [mode, setMode] = useState<ScopeMode>("sources");
   const [ids, setIds] = useState<number[]>([]);
   const [n, setN] = useState(5);
-  const [types, setTypes] = useState<Record<QType, boolean>>({ mcq: true, short: true, numeric: true });
+  const [counts, setCounts] = useState<QuestionCounts>({ mcq: 4, msq: 2, numeric: 0 });
   const [run, setRun] = useState<AssessmentOut | null>(started);
-  const [current, setCurrent] = useState<Question | null>(started?.questions[0] ?? null);
-  const [queue, setQueue] = useState<Question[]>(started?.questions.slice(1) ?? []);
+  const [index, setIndex] = useState(0);              // the question shown: run.questions[index]
   const [done, setDone] = useState(false);
   const [graded, setGraded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState<Citation | null>(null);
-  const [count, setCount] = useState(started ? 1 : 0);
 
   useEffect(() => {
     if (courseId == null) return;
@@ -46,48 +52,81 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
     return () => { live = false; clearInterval(timer); };
   }, [courseId]);
 
+  // While questions are still being written for this run, poll for them; new ones join the end of the list.
+  const writing = run?.generation?.status === "writing";
+  const runId = run?.id ?? null;
+  useEffect(() => {
+    if (runId == null || !writing) return;
+    let live = true;
+    const poll = () => {
+      api.getAssessment(runId).then((a) => {
+        if (!live) return;
+        setRun((prev) => prev && prev.id === a.id
+          ? { ...prev, generation: a.generation, questions: mergeQuestions(prev.questions, a.questions) } : prev);
+      }).catch(() => { /* a missed poll is retried on the next tick */ });
+    };
+    const timer = setInterval(poll, POLL_MS);
+    return () => { live = false; clearInterval(timer); };
+  }, [runId, writing]);
+
   if (courseId == null) return <NoCourse what="Practice" />;
   if (studentId == null) return <p className="hint" role="status">Preparing your practice profile…</p>;
 
+  const total = totalCount(counts);
   async function begin() {
     if (courseId == null || studentId == null) return;
     setBusy(true); setError(null);
     try {
-      const a = await api.createAssessment({ student_id: studentId, course_id: courseId, kind, scope: buildScope(mode, ids), n, types: kind === "diagnostic" ? undefined : typeMix(types) });
-      setRun(a); setCurrent(a.questions[0] ?? null); setQueue(a.questions.slice(1)); setDone(false); setGraded(false); setCount(1);
+      const a = await api.createAssessment(kind === "diagnostic"
+        ? { student_id: studentId, course_id: courseId, kind, scope: {}, n }
+        : { student_id: studentId, course_id: courseId, kind, scope: buildScope(mode, ids), counts });
+      setRun(a); setIndex(0); setDone(false); setGraded(false);
+      window.scrollTo({ top: 0 });
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
 
   function onGraded(g: Graded) {
     setGraded(true);
     if (g.assessment_done) setDone(true);
-    if (g.next_question) setQueue([g.next_question]);   // adaptive diagnostic: the server picks the next one
+    const nextQ = g.next_question;        // adaptive diagnostic: the server picks the next one here
+    if (nextQ) setRun((prev) => prev && { ...prev, questions: mergeQuestions(prev.questions, [nextQ]) });
   }
 
   function next() {
-    if (queue.length === 0) return;
-    setCurrent(queue[0]); setQueue(queue.slice(1)); setGraded(false); setCount((c) => c + 1);
+    setIndex((i) => i + 1); setGraded(false);
+    window.scrollTo({ top: 0 });
   }
 
   const concepts = tax?.concepts.filter((c) => c.kind === "concept") ?? [];
   const topics = tax?.concepts.filter((c) => c.kind === "topic") ?? [];
-  const options = mode === "topics" ? topics : mode === "concepts" ? concepts : [];
+  const files = (course?.sources ?? []).filter((s) => s.state === "ready");
+  const options = mode === "sources"
+    ? files.map((s) => ({ id: s.id, name: `${materialTitle(s.filename)} · ${KIND_LABEL[s.kind].short}` }))
+    : mode === "topics" ? topics : mode === "concepts" ? concepts : [];
 
   if (run) {
+    const gen = run.generation ?? null;
+    const current = run.questions[index] ?? null;
+    const hasNext = index + 1 < run.questions.length;
+    const of = gen ? expectedTotal(gen) : run.questions.length;
+    const note = gen ? missingNote(gen) : null;
+    const finished = done || (graded && !hasNext && !writing && run.kind !== "diagnostic");
+    const title = run.kind === "diagnostic" ? "Diagnostic" : run.kind === "exam" ? "Exam" : "Quiz";
     return (
       <div className={`chat ${open ? "with-panel" : ""}`}>
         <section>
-          <h1 className="run-title">{run.kind === "diagnostic" ? "Diagnostic" : run.kind === "exam" ? "Exam" : "Quiz"}</h1>
-          {current && <p className="muted" aria-live="polite">Question {count}{run.kind === "diagnostic" ? "" : ` of ${run.questions.length}`}</p>}
+          <h1 className="run-title">{title}</h1>
+          {current && <p className="muted" aria-live="polite">Question {index + 1}{run.kind === "diagnostic" ? "" : ` of ${of}`}</p>}
+          {gen && writing && <GenerationBar ready={totalCount(gen.ready)} of={of} share={readyShare(gen)} first={!current} />}
+          {note && <p className={`gen-note ${gen?.status === "stopped" ? "error" : ""}`} role="status">{note}</p>}
+          {!current && !writing && <p className="hint">No question could be prepared for this choice. Try other files or question types.</p>}
           {current && !done && <QuestionCard key={current.attempt_id} q={current} onGraded={onGraded} onOpen={setOpen} />}
           {current && done && <QuestionCard key={current.attempt_id} q={current} onOpen={setOpen} />}
           <div className="row">
-            {graded && !done && queue.length > 0 && <button onClick={next}>Next question</button>}
-            {graded && !done && queue.length === 0 && run.kind !== "diagnostic" && <p className="muted">Answer to continue.</p>}
-            {(done || (graded && queue.length === 0 && run.kind !== "diagnostic")) && (
-              <button onClick={() => nav(`/report/${run.id}`)}>See the report</button>
-            )}
-            <button onClick={() => { setRun(null); setCurrent(null); }}>New quiz</button>
+            {graded && !done && hasNext && <button className="primary" onClick={next}>Next question</button>}
+            {graded && !done && !hasNext && writing && <p className="muted" role="status">The next question is being written and checked…</p>}
+            {finished && <button className="primary" onClick={() => nav(`/report/${run.id}`)}>See the report</button>}
+            <button onClick={() => { setRun(null); setIndex(0); }}>New quiz</button>
           </div>
         </section>
         {open && <CitationPanel citation={open} courseId={courseId} onClose={() => setOpen(null)} />}
@@ -96,6 +135,7 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
   }
 
   const ready = course?.practice_ready ?? false;
+  const noFiles = mode === "sources" && ids.length === 0;
   return (
     <section>
       <PageHeading title="Practice">
@@ -112,41 +152,77 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
             <label key={k} className="option"><input type="radio" name="kind" checked={kind === k} onChange={() => setKind(k)} /> <strong>{k === "diagnostic" ? "Diagnostic" : k === "quiz" ? "Quiz" : "Exam"}</strong> <span className="muted">{KIND_HELP[k]}</span></label>
           ))}
         </fieldset>
-        {kind !== "diagnostic" && (
+        {kind !== "diagnostic" ? (
           <>
             <fieldset>
-              <legend>Scope</legend>
-              {(["course", "topics", "concepts", "sources"] as ScopeMode[]).map((m) => (
-                <label key={m} className="option"><input type="radio" name="scope" checked={mode === m} onChange={() => { setMode(m); setIds([]); }} /> {m === "course" ? "Whole course" : m === "topics" ? "Chosen topics" : m === "concepts" ? "Chosen concepts" : "Chosen files"}</label>
+              <legend>Material</legend>
+              {(["sources", "course", "topics", "concepts"] as ScopeMode[]).map((m) => (
+                <label key={m} className="option"><input type="radio" name="scope" checked={mode === m} onChange={() => { setMode(m); setIds([]); }} /> {SCOPE_LABEL[m]}</label>
               ))}
               {mode !== "course" && (
-                <ul className="pick">
-                  {(mode === "sources" ? (course?.sources ?? []).filter((s) => s.state === "ready")
-                    .map((s) => ({ id: s.id, name: s.filename })) : options).map((o) => (
-                    <li key={o.id}><label><input type="checkbox" checked={ids.includes(o.id)} onChange={() => setIds(toggle(ids, o.id))} /> {o.name}</label></li>
-                  ))}
-                </ul>
+                options.length === 0 ? <p className="hint">Nothing to choose yet.</p> : (
+                  <ul className="pick">
+                    {options.map((o) => (
+                      <li key={o.id}><label><input type="checkbox" checked={ids.includes(o.id)} onChange={() => setIds(toggle(ids, o.id))} /> {o.name}</label></li>
+                    ))}
+                  </ul>
+                )
               )}
+              {noFiles && options.length > 0 && <p className="hint">Tick one or more files, or nothing for the whole course.</p>}
             </fieldset>
-            <fieldset>
-              <legend>Question types</legend>
-              {(["mcq", "short", "numeric"] as QType[]).map((t) => (
-                <label key={t} className="option"><input type="checkbox" checked={types[t]} onChange={() => setTypes({ ...types, [t]: !types[t] })} /> {t === "mcq" ? "multiple choice" : t === "short" ? "short answer" : "numeric"}</label>
-              ))}
+            <fieldset className="counts">
+              <legend>Questions</legend>
+              {ASK_TYPES.map((t) => <CountRow key={t} type={t} value={counts[t]} onChange={(v) => setCounts({ ...counts, [t]: v })} />)}
+              <p className={`count-total ${total === 0 ? "error" : ""}`} aria-live="polite">
+                {total === 0 ? "Pick at least one question." : <>Total <strong>{total}</strong> · {describeCounts(counts)}</>}
+              </p>
             </fieldset>
           </>
+        ) : (
+          <label>Questions <input type="number" min={1} max={10} value={n} onChange={(e) => setN(Number(e.target.value))} /></label>
         )}
-        <label>Questions <input type="number" min={1} max={kind === "diagnostic" ? 10 : 30} value={n} onChange={(e) => setN(Number(e.target.value))} /></label>
-        <div><button disabled={busy || !ready}>{busy ? "Choosing questions…" : "Start practice"}</button></div>
+        <div><button disabled={busy || !ready || (kind !== "diagnostic" && total === 0)}>{busy ? "Preparing…" : "Start practice"}</button></div>
         {error && <p role="alert" className="error">{error}</p>}
       </form>
       <div className="practice-aside">
+        <h2>How questions are made</h2>
+        <p>Questions you have not seen yet start at once. The rest are written from your material and checked by a second
+          model while you answer, so they appear one by one; only checked questions are shown.</p>
+        <p><strong>SCQ</strong> has one right option, <strong>MCQ</strong> two or more (mark all of them; it counts only when
+          every mark is right), <strong>Numerical</strong> asks for a number from the formulas in your files.</p>
         <h2>Not sure where to start?</h2>
         <p>Take the diagnostic first. It starts with the basics and adapts to your answers, so later quizzes know what to focus on.</p>
-        <p>After each quiz, the report shows your weak concepts and what to study next.</p>
       </div>
       </div>
       </>}
     </section>
+  );
+}
+
+function CountRow({ type, value, onChange }: { type: AskType; value: number; onChange: (v: number) => void }) {
+  const id = `count-${type}`;
+  const info = TYPE_INFO[type];
+  return (
+    <div className="count-row">
+      <label htmlFor={id}><strong>{info.short}</strong> <span className="muted">{info.long}</span></label>
+      <select id={id} value={value} onChange={(e) => onChange(Number(e.target.value))} aria-describedby={`${id}-hint`}>
+        {COUNT_CHOICES.map((c) => <option key={c} value={c}>{c}</option>)}
+      </select>
+      <span id={`${id}-hint`} className="hint">{info.hint}</span>
+    </div>
+  );
+}
+
+function GenerationBar({ ready, of, share, first }: { ready: number; of: number; share: number; first: boolean }) {
+  const pct = Math.round(share * 100);
+  return (
+    <div className="gen-bar" role="status">
+      <div className="pending-progress">
+        <progress max={100} value={pct} aria-label={`Questions ready: ${ready} of ${of}`} />
+        <span>{ready} of {of} ready</span>
+      </div>
+      <p className="hint">{first ? "Writing and checking your first question against your material…"
+        : "More questions are being written and checked; they appear here as they pass."}</p>
+    </div>
   );
 }

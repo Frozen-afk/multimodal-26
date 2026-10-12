@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { api, ApiError, type Citation, type Graded, type Question } from "./api";
-import { buildResponse, levelLabel, percent } from "./quizLogic";
+import { buildResponse, levelLabel, percent, toggle, TYPE_INFO } from "./quizLogic";
 
 /** One question: the input for its type, the submit, and the feedback (answer, explanation, chips, misconception). */
 export function QuestionCard({ q, onGraded, onOpen }: {
   q: Question; onGraded?: (g: Graded) => void; onOpen: (c: Citation) => void;
 }) {
   const [choice, setChoice] = useState<number | null>(null);
+  const [choices, setChoices] = useState<number[]>([]);
   const [value, setValue] = useState("");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -16,11 +17,12 @@ export function QuestionCard({ q, onGraded, onOpen }: {
 
   useEffect(() => {
     let live = true;
-    setRestoring(true); setGraded(null); setChoice(null); setValue(""); setText(""); setError(null);
+    setRestoring(true); setGraded(null); setChoice(null); setChoices([]); setValue(""); setText(""); setError(null);
     api.attemptFeedback(q.attempt_id).then((saved) => {
       if (!live) return;
       setGraded(saved.graded);
       if (saved.response?.choice != null) setChoice(saved.response.choice);
+      if (saved.response?.choices != null) setChoices(saved.response.choices);
       if (saved.response?.value != null) setValue(String(saved.response.value));
       if (saved.response?.text != null) setText(saved.response.text);
     }).catch(() => { if (live) setError("Saved feedback could not be loaded. Try again when the connection returns."); })
@@ -29,7 +31,7 @@ export function QuestionCard({ q, onGraded, onOpen }: {
   }, [q.attempt_id]);
 
   async function submit() {
-    const built = buildResponse(q, { choice, value, text });
+    const built = buildResponse(q, { choice, choices, value, text });
     if (restoring || graded) return;
     if (!built.ok) { setError(built.error); return; }
     setBusy(true); setError(null);
@@ -46,12 +48,14 @@ export function QuestionCard({ q, onGraded, onOpen }: {
     <article className="qcard" aria-label="Question">
       {restoring && <p role="status" className="hint">Loading saved feedback…</p>}
       <header className="qhead">
+        <span className={`badge qtype ${q.type}`} title={TYPE_INFO[q.type].long}>{TYPE_INFO[q.type].short}</span>
         {q.prerequisite_check && <span className="badge warn">Prerequisite check{q.for_concept ? ` for ${q.for_concept}` : ""}</span>}
         <span className="badge">{q.concept_names.join(", ")}</span>
         <span className="badge">{q.difficulty}</span>
         <span className={`badge ${q.verification_level >= 2 ? "ready" : "warn"}`} title="How the question was checked">{levelLabel(q.verification_level)}</span>
       </header>
       <p className="stem">{q.stem}</p>
+      {q.type === "msq" && <p className="hint qtype-hint">{TYPE_INFO.msq.hint}</p>}
       <form onSubmit={(e) => { e.preventDefault(); if (!locked) void submit(); }} className="answer">
         {q.type === "mcq" && q.options && (
           <fieldset disabled={locked || busy}>
@@ -59,6 +63,16 @@ export function QuestionCard({ q, onGraded, onOpen }: {
             {q.options.map((o, i) => (
               <label key={i} className="option">
                 <input type="radio" name={`q${q.attempt_id}`} checked={choice === i} onChange={() => setChoice(i)} /> {o}
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {q.type === "msq" && q.options && (
+          <fieldset disabled={locked || busy}>
+            <legend className="sr-only">Options (select all that apply)</legend>
+            {q.options.map((o, i) => (
+              <label key={i} className="option">
+                <input type="checkbox" name={`q${q.attempt_id}-${i}`} checked={choices.includes(i)} onChange={() => setChoices(toggle(choices, i))} /> {o}
               </label>
             ))}
           </fieldset>
@@ -78,7 +92,7 @@ export function QuestionCard({ q, onGraded, onOpen }: {
           <p><strong className={graded.score >= 0.5 ? "ok" : "error"}>
             {graded.score === 1 ? "Correct" : graded.score === 0 ? "Not correct" : `Partly correct (${percent(graded.score)})`}
           </strong></p>
-          <p><span className="muted">Answer:</span> {graded.correct_answer}</p>
+          <p><span className="muted">{q.type === "msq" ? "Correct options:" : "Answer:"}</span> {graded.correct_answer}</p>
           <p>{graded.feedback}</p>
           {graded.misconception && <p className="misconception"><strong>Misconception noted:</strong> {graded.misconception}</p>}
           {graded.citations.length > 0 && (

@@ -100,9 +100,15 @@ describe("why a course screen cannot open yet", () => {
     expect(courseWait(course({ state: "failed", sources: [src(1, "failed")] }), "chat").kind).toBe("failed"));
   it("reports the map build while it runs", () =>
     expect(courseWait(course({ state: "building_taxonomy", sources: [src(1, "ready")] }), "map")).toEqual({ kind: "building", progress: 0.3 }));
-  it("reports question writing once the map is there", () =>
+  it("opens practice as soon as the course is ready with its map: questions are written per quiz", () =>
+    expect(courseWait(course({ state: "ready", map_ready: true, practice_ready: true, sources: [src(1, "ready")] }), "practice"))
+      .toEqual({ kind: "ready" }));
+  it("never blocks practice on a failed question warm-up", () =>
+    expect(courseWait(course({ state: "ready", map_ready: true, practice_ready: true, sources: [src(1, "ready")],
+      jobs: [job("fill_bank", "dead", "LLM timeout")] }), "practice")).toEqual({ kind: "ready" }));
+  it("treats a course left in the old bank stage as finishing up, not as missing its map", () =>
     expect(courseWait(course({ state: "filling_bank", map_ready: true, sources: [src(1, "ready")] }), "practice"))
-      .toEqual({ kind: "questions", progress: 0.3 }));
+      .toEqual({ kind: "building", progress: 0.3 }));
   it("offers a retry for a dead build job", () =>
     expect(courseWait(course({ state: "failed", sources: [src(1, "ready")], jobs: [job("build_taxonomy", "dead", "LLM timeout")] }), "map"))
       .toEqual({ kind: "failed", error: "LLM timeout", jobId: 9, files: [] }));

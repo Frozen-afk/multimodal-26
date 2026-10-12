@@ -152,7 +152,7 @@ There is no authentication; do not expose the API publicly.
 ## 8. First use **[pending validation with real models]**
 
 1. **Course and upload** (Upload tab): enter a course name, *Create course*, then drop a `.pdf`, `.pptx` or `.mp4`/`.webm`/`.mkv` file. The badge goes
-   `ingesting` -> `building_taxonomy` -> `filling_bank` -> `ready`; a dead job shows *Retry*. Real ingestion of PDFs, decks and video has not been run (NEEDED Phase E).
+   `ingesting` -> `building_taxonomy` -> `ready`; a dead job shows *Retry*. Real ingestion of PDFs, decks and video has not been run (NEEDED Phase E).
 2. **Chat**: ask a question. The tutor first decides how the question relates to the course, then answers with a lesson:
 
    | The question is | You get |
@@ -177,7 +177,7 @@ There is no authentication; do not expose the API publicly.
    transcribes it with the `ASR__*` faster-whisper model and the text appears in the question box, where you can edit it; nothing is sent until you press *Ask*.
    A transcription keeps running if you leave the page and is restored when you come back. The browser needs microphone permission and an `https` or `localhost`
    page; the worker must be running. Voice input never changes mastery, quizzes or grading.
-3. **Course library**: follow overall preparation across ingestion, taxonomy and question-bank fill; rename or delete a course, or remove and restore PDFs. A queued PDF can be removed before ingestion starts. Removed PDFs stop contributing to new answers while older citations keep working. A new PDF triggers a taxonomy refresh after ingestion.
+3. **Course library**: follow overall preparation across ingestion and the topic map (practice questions are written per quiz); rename or delete a course, or remove and restore PDFs. A queued PDF can be removed before ingestion starts. Removed PDFs stop contributing to new answers while older citations keep working. A new PDF triggers a taxonomy refresh after ingestion.
 4. **Quiz**: pick *diagnostic*, *quiz* or *exam*, a scope and a count, *Start*, answer; feedback cites the source and names misconceptions; *See the report*. The app keeps one quiet learner profile for practice history.
 5. **Dashboard**: mastery and confidence per topic, revision schedule, recent reports; also Flashcards, Course map and Review (rename, merge or split concepts, then activate).
 
