@@ -225,13 +225,13 @@ def test_msq_needs_every_correct_option_and_names_a_marked_misconception(api, ms
     right = [i for i, o in enumerate(opts) if o["correct"]]
     wrong = next(i for i, o in enumerate(opts) if not o["correct"])
     g = api.post(f"/attempts/{q['attempt_id']}", json={"choices": [right[0], wrong]}).json()
-    assert g["score"] == 0.0 and g["misconception"]                                     # all or nothing
+    assert g["score"] == 0.0 and g["misconception"]                                     # a wrong mark scores 0
     assert g["correct_answer"] == "; ".join(opts[i]["text"] for i in right)
     saved = api.get(f"/attempts/{q['attempt_id']}/feedback").json()
     assert saved["response"] == {"choices": sorted([right[0], wrong])} and saved["graded"]["score"] == 0.0
 
 
-def test_msq_exact_set_scores_one_and_a_subset_scores_zero(api, bankc, msq_attempt, conn):
+def test_msq_exact_set_scores_one_and_a_subset_earns_its_share(api, bankc, msq_attempt, conn):
     _sid, q, opts = msq_attempt
     right = [i for i, o in enumerate(opts) if o["correct"]]
     g = api.post(f"/attempts/{q['attempt_id']}", json={"choices": list(reversed(right))}).json()
@@ -241,7 +241,9 @@ def test_msq_exact_set_scores_one_and_a_subset_scores_zero(api, bankc, msq_attem
                          (second["attempt_id"],)).fetchone()["options"]
     subset = [i for i, o in enumerate(opts2) if o["correct"]][:1]
     g2 = api.post(f"/attempts/{second['attempt_id']}", json={"choices": subset}).json()
-    assert g2["score"] == 0.0 and g2["misconception"] is None                           # nothing wrong was marked
+    n_right = sum(o["correct"] for o in opts2)
+    assert g2["score"] == pytest.approx(1 / n_right) and 0 < g2["score"] < 1          # partial credit
+    assert g2["misconception"] is None                                                 # nothing wrong was marked
 
 
 @pytest.mark.parametrize("body", [{"choice": 0}, {"choices": []}, {"choices": [7]}])

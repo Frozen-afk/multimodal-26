@@ -56,7 +56,7 @@ export const NO_COUNTS: QuestionCounts = { mcq: 0, msq: 0, numeric: 0 };
 
 export const TYPE_INFO: Record<QType, { short: string; long: string; hint: string }> = {
   mcq: { short: "SCQ", long: "Single correct", hint: "Exactly one option is right." },
-  msq: { short: "MCQ", long: "Multiple correct", hint: "Two or more options are right: mark all of them." },
+  msq: { short: "MCQ", long: "Multiple correct", hint: "Two or more options are right. Each right mark earns part of the mark; any wrong mark scores 0." },
   numeric: { short: "Numerical", long: "Numerical answer", hint: "Work out a number using the formulas in your material." },
   short: { short: "Written", long: "Written answer", hint: "Answer in a few sentences." },
 };

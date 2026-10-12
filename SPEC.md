@@ -540,7 +540,7 @@ Solver code is LLM output and must be treated as hostile.
 - Variant values: draw each parameter from `(lo, hi, step)`, render the stem with `str.format`, and store `params` on the attempt.
 
 ### 10.3 Grading (`assessment/grading.py`)
-- MCQ: index compare. MSQ: all or nothing, the marked set must equal the correct set; the first wrong option marked names the misconception. Numeric: `|x − solve(params)| ≤ tol·|solve(params)|`.
+- MCQ: index compare. MSQ: partial credit; marking any wrong option scores 0 and the first one marked names the misconception, otherwise the score is correct options marked / correct options. Numeric: `|x − solve(params)| ≤ tol·|solve(params)|`.
 - Short: `verify` returns `KeyPointMarks` (recorded as `grading_run_id`), and code computes `score = hits/total`.
 - Feedback: the question's `explanation` plus citations of its `question_sources`. For a wrong MCQ, add the misconception text of the chosen distractor.
 - Then call `learner.update` with `s` from §9, and return `Graded` with `mastery_after` (mastery and confidence).

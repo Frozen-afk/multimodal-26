@@ -1,7 +1,7 @@
 """Grade attempts: MCQ/MSQ/numeric by code, short answer by key-point marks. Cited feedback. SPEC §10.3.
 
-MCQ: index compare. MSQ (multiple select): all or nothing, the marked set must equal the correct set; the first wrong
-option marked names the misconception. Numeric: |x - solve(params)| <= tol * |solve(params)| with the solver run in the sandbox. Short:
+MCQ: index compare. MSQ (multiple select): partial credit. Marking any wrong option scores 0 and
+the first wrong option marked names the misconception; otherwise the score is the share of correct options marked. Numeric: |x - solve(params)| <= tol * |solve(params)| with the solver run in the sandbox. Short:
 `verify` marks each rubric key point hit or missed (recorded as `grading_run_id`) and code computes hits / total.
 A wrong MCQ distractor sets `attempts.misconception_id` directly; a wrong short answer asks `verify` to pick from the
 concept's misconception list, and only a named match is recorded.
@@ -101,7 +101,7 @@ def grade_attempt(conn: psycopg.Connection, models: Models, settings: Settings, 
         if any(not 0 <= c < len(options) for c in marked):
             raise BadResponse(f"choices must be 0..{len(options) - 1}")
         right = [i for i, o in enumerate(options) if o["correct"]]
-        score = 1.0 if marked == right else 0.0
+        score = 0.0 if any(c not in right for c in marked) else len(marked) / len(right)
         wrong = next((options[c] for c in marked if not options[c]["correct"] and options[c].get("misconception_id")), None)
         if wrong:
             misconception_id = resolve_misconception(conn, wrong["misconception_id"], version_id)

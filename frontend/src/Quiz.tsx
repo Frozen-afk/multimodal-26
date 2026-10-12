@@ -188,8 +188,8 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
         <h2>How questions are made</h2>
         <p>Questions you have not seen yet start at once. The rest are written from your material and checked by a second
           model while you answer, so they appear one by one; only checked questions are shown.</p>
-        <p><strong>SCQ</strong> has one right option, <strong>MCQ</strong> two or more (mark all of them; it counts only when
-          every mark is right), <strong>Numerical</strong> asks for a number from the formulas in your files.</p>
+        <p><strong>SCQ</strong> has one right option, <strong>MCQ</strong> two or more (each right option you mark earns its share
+          of the mark, but marking any wrong option scores 0), <strong>Numerical</strong> asks for a number from the formulas in your files.</p>
         <h2>Not sure where to start?</h2>
         <p>Take the diagnostic first. It starts with the basics and adapts to your answers, so later quizzes know what to focus on.</p>
       </div>
