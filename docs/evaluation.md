@@ -1,6 +1,6 @@
 # Evaluation (Slice 5)
 
-Design source: `SPEC.md` §2.3, §12. Code: `eval/` (`calibrate.py`, `rag_eval.py`, `simulate.py`, `run_all.py`, `common.py`, `gold/`).
+Design source: `SPEC.md` §2.3, §12. Code: `eval/` (`calibrate.py`, `rag_eval.py`, `simulate.py`, `run_all.py`, `common.py`, `gold/`; real-course benchmark: `course_benchmark.py`, `review_dataset.py`, `ragas_adapter.py`).
 
 ## Status of the numbers
 
@@ -109,6 +109,83 @@ Result files: `eval/results/{rag,simulate}_{timestamp}.json` (`schema_version`, 
 threshold (id, value, method, provisional flag) and the ones referenced, learner params version + sha256, seeds. `rag_eval` refuses to write a
 heldout result with provisional thresholds unless `--allow-provisional` (the result is then marked PENDING), lists earlier heldout reports
 and records when the commit differs from them.
+
+## Real-course benchmark (`course_benchmark.py`, `review_dataset.py`, `ragas_adapter.py`)
+
+A benchmark of one ingested course, scored with the `ragas` package. **No real-model benchmark result exists yet**; the code below was
+exercised with stand-in models only. Commands are in `docs/track-d-release.md`; add `--profile final100` to `draft` and `freeze` for the
+final set.
+
+**Profiles.** The distribution is exact, stored in the manifest and enforced at draft, freeze and evaluation.
+
+| Profile | direct | multi_source | diagram | numerical | off_material | Human answer review | Can be final |
+|---|---|---|---|---|---|---|---|
+| `smoke30` (default) | 10 | 4 | 4 | 4 | 8 | 20: 8 / 3 / 3 / 3 / 3 | never |
+| `final100` | 30 | 20 | 15 | 15 | 20 | 30: 9 / 6 / 5 / 5 / 5 | yes, if every gate holds |
+
+The profiles are never mixed: `freeze` writes `profile` and `distribution` into `<dataset>.manifest.json`, `run` reads the profile from
+the manifest and refuses a different `--profile`. A manifest written before profiles existed is read as `smoke30` when its distribution
+is exactly the smoke30 one; any other distribution is refused.
+
+**Drafting** (`draft`). Questions are requested per category, five at a time. Each candidate is checked alone, so a bad candidate does not
+discard the good ones of the same reply. A candidate is rejected when: its question equals an accepted or rejected question after
+case-insensitive whitespace normalisation; a unit id is not in the evidence it was shown; the question, reference answer or unit ids are
+malformed (also an off-material candidate that cites a unit, or a covered one that cites none); its `type` is not the requested category
+(also a numerical candidate with no digit); a multi-source candidate lacks useful evidence from two source files; a diagram candidate
+cites no figure unit. Only the missing slots of the category are requested again, with a new seed, other evidence units and the accepted
+and rejected questions of that category listed in the prompt. A reply that cannot be parsed counts as one attempt. A category may use
+`ceil(count / 5) + 3` calls. When that is used up the draft stops with `DraftExhausted`: category, missing count, attempts and the
+count of each rejection reason. Nothing is written and the distribution is never reduced. Every category needs evidence (a figure unit
+for diagram, two source files for multi-source) before the first model call. Drafted questions and reference answers stay
+`human_reviewed: false`.
+
+"Useful evidence" is a lexical test: a cited unit counts when it shares two words of four or more letters with the question and reference
+answer. It only filters drafts; the reviewer decides.
+
+**Dataset review** (`review_dataset.py --dataset FILE --reviewer NAME [--course-id N] [--case ID]`). The reviewer checks four things: the
+reference answer is correct, the question is answerable from the course, the units are the evidence, the locations point at that
+evidence. A correct reference answer needs no rewriting. Replies: `REVIEWED` (then an optional corrected reference, as before), `EDIT`,
+`SKIP`, `QUIT`. `EDIT` asks for a corrected question, reference answer and unit ids (Enter keeps each); edits are saved and the case
+stays unreviewed until `REVIEWED`. Unit ids can change only with `--course-id`: each id must be an indexed unit of the course and the
+gold locations are derived from those units, never typed. An off-material case is given no units and no locations by `EDIT`, and
+`REVIEWED` is refused while it has any; with `--course-id`, `REVIEWED` is also refused when the unit ids are unknown or the gold
+locations are not those of the units. The original file is copied to `<dataset>.before-review-<time>` before the first change of a session.
+
+**Freeze and manifest** (`freeze`). Needs every case reviewed, the exact distribution of the profile, distinct questions (normalised),
+locations equal to those of the selected units, two source files for multi-source, a figure for diagram, and ready PDF, slide and video
+sources. The manifest holds `course_id`, `profile`, `distribution`, `dataset_sha256`, the sources with their sha256, `human_reviewed`,
+the git commit and `frozen_at`. `run` refuses a changed dataset, changed source hashes or another course.
+
+**Evaluation** (`run`). Every case goes through the normal strict retrieval and grounding path. All cases get citation and refusal
+metrics (overall and per category); covered cases get the four RAGAS metrics; off-material cases are scored for refusal only. Each RAGAS
+metric reports the mean, a 95% percentile bootstrap interval over its valid samples (1000 resamples, seed 0, recorded in the
+provenance), and valid/failed sample counts, overall and per category. A failed or missing score is a failed sample: it is counted and
+left out of the mean and the interval. It is never a zero.
+
+**Human answer review** (`review`). `run` writes `<result>.review.jsonl` with the sample of the profile: the first n answers of each
+category in dataset order (table above). `review` accepts exactly those pairs, each with `supported`, `usefulness_1_to_5` and `reviewer`,
+and writes a new `course_benchmark_reviewed_*` result; the original result is kept.
+
+**Finality.** One function, `course_benchmark.finality()`, decides for the run result and for the reviewed result, and both store its
+checks under `status` (`label` is `FINAL: YES` / `FINAL: NO`, as in the system evaluation):
+
+| Check | Holds when |
+|---|---|
+| `final_profile` | the profile is `final100` (`smoke30` is a pipeline check) |
+| `frozen_reviewed_dataset` | the manifest is human-reviewed and every frozen case was evaluated in the exact distribution |
+| `real_models` | real provider with generator, verifier, embedder and reranker recorded (`report.model_checks`) |
+| `metrics_complete` | all four RAGAS metrics have a valid score for every covered case and no failed sample |
+| `calibrated_thresholds` | thresholds are recorded and none is provisional |
+| `independent_judge` | a judge is configured and neither it nor the metric evaluator shares a family with `gen` or `verify` |
+| `human_answer_review` | the review summary covers the sample size of the profile |
+
+Results keep the profile, the distribution, the source hashes and dataset hash (manifest), the git commit and dirty flag, every
+threshold with method and calibration hash, the evaluator's family overlap and the valid/failed counts. A dirty tree is a warning, not a
+gate. `eval/pilot_ragas.py` (non-final by construction) and the dataset evaluation of `run_all.py` are unchanged; the latter keeps its
+own gate, `report.integrity()`.
+
+Limits: the review sample is the first n per category, not a random draw. The bootstrap interval describes the valid samples only. A
+smoke30 result that an earlier version could mark `FINAL` after review is now always `FINAL: NO`.
 
 ## Live course evaluation (`backend/app/evaluation.py`, `eval/live_report.py`)
 

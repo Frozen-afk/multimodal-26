@@ -1,5 +1,31 @@
 # PROGRESS
 
+## Benchmark profiles, drafting recovery and one finality gate (2026-10-12, uncommitted)
+
+Offline evaluation tooling only (`eval/course_benchmark.py`, `eval/review_dataset.py`, `eval/ragas_adapter.py`, `eval/common.py`).
+No tutor, retrieval, grounding, assessment, question-bank or learner code changed. Details: `docs/evaluation.md`, "Real-course benchmark".
+
+- Profiles `smoke30` (10/4/4/4/8, never final) and `final100` (30/20/15/15/20) with the exact distribution stored in the manifest and
+  enforced at draft, freeze, run and review. A manifest without a profile and with the smoke30 distribution is read as `smoke30`.
+- Drafting keeps valid candidates and requests only the missing slots of a category again (new seed, accepted and rejected questions
+  listed). Rejected: normalised duplicates, unknown unit ids, malformed references, wrong category, multi-source without useful
+  evidence from two sources, diagram without a figure. Bounded (`ceil(count / 5) + 3` calls per category); exhaustion raises
+  `DraftExhausted` with category, missing count, attempts and reasons. Drafts stay unreviewed.
+- `review_dataset.py`: `EDIT` for question, reference answer and unit ids; gold locations derived from the indexed course
+  (`--course-id`); off-material cases hold no units or locations; backup before the first change; `REVIEWED`, `SKIP`, `QUIT` kept.
+- Human answer review sample from the profile: 20 for smoke30 (unchanged), 30 for final100 (9/6/5/5/5).
+- RAGAS means carry a deterministic 95% bootstrap interval (seed 0, 1000 resamples) and valid/failed counts, overall and per category.
+  A failed score is never a zero.
+- `course_benchmark.finality()` is the single decision of the run result and the reviewed result.
+
+Checks (Python 3.11 scratch environment, disposable PostgreSQL through `pgserver`, fake models):
+
+- `pytest tests/test_course_benchmark.py tests/test_review_dataset.py tests/test_pilot_ragas.py tests/test_ragas_adapter.py tests/test_rag_eval.py`:
+  41 passed, 1 skipped (`test_ragas_adapter.py`: the `ragas` package is not installed here).
+- `ruff check` on the six changed Python files: passed.
+- **Not run:** the full backend suite, the `ragas` package itself, any real model. **No benchmark result exists**: no course was
+  drafted, reviewed, frozen or evaluated with either profile. `docs/track-d-release.md` still describes the 30-case commands only.
+
 ## Live course evaluation workflow (2026-10-11, uncommitted)
 
 Upload → ask the tutor normally → select completed answers → optionally annotate → generate a downloadable system-evaluation report. The dataset evaluation,
@@ -54,7 +80,7 @@ students, then writes the report-ready set into that run directory: `system_eval
 
 ## Track D release update — 2026-10-10
 
-The visualizer commit `c9b33d5` is integrated. Learner-aware tutoring, brief/deep response modes, independent course readiness flags, study-goal editing, and evaluation-only real RAGAS adapters are implemented. The 30-case benchmark supports drafting, mandatory human-labelled freezing, source-hash checks, and a separate 20-answer human review. Simulation reports actual served counts and bank exhaustion. Existing learner, verification, assessment and visual pipelines are retained.
+The visualizer commit `c9b33d5` is integrated. Learner-aware tutoring, brief/deep response modes, independent course readiness flags, study-goal editing, and evaluation-only real RAGAS adapters are implemented. The real-course benchmark (profiles `smoke30` and `final100`) supports drafting with bounded recovery, mandatory human-labelled freezing, source-hash checks, and a separate human answer review (20 or 30 answers); no real-model benchmark result exists. Simulation reports actual served counts and bank exhaustion. Existing learner, verification, assessment and visual pipelines are retained.
 
 Linux CI at code commit `31b8ad1` passes **809 backend tests**, including the numerical sandbox, deployment process checks, schema, assessment, ingestion queue, learner, grounding and actual RAGAS adapter regressions; frontend typecheck, **71 tests** and production build pass. [CI result](https://github.com/arywk40-hue/Multimodal-2026/actions/runs/38055857898). Tests use disposable PostgreSQL and fake model providers, not GPU model downloads. The Mac run passes 800 tests with eight Linux-specific failures (numerical resource limits and `/proc` checks); the target Linux run passes all checks. These results establish integration and output shape, not real-model quality.
 

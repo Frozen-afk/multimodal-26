@@ -47,6 +47,21 @@ def read_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
 
 
+def location(unit: dict) -> dict:
+    """The gold location of an indexed unit: its source file and page, or start time for a video."""
+    result = {"source": unit["filename"]}
+    if unit["page"] is not None:
+        result["page"] = unit["page"]
+    else:
+        result["t"] = unit["t_start"]
+    return result
+
+
+def gold_locations(unit_ids: list[int], unit_of: dict[int, dict]) -> list[dict]:
+    """Distinct gold locations of the given units, taken from the trusted catalog and never from model or reviewer text."""
+    return list({json.dumps(loc, sort_keys=True): loc for loc in (location(unit_of[uid]) for uid in unit_ids)}.values())
+
+
 # --- statistics -------------------------------------------------------------------------------------------------------
 
 def bootstrap_ci(items: list, stat, n_boot: int = 1000, seed: int = 0, level: float = 0.95) -> tuple[float, float] | None:

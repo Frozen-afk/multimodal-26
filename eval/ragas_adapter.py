@@ -6,7 +6,11 @@ import math
 import os
 import time
 
+import common
+
 from app.llm import make_chat, make_embedder
+
+METRICS = ("faithfulness", "answer_relevancy", "context_precision", "context_recall")
 
 
 def adapters(settings, chat=None, embedder=None):
@@ -59,11 +63,14 @@ def adapters(settings, chat=None, embedder=None):
     return LocalLLM(), LocalEmbeddings(), selected
 
 
-def aggregate(scores: list[dict]) -> dict:
+def aggregate(scores: list[dict], n_boot: int = 1000, seed: int = 0) -> dict:
+    """Mean, deterministic 95% percentile bootstrap interval and valid/failed counts of each metric. A missing or
+    non-finite score is a failed sample: it is counted and left out, never scored as zero."""
     result = {}
-    for metric in ("faithfulness", "answer_relevancy", "context_precision", "context_recall"):
+    for metric in METRICS:
         values = [float(row[metric]) for row in scores if row.get(metric) is not None and math.isfinite(float(row[metric]))]
-        result[metric] = {"value": sum(values) / len(values) if values else None,
+        interval = common.bootstrap_ci(values, lambda sample: sum(sample) / len(sample), n_boot, seed)
+        result[metric] = {"value": sum(values) / len(values) if values else None, "ci95": list(interval) if interval else None,
                           "valid_samples": len(values), "failed_samples": len(scores) - len(values)}
     return result
 
