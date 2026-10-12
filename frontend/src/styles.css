@@ -381,10 +381,47 @@ button.imgbtn { padding: 0; display: block; width: 100%; min-height: 0; backgrou
 .ivisual { border: 1px solid var(--rule); border-radius: var(--r-m); padding: 16px; background: var(--sunk); margin-top: 16px; }
 .ivisual svg { display: block; width: 100%; max-width: 440px; height: auto; }
 .ivisual svg text { font-size: 11px; fill: var(--ink); text-anchor: middle; } .ivisual svg text.end { text-anchor: end; }
-.vgraph line, .vgraph .loop, .vgraph marker path { stroke: var(--rule-strong); stroke-width: 1.5; fill: none; } .vgraph marker path { fill: var(--rule-strong); }
-.vgraph .node circle { fill: var(--sheet); stroke: var(--rule-strong); stroke-width: 1.5; }
-.vgraph .node.on circle { fill: var(--pen); stroke: var(--pen); } .vgraph .node.on text { fill: var(--pen-ink); font-weight: 700; }
-.vgraph g.on line, .vgraph g.on .loop { stroke: var(--pen); stroke-width: 2.5; }
+/* Graph parts: labelled boxes; in a step the active parts fill, the rest dim, and links touching them flow. */
+.vgraph .edge line, .vgraph .loop { stroke: var(--rule-strong); stroke-width: 1.5; fill: none; transition: stroke .35s, opacity .35s; }
+.vgraph marker path { fill: var(--rule-strong); stroke: none; }
+.vgraph .node rect { fill: var(--sheet); stroke: var(--rule-strong); stroke-width: 1.5; transition: fill .35s, stroke .35s, opacity .35s; }
+.vgraph .node text { font-size: 11px; font-weight: 600; }
+.vgraph .node, .vgraph .edge { transition: opacity .35s; }
+.vgraph.has-active .node:not(.on), .vgraph.has-active .edge:not(.on) { opacity: .45; }
+.vgraph .node.on rect { fill: var(--pen); stroke: var(--pen); filter: drop-shadow(0 0 6px var(--pen)); }
+.vgraph .node.on text { fill: var(--pen-ink); }
+.vgraph .edge.on line, .vgraph .edge.on .loop { stroke: var(--pen); stroke-width: 2.5; stroke-dasharray: 7 5; animation: vflow .9s linear infinite; }
+@keyframes vflow { to { stroke-dashoffset: -24; } }
+/* Point animation: group colours readable in both themes, positions slide between steps. */
+.ivisual { --g0: var(--pen); --g1: #d9480f; --g2: #2b8a3e; --g3: #ae3ec9; --g4: #e67700; --g5: #1098ad; }
+:root[data-theme="dark"] .ivisual { --g1: #ff8a5b; --g2: #69db7c; --g3: #da77f2; --g4: #ffc078; --g5: #66d9e8; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .ivisual { --g1: #ff8a5b; --g2: #69db7c; --g3: #da77f2; --g4: #ffc078; --g5: #66d9e8; } }
+.ivisual svg.vanim { max-width: 560px; flex-basis: 340px; }
+.vanim .frame { fill: var(--sheet); stroke: var(--rule); }
+.vanim text.axis { font-size: 11px; fill: var(--muted); }
+.vanim .curve { fill: none; stroke: var(--muted); stroke-width: 2; }
+.vanim .dot { transition: transform .8s cubic-bezier(.4, 0, .2, 1); }
+.vanim .dot circle, .vanim .dot rect { transition: fill .6s, stroke .6s; stroke: var(--sheet); stroke-width: 1.5; }
+.vanim .dot.center rect { stroke: var(--ink); stroke-width: 2; }
+.vanim .dot.marker circle { fill: var(--sheet) !important; stroke-width: 3.5; }
+.vanim .dot text { font-size: 10px; font-weight: 700; fill: var(--ink); paint-order: stroke; stroke: var(--sheet); stroke-width: 3px; }
+.vanim .link { stroke-width: 1.2; opacity: .55; stroke-dasharray: 3 3; }
+.vanim .trail { fill: none; stroke-width: 1.5; stroke-dasharray: 4 4; opacity: .7; }
+.vanim .g0 circle, .vanim .g0 rect { fill: var(--g0); } .vanim .dot.marker.g0 circle { stroke: var(--g0); } .vanim .link.g0, .vanim .trail.g0 { stroke: var(--g0); }
+.vanim .g1 circle, .vanim .g1 rect { fill: var(--g1); } .vanim .dot.marker.g1 circle { stroke: var(--g1); } .vanim .link.g1, .vanim .trail.g1 { stroke: var(--g1); }
+.vanim .g2 circle, .vanim .g2 rect { fill: var(--g2); } .vanim .dot.marker.g2 circle { stroke: var(--g2); } .vanim .link.g2, .vanim .trail.g2 { stroke: var(--g2); }
+.vanim .g3 circle, .vanim .g3 rect { fill: var(--g3); } .vanim .dot.marker.g3 circle { stroke: var(--g3); } .vanim .link.g3, .vanim .trail.g3 { stroke: var(--g3); }
+.vanim .g4 circle, .vanim .g4 rect { fill: var(--g4); } .vanim .dot.marker.g4 circle { stroke: var(--g4); } .vanim .link.g4, .vanim .trail.g4 { stroke: var(--g4); }
+.vanim .g5 circle, .vanim .g5 rect { fill: var(--g5); } .vanim .dot.marker.g5 circle { stroke: var(--g5); } .vanim .link.g5, .vanim .trail.g5 { stroke: var(--g5); }
+.vplayer { align-items: center; }
+.vdots { display: inline-flex; gap: 5px; margin-left: 6px; }
+.vdots i { width: 8px; height: 8px; border-radius: 50%; background: var(--rule-strong); transition: background .3s, transform .3s; }
+.vdots i.done { background: var(--pen-soft); } .vdots i.on { background: var(--pen); transform: scale(1.3); }
+.vstep { animation: vfade .35s ease; } @keyframes vfade { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .vanim .dot, .vgraph .node rect, .vstep { transition: none; animation: none; }
+  .vgraph .edge.on line { animation: none; }
+}
 .vsplit { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; } .vsplit > svg { flex: 1 1 260px; } .vside { flex: 1 1 220px; min-width: 0; }
 .vrow { display: flex; flex-wrap: wrap; gap: 6px; border: 0; padding: 0; margin: 0 0 8px; }
 .vrow button[aria-pressed="true"] { background: var(--pen); color: var(--pen-ink); border-color: var(--pen); }

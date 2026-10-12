@@ -19,15 +19,12 @@ const Quiz = lazy(() => import("./Quiz").then((m) => ({ default: m.Quiz })));
 const Report = lazy(() => import("./Report").then((m) => ({ default: m.Report })));
 const Dashboard = lazy(() => import("./Dashboard").then((m) => ({ default: m.Dashboard })));
 const Flashcards = lazy(() => import("./Flashcards").then((m) => ({ default: m.Flashcards })));
-const TaxonomyReview = lazy(() => import("./TaxonomyReview").then((m) => ({ default: m.TaxonomyReview })));
-const Evaluation = lazy(() => import("./Evaluation").then((m) => ({ default: m.Evaluation })));
 const CourseMap = lazy(() => import("./CourseMap").then((m) => ({ default: m.CourseMap })));
 
 const NAV: { group: string; items: [string, IconName, string][] }[] = [
   { group: "Study", items: [["/", "library", "My courses"], ["/chat", "doubt", "Ask a doubt"], ["/quiz", "practice", "Practice"],
                             ["/flashcards", "cards", "Flashcards"]] },
   { group: "Track", items: [["/dashboard", "progress", "Progress"], ["/map", "map", "Course map"]] },
-  { group: "Course tools", items: [["/review", "review", "Review topics"], ["/evaluation", "evaluate", "Evaluate the tutor"]] },
 ];
 
 /** The library link stays marked inside a course and its reader: they are part of "My courses". */
@@ -172,8 +169,6 @@ function Workspace({ user }: { user: User }) {
           <Route path="/report/:id" element={<Report courseId={courseId} studentId={studentId} />} />
           <Route path="/dashboard" element={<Dashboard courseId={courseId} studentId={studentId} />} />
           <Route path="/flashcards" element={<Gated courseId={courseId} need="practice" title="Flashcards" what="Flashcards"><Flashcards courseId={courseId} studentId={studentId} /></Gated>} />
-          <Route path="/review" element={<Gated courseId={courseId} need="map" title="Review topics" what="Topic review"><TaxonomyReview courseId={courseId} /></Gated>} />
-          <Route path="/evaluation" element={<Gated courseId={courseId} need="chat" title="Evaluate the tutor" what="Evaluating the tutor"><Evaluation courseId={courseId} reviewer={user.display_name} /></Gated>} />
           <Route path="/map" element={<CourseMap courseId={courseId} studentId={studentId ?? undefined} />} />
           <Route path="/login" element={<AfterSignIn />} />
           <Route path="/register" element={<AfterSignIn />} />

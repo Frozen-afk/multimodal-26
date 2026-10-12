@@ -451,6 +451,34 @@ def _lesson(judged: list[Judged], cites: dict[int, Citation], repaired: set[str]
     return Lesson(sections=sections, repair_run_id=repair_run_id)
 
 
+# Brief and detailed answers (POST /chat `response_mode`). The rules go to the model with the question; a brief lesson
+# is then cut to BRIEF_PARTS by code, so it stays an overview even when the model writes more.
+MODE_RULES = {
+    "brief": ("Brief = an overview for a student who wants the gist quickly. Use only these parts: direct_answer (the core "
+              "idea in two or three short sentences), core_explanation (at most three key ideas, one sentence each), at most "
+              "one short example or one formula when the idea cannot be understood without it, and at most one "
+              "next_topics item. Leave every other part empty: no derivations, no figure walkthroughs, no comparisons, "
+              "limitations or common confusions."),
+    "deep": ("Detailed = a complete lesson for a student who wants to understand the topic fully. Use every part the "
+             "passages and figures support, in reading order: the direct answer; intuition (an everyday picture or "
+             "analogy); core_explanation from first principles, defining every term; working_steps for any procedure, "
+             "algorithm or derivation, one step per point; at least one fully worked example, with numbers when the "
+             "material allows; every relevant formula with all its symbols; a diagram walkthrough when a listed figure "
+             "fits; comparisons with neighbouring ideas; limitations; common confusions; exam_summary; next_topics. "
+             "Explain every step in full and do not shorten."),
+}
+BRIEF_PARTS = {"direct_answer": 3, "prerequisite_bridge": 1, "core_explanation": 3, "examples": 1, "equations": 1,
+               "next_topics": 1}
+BRIEF_CLAIMS = 5                                       # strict (course-only) chat: claims of a brief answer
+
+
+def fit_mode(lesson: DraftLesson, response_mode: str) -> DraftLesson:
+    """A brief lesson keeps only BRIEF_PARTS, each cut to its count; a detailed lesson is kept whole."""
+    if response_mode != "brief":
+        return lesson
+    return lesson.model_copy(update={part: getattr(lesson, part)[:BRIEF_PARTS.get(part, 0)] for part in SECTIONS})
+
+
 def answer(conn: psycopg.Connection, models: Models, settings: Settings, question: str, retrieval: Retrieval,
            history: list[tuple[str, str]] | None = None, *, learner_context: str = "(not supplied)",
            response_mode: str = "deep") -> Answer:
@@ -468,6 +496,8 @@ def answer(conn: psycopg.Connection, models: Models, settings: Settings, questio
         gen = models.complete("gen", "answer", {
             "question": question, "passages": passages, "history": hist,
             "outside_rule": _outside_rule(settings.allow_outside_knowledge)}, DraftAnswer)
+        if response_mode == "brief":
+            gen.output.claims = gen.output.claims[:BRIEF_CLAIMS]
         judged = [Judged(i, c.text, c.kind, [u for u in dict.fromkeys(c.citation_ids) if u in allowed] if c.kind == "source" else [],
                          section=" ".join(c.section.split())[:SECTION_CHARS]) for i, c in enumerate(gen.output.claims)]
     else:
@@ -475,8 +505,8 @@ def answer(conn: psycopg.Connection, models: Models, settings: Settings, questio
         gen = models.complete("gen", "tutor_answer", {
             "question": question, "passages": passages if grounded else "(none)", "history": hist,
             "policy": POLICY[cat], "figures": _figure_list(figures), "learner_context": learner_context,
-            "response_mode": response_mode}, DraftLesson)
-        judged = _flatten(models, gen.output, grounded, allowed, figures)
+            "response_mode": response_mode, "mode_rules": MODE_RULES.get(response_mode, MODE_RULES["deep"])}, DraftLesson)
+        judged = _flatten(models, fit_mode(gen.output, response_mode), grounded, allowed, figures)
         texts.update({u: t for f in figures.values() for u, t in f["context"]})
     to_verify = []
     for j in judged:

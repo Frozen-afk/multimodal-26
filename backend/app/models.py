@@ -515,7 +515,7 @@ class ChatTurn(BaseModel):
 
 VisualType = Literal[
     "labelled_diagram", "flowchart", "state_diagram", "comparison_table", "timeline", "plot", "truth_table", "graph",
-    "slider_demo", "step_simulation", "toggle_comparison", "expandable", "source_figure"]
+    "slider_demo", "step_simulation", "toggle_comparison", "expandable", "source_figure", "point_animation"]
 
 
 class _Closed(BaseModel):
@@ -536,6 +536,26 @@ class VEdge(_Closed):
     label: str = ""
 
 
+class VPoint(_Closed):
+    """point_animation: something drawn at (x, y). `point` = a data point coloured by its group, `center` = a group's
+    centre (a centroid, a mean, a prototype), `marker` = a moving position (the current parameter value, a ball rolling
+    down a curve). Centres and markers leave a trail as they move."""
+    id: str
+    x: float
+    y: float
+    group: int = 0                   # 0-5: colour; a point is linked to the centre of its group
+    kind: Literal["point", "center", "marker"] = "point"
+    label: str = ""
+
+
+class VMove(_Closed):
+    """point_animation: what changes in one step for one point (unset = unchanged)."""
+    id: str
+    x: float | None = None
+    y: float | None = None
+    group: int | None = None
+
+
 class VItem(_Closed):
     """A process step, timeline event, simulation step, compared variant or expandable section."""
     title: str
@@ -543,6 +563,8 @@ class VItem(_Closed):
     marker: str = ""                 # timeline: when
     highlight: list[str] = []        # step simulation: node ids active in this step
     claim_ids: list[int] = []
+    moves: list[VMove] = []          # point animation: the changes this step makes
+    links: bool = False              # point animation: draw each point's link to the centre of its group in this step
 
 
 class VTable(_Closed):
@@ -602,6 +624,7 @@ class DraftVisual(_Closed):
     axis: VAxis | None = None
     formulas: list[VFormula] = []
     step_ms: int = 1500
+    points: list[VPoint] = []        # point animation: the starting picture
 
 
 class VisualVerdict(BaseModel):
@@ -658,6 +681,20 @@ class VisualSpec(BaseModel):
     truth: VisualTruth | None = None
     formulas: list[VisualFormula] = []
     step_ms: int = 1500
+    points: list[VPoint] = []
+    scene: "VisualScene | None" = None   # point animation: the drawing area, computed by code over every step
+
+
+class VisualScene(BaseModel):
+    x_min: float
+    x_max: float
+    y_min: float
+    y_max: float
+    x_label: str = ""
+    y_label: str = ""
+
+
+VisualSpec.model_rebuild()
 
 
 class VisualOut(BaseModel):

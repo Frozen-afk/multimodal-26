@@ -42,7 +42,7 @@ def eq(latex, explanation="It says something.", kind="outside", symbols=(), mode
 def chat(api, st, message=Q, **kw):
     if "student_id" in kw:
         api.act_as(kw["student_id"])   # chat only reaches the caller's own learner profile
-    r = api.post("/chat", json={"course_id": st.cid, "message": message, **kw})
+    r = api.post("/chat", json={"course_id": st.cid, "message": message, "response_mode": "deep", **kw})
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -156,8 +156,36 @@ def test_parts_with_nothing_shown_are_left_out_and_empty_lessons_are_refused(api
     assert strict["lesson"] is None and strict["claims"][0]["section"] == "" and answer_row(conn, strict)["lesson"] is None
 
 
+def test_brief_is_a_short_overview_and_detailed_is_the_whole_lesson(api, bankc):
+    def build(p, f):
+        return {"direct_answer": [src(p), out("It is an optimisation method."), out("It moves step by step."), out("Fourth line.")],
+                "intuition": [out("Think of walking downhill in fog.")],
+                "core_explanation": [src(p, "Stepping against the gradient minimises the loss."), out("Each step is small."),
+                                     out("Many steps are needed."), out("The size of a step matters.")],
+                "working_steps": [out("Start somewhere."), out("Compute the slope.")],
+                "examples": [out("From 4, one step of 0.5 times 2 gives 3."), out("A second example.")],
+                "comparisons": [out("It differs from a closed-form solution.")],
+                "limitations": [out("It can stop at a local minimum.")],
+                "common_confusions": [out("It does not always find the lowest point.")],
+                "exam_summary": [out("Remember the update direction.")],
+                "next_topics": [out("Study the step size next."), out("Then momentum.")]}
+    brief = teach(api, bankc, build, response_mode="brief")
+    brief_call = calls(bankc, "DraftLesson")[-1]["user"]
+    deep = teach(api, bankc, build, Q + " In detail?", response_mode="deep")
+    deep_call = calls(bankc, "DraftLesson")[-1]["user"]
+    assert "Response mode: brief" in brief_call and "Brief = an overview" in brief_call
+    assert "Response mode: deep" in deep_call and "Detailed = a complete lesson" in deep_call
+    kept = {s["type"]: sum(len(b["claims"]) for b in s["blocks"]) for s in brief["lesson"]["sections"]}
+    assert set(kept) <= set(grounding.BRIEF_PARTS)
+    assert all(n <= grounding.BRIEF_PARTS[t] for t, n in kept.items())
+    assert len(brief["claims"]) <= sum(grounding.BRIEF_PARTS.values())
+    full = {s["type"] for s in deep["lesson"]["sections"]}
+    assert {"intuition", "working_steps", "comparisons", "limitations", "common_confusions", "exam_summary"} <= full
+    assert len(deep["claims"]) > 2 * len(brief["claims"])
+
+
 def test_tutor_prompt_teaches_beginners_and_sets_no_fixed_shape(bankc):
-    assert bankc.settings.prompt_versions["tutor_answer"] == 4
+    assert bankc.settings.prompt_versions["tutor_answer"] == 5
     system = bankc.models.registry.prompts["tutor_answer"][1].split("===USER===")[0]
     for rule in ("Every part is optional", "Never fill a part to make the lesson look complete", "Depth follows the question",
                  "A narrow question", "from first principles", "define every term before you use it", "No filler",

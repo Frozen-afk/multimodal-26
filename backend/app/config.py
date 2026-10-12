@@ -27,7 +27,8 @@ PROMPT_NAMES = (
     "repair_lesson", "repair_equation", "interactive_visual", "verify_visual",
 )
 # Pinned version per prompt unless PROMPT_VERSIONS says otherwise. A template edit is a new file and a bump here.
-DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 4, "blind_answer": 2, "gen_question": 2}
+DEFAULT_PROMPT_VERSIONS = {**dict.fromkeys(PROMPT_NAMES, 1), "tutor_answer": 5, "blind_answer": 2, "gen_question": 2,
+                           "interactive_visual": 2, "verify_visual": 2}
 # Where `node_modules/katex` lives: the frontend's own copy, so the server and the browser parse with one KaTeX.
 DEFAULT_KATEX_DIR = str(Path(__file__).resolve().parents[2] / "frontend")
 
@@ -40,8 +41,10 @@ WHISPER_SIZES = frozenset({
 
 # The oldest template of a prompt the code still works with. An older pin (an .env copied before the template changed)
 # is raised to this version at startup with a warning, instead of breaking practice: blind_answer v2 names the answer
-# format (multiple-select needs it), gen_question v2 makes stems name their source instead of "the provided text".
-MIN_PROMPT_VERSIONS = {"blind_answer": 2, "gen_question": 2}
+# format (multiple-select needs it), gen_question v2 makes stems name their source instead of "the provided text",
+# tutor_answer v5 gives brief and detailed answers their own rules, interactive_visual/verify_visual v2 add animations.
+MIN_PROMPT_VERSIONS = {"blind_answer": 2, "gen_question": 2, "tutor_answer": 5, "interactive_visual": 2,
+                       "verify_visual": 2}
 PROVISIONAL_WARNING = ("ALLOW_PROVISIONAL_THRESHOLDS=true: uncalibrated provisional thresholds may be used. "
                        "Results are not validated until every threshold is calibrated.")
 

@@ -10,7 +10,7 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.config import DEFAULT_PROMPT_VERSIONS
+from app.config import DEFAULT_PROMPT_VERSIONS, MIN_PROMPT_VERSIONS
 
 
 def upgrade(path: Path) -> bool:
@@ -26,7 +26,8 @@ def upgrade(path: Path) -> bool:
         pins = json.loads(raw)
         if not isinstance(pins, dict):
             raise ValueError("PROMPT_VERSIONS must be a JSON object")
-    updated = {**DEFAULT_PROMPT_VERSIONS, **pins, "tutor_answer": 4}
+    updated = {**DEFAULT_PROMPT_VERSIONS, **pins}
+    updated.update({n: max(updated[n], v) for n, v in MIN_PROMPT_VERSIONS.items()})   # oldest the code supports
     line = "PROMPT_VERSIONS=" + json.dumps(updated, separators=(",", ":"))
     if indexes and lines[indexes[0]] == line:
         return False

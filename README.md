@@ -231,7 +231,9 @@ labels are constructed, so a run on it is always `FINAL: NO`** (NEEDED G1, I1). 
 
 ### Live course evaluation (in the app) **[pending validation with real models]**
 
-The command above evaluates the bundled gold dataset. To evaluate the tutor on a course you uploaded, open **System evaluation** in the app:
+> The **Evaluate the tutor** and **Review topics** pages have been removed from the app's navigation. The evaluation API (`/courses/{id}/evaluation/*`), the taxonomy review API and `eval/live_report.py` are unchanged and can still be used directly.
+
+The command above evaluates the bundled gold dataset. To evaluate the tutor on a course you uploaded, use the evaluation API (the steps below were the in-app page):
 
 1. Upload the material and ask the tutor in **Study with a tutor** as usual.
 2. Create an evaluation session for the course. Add completed answers from the list, or ask more questions inside the session. The tutor is not rerun unless you press "Ask again".

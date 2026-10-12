@@ -42,11 +42,14 @@ from app.models import (
     VisualExpr,
     VisualFormula,
     VisualOut,
+    VisualScene,
     VisualSpec,
     VisualTruth,
     VisualVerdict,
     VItem,
+    VMove,
     VNode,
+    VPoint,
     VTable,
 )
 
@@ -80,8 +83,11 @@ SHAPES: dict[str, tuple[set[str], set[str]]] = {
     "toggle_comparison": ({"items"}, set()),
     "expandable": ({"items"}, set()),
     "source_figure": ({"figure", "nodes"}, set()),
+    "point_animation": ({"items", "points"}, {"axis", "series"}),
 }
-MIN_ITEMS = {"flowchart": 2, "timeline": 2, "step_simulation": 2, "toggle_comparison": 2, "expandable": 1}
+MIN_ITEMS = {"flowchart": 2, "timeline": 2, "step_simulation": 2, "toggle_comparison": 2, "expandable": 1,
+             "point_animation": 2}
+MAX_POINTS, MAX_GROUPS = 40, 6      # point animation
 MAX_VARIANTS = 4                    # toggle_comparison
 
 
@@ -286,6 +292,63 @@ def _formulas(draft: DraftVisual, checker: MathChecker) -> list[VisualFormula]:
             for t, x, err in zip(latex, explained, errors, strict=True)]
 
 
+def _points(draft: list[VPoint]) -> list[VPoint]:
+    if not 2 <= len(draft) <= MAX_POINTS:
+        raise VisualInvalid(f"an animation needs 2 to {MAX_POINTS} points")
+    seen: set[str] = set()
+    out = []
+    for pt in draft:
+        if not 0 <= pt.group < MAX_GROUPS:
+            raise VisualInvalid(f"a point group must be 0 to {MAX_GROUPS - 1}")
+        out.append(VPoint(id=_unique_id(pt.id, seen, "point"), x=_number(pt.x, "point x"), y=_number(pt.y, "point y"),
+                          group=pt.group, kind=pt.kind, label=clean(pt.label, 40, "point label", required=False)))
+    return out
+
+
+def _moves(draft: list[VMove], ids: set[str]) -> list[VMove]:
+    if len(draft) > MAX_POINTS:
+        raise VisualInvalid(f"a step moves more than {MAX_POINTS} points")
+    out = []
+    for m in draft:
+        if m.id not in ids:
+            raise VisualInvalid("a step moves a point that does not exist")
+        if m.group is not None and not 0 <= m.group < MAX_GROUPS:
+            raise VisualInvalid(f"a point group must be 0 to {MAX_GROUPS - 1}")
+        out.append(VMove(id=m.id, x=None if m.x is None else _number(m.x, "move x"),
+                         y=None if m.y is None else _number(m.y, "move y"), group=m.group))
+    return out
+
+
+def frames(points: list[VPoint], items: list[VItem]) -> list[dict[str, VPoint]]:
+    """The picture at each step: the starting points with the moves of steps 1..k applied (frame k is step k)."""
+    cur = {p.id: p for p in points}
+    out = []
+    for it in items:
+        for m in it.moves:
+            p = cur[m.id]
+            cur = {**cur, m.id: p.model_copy(update={k: v for k, v in (("x", m.x), ("y", m.y), ("group", m.group))
+                                                     if v is not None})}
+        out.append(cur)
+    return out
+
+
+def _scene(points: list[VPoint], items: list[VItem], axis: VisualAxis | None, draft_axis: VAxis | None) -> VisualScene:
+    """The drawing area: every position of every step (and the plotted curve), with a margin."""
+    xs = [p.x for p in points] + [p.x for f in frames(points, items) for p in f.values()]
+    ys = [p.y for p in points] + [p.y for f in frames(points, items) for p in f.values()]
+    if axis is not None:
+        xs += [axis.min, axis.max]
+        ys += [axis.y_min, axis.y_max]
+    elif draft_axis is not None and draft_axis.min < draft_axis.max:
+        xs += [_number(draft_axis.min, "axis minimum"), _number(draft_axis.max, "axis maximum")]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    dx, dy = (x1 - x0) or 1.0, (y1 - y0) or 1.0
+    labels = draft_axis or VAxis(min=0, max=1, x_label="", y_label="")
+    return VisualScene(x_min=x0 - 0.08 * dx, x_max=x1 + 0.08 * dx, y_min=y0 - 0.08 * dy, y_max=y1 + 0.08 * dy,
+                       x_label=clean(labels.x_label, 40, "axis label", required=False),
+                       y_label=clean(labels.y_label, 40, "axis label", required=False))
+
+
 def build(draft: DraftVisual, usable: dict[int, str], figures: set[int], checker: MathChecker) -> VisualSpec:
     """A validated spec from model output, or VisualInvalid. `usable`: index of each shown claim the visual may rest
     on -> 'source' | 'outside'. `figures`: trusted course figure units of the answer. `figure` is attached by the caller."""
@@ -321,18 +384,25 @@ def build(draft: DraftVisual, usable: dict[int, str], figures: set[int], checker
             raise VisualInvalid(f"{kind} needs at least one edge")
 
     items: list[VItem] = []
+    points: list[VPoint] = []
     if "items" in required:
         most = MAX_VARIANTS if kind == "toggle_comparison" else MAX_ITEMS
         if not MIN_ITEMS[kind] <= len(draft.items) <= most:
             raise VisualInvalid(f"{kind} needs {MIN_ITEMS[kind]} to {most} items")
         known = {n.id for n in nodes}
+        points = _points(draft.points) if kind == "point_animation" else []
+        point_ids = {pt.id for pt in points}
         for it in draft.items:
             if kind == "step_simulation" and not set(it.highlight) <= known:
                 raise VisualInvalid("a step highlights a node that does not exist")
             items.append(VItem(title=clean(it.title, LABEL_CHARS, "item title"), text=clean(it.text, TEXT_CHARS, "item text"),
                                marker=clean(it.marker, 40, "item marker", required=False) if kind == "timeline" else "",
                                highlight=list(dict.fromkeys(it.highlight)) if kind == "step_simulation" else [],
-                               claim_ids=claims(it.claim_ids)))
+                               claim_ids=claims(it.claim_ids),
+                               moves=_moves(it.moves, point_ids) if kind == "point_animation" else [],
+                               links=bool(it.links) and kind == "point_animation"))
+        if kind == "point_animation" and not any(it.moves for it in items):
+            raise VisualInvalid("an animation needs at least one step that moves or regroups a point")
 
     table = None
     if "table" in required:
@@ -367,6 +437,8 @@ def build(draft: DraftVisual, usable: dict[int, str], figures: set[int], checker
         series = _exprs(draft.series, names | {"x"}, "series")
         axis = _axis(draft.axis, series, controls)
 
+    scene = _scene(points, items, axis, draft.axis) if kind == "point_animation" else None
+
     if "figure" in required and draft.figure_unit_id not in figures:
         raise VisualInvalid("the figure is not a trusted course figure of this answer")
     if not used:
@@ -377,7 +449,7 @@ def build(draft: DraftVisual, usable: dict[int, str], figures: set[int], checker
         claim_ids=list(used), source_claims=[i for i in used if usable[i] == "source"],
         enrichment_claims=[i for i in used if usable[i] == "outside"], nodes=nodes, edges=edges, items=items, table=table,
         controls=controls, series=series, outputs=outputs, axis=axis, truth=truth, formulas=_formulas(draft, checker),
-        step_ms=min(max(draft.step_ms, STEP_MS[0]), STEP_MS[1]))
+        step_ms=min(max(draft.step_ms, STEP_MS[0]), STEP_MS[1]), points=points, scene=scene)
     if len(spec.model_dump_json()) > MAX_SPEC_BYTES:
         raise VisualInvalid(f"the visual is larger than {MAX_SPEC_BYTES} bytes")
     return spec
@@ -403,6 +475,14 @@ def as_text(spec: VisualSpec) -> str:
     if spec.truth:
         lines += [" ".join([*spec.truth.inputs, *spec.truth.outputs]), *(" ".join(map(str, r)) for r in spec.truth.rows)]
     lines += [f"Formula {f.latex or '(not shown)'}: {f.explanation}" for f in spec.formulas]
+    if spec.points:
+        lines.append("Illustrative example data (made-up positions that show the process, not course facts):")
+        lines += [f"Start: {p.kind} {p.label or p.id} in group {p.group} at ({p.x:g}, {p.y:g})" for p in spec.points]
+        for i, it in enumerate(spec.items, 1):
+            moves = [f"{m.id}" + (f" to ({m.x:g}, {m.y:g})" if m.x is not None or m.y is not None else "")
+                     + (f" into group {m.group}" if m.group is not None else "") for m in it.moves]
+            lines.append(f"Step {i} changes: {'; '.join(moves) or 'nothing'}"
+                         + (" (each point linked to the centre of its group)" if it.links else ""))
     return "\n".join(lines)
 
 
@@ -531,6 +611,15 @@ def examples() -> dict[str, DraftVisual]:
         "step_simulation": {"items": items, "nodes": nodes, "edges": edges, "step_ms": 99999},
         "toggle_comparison": {"items": items}, "expandable": {"items": items},
         "source_figure": {"figure_unit_id": 7, "nodes": nodes},
+        "point_animation": {
+            "points": [{"id": "p1", "x": 1, "y": 1}, {"id": "p2", "x": 2, "y": 1.5}, {"id": "p3", "x": 8, "y": 7},
+                       {"id": "p4", "x": 9, "y": 8}, {"id": "c0", "x": 4, "y": 4, "kind": "center", "label": "Centre A"},
+                       {"id": "c1", "x": 6, "y": 5, "group": 1, "kind": "center", "label": "Centre B"}],
+            "items": [{"title": "Start", "text": "Two centres are placed.", "claim_ids": [0]},
+                      {"title": "Assign", "text": "Each point joins the nearest centre.", "links": True, "claim_ids": [0],
+                       "moves": [{"id": "p3", "group": 1}, {"id": "p4", "group": 1}]},
+                      {"title": "Update", "text": "Each centre moves to the mean of its points.", "links": True,
+                       "claim_ids": [1], "moves": [{"id": "c0", "x": 1.5, "y": 1.25}, {"id": "c1", "x": 8.5, "y": 7.5}]}]},
     }
     return {kind: DraftVisual.model_validate({**base, "type": kind, **extra}) for kind, extra in parts.items()}
 
@@ -567,6 +656,13 @@ def demo() -> None:
     bad("source_figure", "an unlisted figure", figure_unit_id=8)
     bad("timeline", "too many items", items=[VItem(title="t", text="x")] * (MAX_ITEMS + 1))
     bad("comparison_table", "a ragged table", table=VTable(columns=["a", "b"], rows=[["only one"]]))
+    pa = good["point_animation"]
+    bad("point_animation", "a move of an unknown point",
+        items=[*pa.items[:2], pa.items[2].model_copy(update={"moves": [VMove(id="zz", x=1, y=1)]})])
+    bad("point_animation", "nothing that moves", items=[it.model_copy(update={"moves": []}) for it in pa.items])
+    bad("point_animation", "a group out of range", points=[*pa.points[:-1], pa.points[-1].model_copy(update={"group": 9})])
+    spec = build(pa, usable, set(), checker)
+    assert [f["p3"].group for f in frames(spec.points, spec.items)] == [0, 1, 1] and spec.scene.x_min < 1 < 9 < spec.scene.x_max
     for raw in ({"decision": "interactive", "type": "iframe"}, {"decision": "interactive", "type": "plot", "onclick": "x"}):
         try:
             DraftVisual.model_validate(raw)

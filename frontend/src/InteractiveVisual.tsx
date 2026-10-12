@@ -2,7 +2,9 @@ import { Component, useEffect, useId, useState, type ReactNode } from "react";
 import { checked } from "./answerView";
 import type { Answer, Citation } from "./api";
 import { Chip, Diagram, mathHtml } from "./Lesson";
-import { evalAst, fmt, safeText, validateVisual, type VControl, type VEdge, type VisualSpec, type VisualType, type VNode } from "./visualSpec";
+import {
+  animationFrames, evalAst, fmt, safeText, validateVisual, type VControl, type VEdge, type VisualSpec, type VisualType, type VNode,
+} from "./visualSpec";
 
 // The fixed renderer of interactive visuals (SPEC §8.3). A validated spec is mapped to one of the components below and
 // to nothing else: model output is only ever data for them. Every string is rendered as a React text node, styling is
@@ -22,43 +24,126 @@ class Boundary extends Component<{ fallback: ReactNode; children: ReactNode }, {
 
 const W = 400, H = 280;
 
-/** Nodes on an ellipse, edges as lines. The picture is described by `alt`; the buttons beside it carry the detail. */
+/** Two lines of at most `width` characters (the second one cut with an ellipsis): a label is never reduced to a stub. */
+function wrapLabel(label: string, width = 16): string[] {
+  const words = label.split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let cur = "";
+  for (const w of words) {
+    if (!cur) cur = w;
+    else if ((cur + " " + w).length <= width) cur += " " + w;
+    else { lines.push(cur); cur = w; }
+  }
+  if (cur) lines.push(cur);
+  const out = lines.slice(0, 2);
+  if (lines.length > 2 || out.some((l) => l.length > width)) {
+    const last = out.length - 1;
+    out[last] = (lines.length > 2 ? out[last] + " " + lines[2] : out[last]).slice(0, width - 1) + "…";
+    out[0] = out[0].length > width ? out[0].slice(0, width - 1) + "…" : out[0];
+  }
+  return out;
+}
+
+/** Where each node goes. A directed graph whose edges allow it is drawn in layers, left to right (a process reads in
+ *  order); anything else (a cycle, an undirected graph) on a ring. */
+function layout(nodes: VNode[], edges: VEdge[], directed: boolean): Map<string, { x: number; y: number }> {
+  const level = new Map(nodes.map((n) => [n.id, 0]));
+  let layered = directed && edges.length > 0;
+  if (layered) {
+    // longest path from a source; more passes than nodes means a cycle: fall back to the ring
+    for (let pass = 0, changed = true; changed; pass++) {
+      if (pass > nodes.length) { layered = false; break; }
+      changed = false;
+      for (const e of edges) {
+        if (e.source === e.target) continue;
+        const want = level.get(e.source)! + 1;
+        if (want > level.get(e.target)!) { level.set(e.target, want); changed = true; }
+      }
+    }
+  }
+  if (layered) {
+    const cols = Math.max(...level.values()) + 1;
+    const byCol = new Map<number, string[]>();
+    for (const n of nodes) byCol.set(level.get(n.id)!, [...(byCol.get(level.get(n.id)!) ?? []), n.id]);
+    return new Map(nodes.map((n) => {
+      const c = level.get(n.id)!, col = byCol.get(c)!, r = col.indexOf(n.id);
+      return [n.id, { x: cols === 1 ? W / 2 : 62 + ((W - 124) * c) / (cols - 1), y: (H * (r + 1)) / (col.length + 1) }];
+    }));
+  }
+  return new Map(nodes.map((n, i) => {
+    const t = (2 * Math.PI * i) / nodes.length - Math.PI / 2;
+    return [n.id, { x: W / 2 + 140 * Math.cos(t), y: H / 2 + 95 * Math.sin(t) }];
+  }));
+}
+
+/** The parts as labelled boxes, edges as lines. Active parts are filled and the others dimmed; an edge between two
+ *  active parts flows. The picture is described by `alt`; the buttons beside it carry the detail. */
 function GraphSvg({ nodes, edges, directed, active, alt }: { nodes: VNode[]; edges: VEdge[]; directed: boolean; active: Set<string>; alt: string }) {
   const arrow = useId();
-  // ponytail: a fixed ring layout; edges may cross and two edges between the same pair overlap. Use a layered layout
-  // (or the installed cytoscape) if real answers produce graphs this cannot show.
-  const at = new Map(nodes.map((n, i) => {
-    const t = (2 * Math.PI * i) / nodes.length - Math.PI / 2;
-    return [n.id, { x: W / 2 + 145 * Math.cos(t), y: H / 2 + 100 * Math.sin(t) }];
-  }));
+  const at = layout(nodes, edges, directed);
+  const box = (n: VNode) => { const lines = wrapLabel(n.label); return { lines, w: Math.max(...lines.map((l) => l.length)) * 6.6 + 18, h: lines.length * 14 + 12 }; };
+  const sizes = new Map(nodes.map((n) => [n.id, box(n)]));
+  const someActive = nodes.some((n) => active.has(n.id));
   return (
-    <svg className="vgraph" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={alt}>
+    <svg className={`vgraph${someActive ? " has-active" : ""}`} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={alt}>
       <defs><marker id={arrow} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" /></marker></defs>
       {edges.map((e, i) => {
         const a = at.get(e.source)!, b = at.get(e.target)!;
-        const on = active.has(e.source) && active.has(e.target);
+        const on = active.has(e.source) || active.has(e.target);
         if (e.source === e.target) {
-          return <g key={i} className={on ? "on" : ""}><circle className="loop" cx={a.x} cy={a.y - 26} r={13} /><text x={a.x} y={a.y - 44}>{e.label}</text></g>;
+          return <g key={i} className={on ? "edge on" : "edge"}><circle className="loop" cx={a.x} cy={a.y - 30} r={13} /><text x={a.x} y={a.y - 48}>{e.label}</text></g>;
         }
+        const sa = sizes.get(e.source)!, sb = sizes.get(e.target)!;
         const d = Math.hypot(b.x - a.x, b.y - a.y) || 1, ux = (b.x - a.x) / d, uy = (b.y - a.y) / d;
+        // leave each box along the line: the distance to the box edge in that direction
+        const out = (s: { w: number; h: number }) => Math.min(Math.abs(s.w / 2 / (ux || 1e-9)), Math.abs(s.h / 2 / (uy || 1e-9))) + 3;
         return (
-          <g key={i} className={on ? "on" : ""}>
-            <line x1={a.x + ux * 24} y1={a.y + uy * 24} x2={b.x - ux * 26} y2={b.y - uy * 26} markerEnd={directed ? `url(#${arrow})` : undefined} />
-            <text x={(a.x + b.x) / 2 + uy * 10} y={(a.y + b.y) / 2 - ux * 10}>{e.label}</text>
+          <g key={i} className={on ? "edge on" : "edge"}>
+            <line x1={a.x + ux * out(sa)} y1={a.y + uy * out(sa)} x2={b.x - ux * (out(sb) + 2)} y2={b.y - uy * (out(sb) + 2)}
+                  markerEnd={directed ? `url(#${arrow})` : undefined} />
+            {e.label && <text x={(a.x + b.x) / 2 + uy * 10} y={(a.y + b.y) / 2 - ux * 10}>{e.label}</text>}
           </g>
         );
       })}
       {nodes.map((n) => {
-        const p = at.get(n.id)!;
+        const p = at.get(n.id)!, { lines, w, h } = sizes.get(n.id)!;
         return (
-          <g key={n.id} className={active.has(n.id) ? "node on" : "node"}>
-            <circle cx={p.x} cy={p.y} r={22} />
-            <text x={p.x} y={p.y + 4}>{n.label.length > 9 ? `${n.label.slice(0, 8)}…` : n.label}</text>
+          <g key={n.id} className={active.has(n.id) ? "node on" : "node"} style={{ transform: `translate(${p.x}px, ${p.y}px)` }}>
+            <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={8} />
+            {lines.map((l, k) => <text key={k} x={0} y={(k - (lines.length - 1) / 2) * 14 + 4}>{l}</text>)}
+            <title>{n.label}</title>
           </g>
         );
       })}
     </svg>
   );
+}
+
+/** True when the reader asked the system for less motion: animations then wait for Play. */
+const reducedMotion = (): boolean => typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+/** Step through `count` steps; plays once by itself (unless the reader prefers less motion), then on request. */
+function usePlayer(count: number, stepMs: number) {
+  const [i, setI] = useState(0);
+  const [playing, setPlaying] = useState(() => !reducedMotion());
+  const last = count - 1;
+  useEffect(() => {
+    if (!playing) return;
+    if (i >= last) { setPlaying(false); return; }
+    const timer = setTimeout(() => setI((n) => Math.min(last, n + 1)), stepMs);
+    return () => clearTimeout(timer);
+  }, [playing, i, last, stepMs]);
+  const controls = (
+    <div className="vrow vplayer" role="group" aria-label="Animation controls">
+      <button onClick={() => { setPlaying(false); setI(Math.max(0, i - 1)); }} disabled={i === 0}>Previous</button>
+      <button className="primary" onClick={() => { if (i >= last) setI(0); setPlaying(!playing || i >= last); }} aria-pressed={playing}>
+        {playing ? "Pause" : i >= last ? "Replay" : "Play"}
+      </button>
+      <button onClick={() => { setPlaying(false); setI(Math.min(last, i + 1)); }} disabled={i === last}>Next</button>
+      <span className="vdots" aria-hidden="true">{Array.from({ length: count }, (_, k) => <i key={k} className={k === i ? "on" : k < i ? "done" : ""} />)}</span>
+    </div>
+  );
+  return { i, controls };
 }
 
 /** labelled_diagram, state_diagram, graph: pick a part to read what it does and what it connects to. In a state
@@ -214,32 +299,85 @@ function TruthView({ v }: Body) {
   );
 }
 
-/** step_simulation: steps played one after another, only on the learner's request, and steppable by hand. */
+/** step_simulation: steps played one after another (once by itself, then on request), steppable by hand; the parts
+ *  active in a step light up and the links between them flow. */
 function SimView({ v, prov }: Body) {
-  const [i, setI] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const last = v.items.length - 1;
-  useEffect(() => {
-    if (!playing) return;
-    if (i >= last) { setPlaying(false); return; }
-    const timer = setTimeout(() => setI((n) => Math.min(last, n + 1)), v.step_ms);
-    return () => clearTimeout(timer);
-  }, [playing, i, last, v.step_ms]);
+  const { i, controls } = usePlayer(v.items.length, v.step_ms);
   const step = v.items[i];
   return (
     <div className="vsplit">
       {v.nodes.length > 0 && <GraphSvg nodes={v.nodes} edges={v.edges} directed active={new Set(step.highlight)} alt={v.alt} />}
       <div className="vside">
-        <div className="vrow" role="group" aria-label="Simulation controls">
-          <button onClick={() => { setPlaying(false); setI(Math.max(0, i - 1)); }} disabled={i === 0}>Previous</button>
-          <button onClick={() => { if (i >= last) setI(0); setPlaying(!playing); }} aria-pressed={playing}>{playing ? "Pause" : "Play"}</button>
-          <button onClick={() => { setPlaying(false); setI(Math.min(last, i + 1)); }} disabled={i === last}>Next</button>
-        </div>
-        <div aria-live="polite">
+        {controls}
+        <div aria-live="polite" key={i} className="vstep">
           <p className="muted">Step {i + 1} of {v.items.length}</p>
           <p><strong>{step.title}</strong>: {step.text}</p>
           {prov(step.claim_ids)}
         </div>
+      </div>
+    </div>
+  );
+}
+
+const SX = 34, SY = 10, SW = W - SX - 10, SH = H - SY - 34;
+
+/** point_animation: the data itself moving. Points take their group's colour, centres (diamonds) and markers (rings)
+ *  slide to their new place leaving a dashed trail, and a step with links draws each point's line to its centre.
+ *  Positions are illustrative example data; the step texts carry the claims. */
+function PointAnimView({ v, prov }: Body) {
+  const sc = v.scene!;
+  const frames = animationFrames(v.points ?? [], v.items);
+  const { i, controls } = usePlayer(v.items.length, v.step_ms);
+  const frame = frames[i];
+  const px = (x: number) => SX + ((x - sc.x_min) / (sc.x_max - sc.x_min)) * SW;
+  const py = (y: number) => SY + SH - ((y - sc.y_min) / (sc.y_max - sc.y_min)) * SH;
+  const ax = v.axis;
+  const curves = ax == null ? [] : v.series.map((s) => {
+    let d = "", pen = false;
+    for (let k = 0; k <= 120; k++) {
+      const x = ax.min + ((ax.max - ax.min) * k) / 120, y = evalAst(s.ast, { x });
+      if (!Number.isFinite(y) || y < sc.y_min || y > sc.y_max) { pen = false; continue; }
+      d += `${pen ? "L" : "M"}${px(x).toFixed(1)} ${py(y).toFixed(1)}`;
+      pen = true;
+    }
+    return d;
+  });
+  const pts = [...frame.values()];
+  const centers = new Map(pts.filter((p) => p.kind === "center").map((p) => [p.group, p]));
+  const trails = pts.filter((p) => p.kind !== "point").map((p) => ({
+    id: p.id, group: p.group,
+    path: [(v.points ?? []).find((q) => q.id === p.id)!, ...frames.slice(0, i + 1).map((f) => f.get(p.id)!)]
+      .map((q) => `${px(q.x).toFixed(1)},${py(q.y).toFixed(1)}`).join(" "),
+  }));
+  const step = v.items[i];
+  return (
+    <div className="vsplit">
+      <svg className="vanim" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={v.alt}>
+        <rect className="frame" x={SX} y={SY} width={SW} height={SH} />
+        {sc.x_label && <text className="mid axis" x={SX + SW / 2} y={H - 8}>{sc.x_label}</text>}
+        {sc.y_label && <text className="mid axis" x={12} y={SY + SH / 2} transform={`rotate(-90 12 ${SY + SH / 2})`}>{sc.y_label}</text>}
+        {curves.map((d, k) => <path key={k} className="curve" d={d} />)}
+        {step.links && pts.filter((p) => p.kind === "point" && centers.has(p.group)).map((p) => {
+          const c = centers.get(p.group)!;
+          return <line key={`l${p.id}`} className={`link g${p.group}`} x1={px(p.x)} y1={py(p.y)} x2={px(c.x)} y2={py(c.y)} />;
+        })}
+        {trails.map((t) => <polyline key={`t${t.id}`} className={`trail g${t.group}`} points={t.path} />)}
+        {pts.map((p) => (
+          <g key={p.id} className={`dot ${p.kind} g${p.group}`} style={{ transform: `translate(${px(p.x)}px, ${py(p.y)}px)` }}>
+            {p.kind === "center" ? <rect x={-8} y={-8} width={16} height={16} transform="rotate(45)" />
+              : p.kind === "marker" ? <circle r={8} /> : <circle r={5.5} />}
+            {p.label && <text x={0} y={-13}>{p.label}</text>}
+          </g>
+        ))}
+      </svg>
+      <div className="vside">
+        {controls}
+        <div aria-live="polite" key={i} className="vstep">
+          <p className="muted">Step {i + 1} of {v.items.length}</p>
+          <p><strong>{step.title}</strong>: {step.text}</p>
+          {prov(step.claim_ids)}
+        </div>
+        <p className="hint">The positions are a small made-up example that shows how the process behaves.</p>
       </div>
     </div>
   );
@@ -282,7 +420,7 @@ function FigureView({ v, prov, onOpen }: Body) {
 const VIEWS: Record<VisualType, (p: Body) => ReactNode> = {
   labelled_diagram: GraphView, state_diagram: GraphView, graph: GraphView, flowchart: StepsView, timeline: StepsView,
   comparison_table: TableView, plot: ParamView, slider_demo: ParamView, truth_table: TruthView, step_simulation: SimView,
-  toggle_comparison: ToggleView, expandable: ExpandView, source_figure: FigureView,
+  toggle_comparison: ToggleView, expandable: ExpandView, source_figure: FigureView, point_animation: PointAnimView,
 };
 
 /** One interactive visual of an answer. `raw` is whatever the API returned; it is validated here before use. Invalid:

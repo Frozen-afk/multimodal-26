@@ -20,7 +20,7 @@ EQUATION = "$$\\theta \\leftarrow \\theta - \\eta \\nabla L$$"
 def chat(api, bankc, message, **kw):
     if "student_id" in kw:
         api.act_as(kw["student_id"])   # chat only reaches the caller's own learner profile
-    r = api.post("/chat", json={"course_id": bankc.cid, "message": message, **kw})
+    r = api.post("/chat", json={"course_id": bankc.cid, "message": message, "response_mode": "deep", **kw})
     assert r.status_code == 200, r.text
     return r.json()
 

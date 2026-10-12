@@ -12,6 +12,6 @@ def test_upgrades_old_prompt_pin_without_changing_models_or_secrets(tmp_path):
     lines = env.read_text().splitlines()
     assert secret_line in lines and "GEN__NAME=installed-model" in lines
     pins = json.loads(next(line.split("=", 1)[1] for line in lines if line.startswith("PROMPT_VERSIONS=")))
-    assert pins["tutor_answer"] == 4 and pins["interactive_visual"] == 1
+    assert pins["tutor_answer"] == 5 and pins["interactive_visual"] == 2
     assert list(tmp_path.glob(".env.before-tutor-v4-*"))
     assert not upgrade(env)
