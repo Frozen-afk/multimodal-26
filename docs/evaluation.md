@@ -130,10 +130,14 @@ is exactly the smoke30 one; any other distribution is refused.
 **Drafting** (`draft`). Questions are requested per category, five at a time. Each candidate is checked alone, so a bad candidate does not
 discard the good ones of the same reply. A candidate is rejected when: its question equals an accepted or rejected question after
 case-insensitive whitespace normalisation; a unit id is not in the evidence it was shown; the question, reference answer or unit ids are
-malformed (also an off-material candidate that cites a unit, or a covered one that cites none); its `type` is not the requested category
-(also a numerical candidate with no digit); a multi-source candidate lacks useful evidence from two source files; a diagram candidate
-cites no figure unit. Only the missing slots of the category are requested again, with a new seed, other evidence units and the accepted
-and rejected questions of that category listed in the prompt. A reply that cannot be parsed counts as one attempt. A category may use
+malformed (also an off-material candidate that cites a unit, or a covered one that cites none); its `type` is not the requested category;
+a numerical candidate has no digit or no useful evidence in its cited units; a multi-source candidate lacks useful evidence from two
+source files; a diagram candidate cites no figure unit. The prompt states the `DraftCase` JSON Schema and the type of each field
+(`reference_answer` is a string also for a number; `unit_ids` is an array of integers). A rejection reason never contains question,
+answer or course text: a malformed candidate reports its field names and the path and Pydantic error type of each failure, e.g.
+`malformed reference (fields: question, reference_answer, type, unit_ids; reference_answer: string_type)`. Only the missing slots of
+the category are requested again, with a new seed, other evidence units, the accepted and rejected questions of that category and the
+rejection reasons so far listed in the prompt. Each rejection is also logged (logger `course_benchmark`). A reply that cannot be parsed counts as one attempt. A category may use
 `ceil(count / 5) + 3` calls. When that is used up the draft stops with `DraftExhausted`: category, missing count, attempts and the
 count of each rejection reason. Nothing is written and the distribution is never reduced. Every category needs evidence (a figure unit
 for diagram, two source files for multi-source) before the first model call. Drafted questions and reference answers stay

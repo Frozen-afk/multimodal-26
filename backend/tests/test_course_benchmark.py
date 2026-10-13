@@ -13,6 +13,7 @@ from course_benchmark import (
     PROFILES,
     DraftBatch,
     DraftExhausted,
+    check_candidate,
     complete_review,
     draft,
     finality,
@@ -194,6 +195,97 @@ def test_draft_exhaustion_reports_category_missing_attempts_and_reasons(monkeypa
     assert error.value.rejections == {"duplicate question": 24}
     assert "direct" in str(error.value) and "never reduced" in str(error.value)
     assert len(calls) == 5                                         # bounded; no later category was drafted
+
+
+SECRET = "zebra quokka"   # stands for candidate content; the unit text and the valid candidates all say "gradient"
+MALFORMED = "malformed reference (fields: question, reference_answer, type, unit_ids; "
+
+
+def leaks(text):
+    return [word for word in (SECRET, "gradient") if word in text.casefold()]
+
+
+def test_candidate_check_accepts_a_valid_numerical_case_and_explains_each_rejection_without_content():
+    unit_of = {u["id"]: u for u in course_units()}
+    good = candidate("numerical", 0, unit_of)
+    item, reason = check_candidate(good, "numerical", unit_of, set())
+    assert reason == "" and (item.question, item.unit_ids) == (good["question"], good["unit_ids"])
+    renamed = {k: v for k, v in good.items() if k != "reference_answer"} | {"answer": SECRET, f"{SECRET} key": SECRET}
+    reasons = {name: check_candidate(raw, "numerical", unit_of, set())[1] for name, raw in {
+        "number": {**good, "reference_answer": 0.1},
+        "object": {**good, "reference_answer": {"formula": SECRET, "value": 0.1}},
+        "prefixed": {**good, "unit_ids": [1, "U2"]},
+        "scalar": {**good, "unit_ids": 1},
+        "null": {**good, "question": None},
+        "renamed": renamed,
+        "unknown": {**good, "unit_ids": [1, 999]},
+        "no units": {**good, "unit_ids": []},
+        "no number": {**good, "question": "Which quantity changes here?", "reference_answer": "The training loss."},
+        "unsupported": {**good, "question": f"What is the {SECRET} rate?", "reference_answer": f"The {SECRET} rate is 7."},
+    }.items()}
+    assert reasons == {
+        "number": MALFORMED + "reference_answer: string_type)",
+        "object": MALFORMED + "reference_answer: string_type)",
+        "prefixed": MALFORMED + "unit_ids.1: int_parsing)",
+        "scalar": MALFORMED + "unit_ids: list_type)",
+        "null": MALFORMED + "question: string_type)",
+        "renamed": "malformed reference (fields: <other>, answer, question, type, unit_ids; reference_answer: missing)",
+        "unknown": "invalid unit id (unit_ids not in the supplied evidence: [999])",
+        "no units": "malformed reference (unit_ids: empty)",
+        "no number": "numerical question without a number",
+        "unsupported": "numerical question without useful evidence in the cited units",
+    }
+    assert not leaks(" ".join(reasons.values()))
+
+
+def test_numerical_draft_keeps_valid_candidates_and_retries_the_missing_slots_with_sanitized_reasons(
+        monkeypatch, make_settings, caplog):
+    counter = iter(range(10_000))
+
+    def reply(kind, needed, unit_of, call):
+        good = [candidate(kind, next(counter), unit_of) for _ in range(needed)]
+        if kind != "numerical" or needed < 4:
+            return good
+        return [good[0], {**good[1], "reference_answer": 0.1}, {**good[2], "unit_ids": ["U1"]},
+                {**good[3], "unit_ids": [999]}, good[0]]
+
+    calls = scripted(monkeypatch, reply)
+    rows = draft(models(make_settings), SOURCES, course_units())
+    numerical = [c for c in calls if c["kind"] == "numerical"]
+    assert [c["needed"] for c in numerical] == [4, 3]              # the count is not lowered; one slot was kept
+    assert numerical[0]["seed"] != numerical[1]["seed"]
+    assert [r["type"] for r in rows].count("numerical") == 4
+    assert "variant numerical" in numerical[1]["prompt"].split("Rejected questions")[0].split("Accepted questions")[1]
+    feedback = numerical[1]["prompt"].split("Rejection reasons")[1].split("Evidence:")[0]
+    expected = [MALFORMED + "reference_answer: string_type)", MALFORMED + "unit_ids.0: int_parsing)",
+                "invalid unit id (unit_ids not in the supplied evidence: [999])", "duplicate question"]
+    assert all(reason in feedback for reason in expected) and not leaks(feedback)
+    assert all(reason in caplog.text for reason in expected) and not leaks(caplog.text)
+    assert '"unit_ids"' in numerical[0]["prompt"] and "array of integers" in numerical[0]["prompt"]
+
+
+def test_numerical_exhaustion_reports_the_missing_count_and_sanitized_reasons(monkeypatch, make_settings, caplog):
+    counter, kept = iter(range(10_000)), []
+
+    def reply(kind, needed, unit_of, call):
+        good = [candidate(kind, next(counter), unit_of) for _ in range(needed)]
+        if kind != "numerical":
+            return good
+        bad = [{**c, "reference_answer": {"formula": SECRET, "value": 0.1}} for c in good]
+        if kept:
+            return bad
+        kept.append(good[0])
+        return [good[0], *bad[1:]]
+
+    calls = scripted(monkeypatch, reply)
+    with pytest.raises(DraftExhausted) as error:
+        draft(models(make_settings), SOURCES, course_units())
+    reason = MALFORMED + "reference_answer: string_type)"
+    assert (error.value.category, error.value.missing, error.value.attempts) == ("numerical", 3, 4)
+    assert [c["needed"] for c in calls if c["kind"] == "numerical"] == [4, 3, 3, 3]   # the kept case is never asked again
+    assert error.value.rejections == {reason: 12}
+    assert "still misses 3" in str(error.value) and reason in str(error.value) and "never reduced" in str(error.value)
+    assert not leaks(str(error.value)) and not leaks(caplog.text) and reason in caplog.text
 
 
 def test_draft_refuses_missing_evidence_before_calling_the_model(monkeypatch, make_settings):
