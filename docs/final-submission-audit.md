@@ -15,7 +15,7 @@ The contributor changes through `35277e8` were fast-forwarded before restoring a
 
 - Focused PostgreSQL regression run: **64 passed**, covering explainer/schema, ownership, topics, on-demand questions and course progress. Its model clients are deterministic test doubles, not real GPU quality evidence.
 - Frontend: **122 tests passed**, TypeScript check and production build passed. Narration timer behavior is tested; DOM rendering tests do not replace a real browser/microphone test.
-- Full Linux backend and frontend regression run: https://github.com/arywk40-hue/Multimodal-2026/actions/runs/38397195172 (check the final conclusion before submission).
+- Full Linux regression run for `82502b2`: **916 backend/script tests and 122 frontend tests passed**, including sandbox, schema, assessment, learner, grounding and evaluator checks. TypeScript and the production build passed. Evidence: https://github.com/arywk40-hue/Multimodal-2026/actions/runs/38397557464.
 - Browser acceptance is pending: the Mac's GPU forwarding port `15174` was unavailable, and the browser connector listed no connected browser at review time. No GPU database was cleared and no fake-model web instance was launched for this review.
 - Do not claim faster model inference from frontend bundle changes. Compare matched real questions and recorded end-to-end answer timings before reporting a speed-up.
 
