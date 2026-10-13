@@ -117,6 +117,6 @@ def fast_qa(conn: psycopg.Connection, models: Models, settings: Settings,
         found = retrieval.search(conn, models, settings, question, req.course_id, enrich=False)
     answer = grounding.answer(conn, models, settings, question, found, response_mode="brief")
     return AgentFastQAResponse(answer=" ".join(c.text for c in answer.claims) if not answer.refused else
-                               "I couldn’t confirm a reliable explanation from this material yet. Try another scene or ask about a specific sentence.",
+                               "I could not confirm a reliable explanation from this material yet. Try another scene or ask about a specific sentence.",
                                citations=answer.citations, refused=answer.refused,
                                quick_followup=["Resume video"])
