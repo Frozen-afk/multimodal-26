@@ -36,6 +36,8 @@ export function AgentVideoModal({
   const advanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [sceneIdx, setSceneIdx] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const playing = useRef(false);
+  const setPlayback = useCallback((value: boolean) => { playing.current = value; setIsPlaying(value); }, []);
   const [isMuted, setIsMuted] = useState(false);
   const [speed, setSpeed] = useState(1.0);
   const [subtitles, setSubtitles] = useState("");
@@ -57,7 +59,7 @@ export function AgentVideoModal({
     setLoading(true);
     setError(null);
     setStoryboard(null);
-    setIsPlaying(false);
+    setPlayback(false);
 
     api
       .agentStoryboard(courseId, {
@@ -97,7 +99,7 @@ export function AgentVideoModal({
       setSubtitles(scene.narration);
       setCharHighlight({ start: 0, len: 0 });
       setAgentMood("speaking");
-      setIsPlaying(true);
+      setPlayback(true);
 
       narrator.speak(scene.narration, {
         onBoundary: (charIndex, charLength) => {
@@ -111,38 +113,38 @@ export function AgentVideoModal({
               setSceneIdx((prev) => prev + 1);
             }, 800);
           } else {
-            setIsPlaying(false);
+            setPlayback(false);
           }
         },
         onError: () => {
           setAgentMood("idle");
-          setIsPlaying(false);
+          setPlayback(false);
         },
       });
     },
-    [narrator, speed, isMuted, storyboard, sceneIdx]
+    [narrator, speed, isMuted, storyboard, sceneIdx, setPlayback]
   );
 
   // Wait for an explicit Play gesture; browsers may block automatic speech.
   useEffect(() => {
     if (currentScene && !loading) {
       setSubtitles(currentScene.narration);
-      if (isPlaying) playScene(currentScene);
+      if (playing.current) playScene(currentScene);
     }
     return () => { if (advanceTimer.current) clearTimeout(advanceTimer.current); };
-  }, [sceneIdx, loading, currentScene, playScene, isPlaying]);
+  }, [sceneIdx, loading, currentScene, playScene]);
 
   // Pause / Resume Controls
   const togglePlayPause = () => {
     if (isPlaying) {
       if (advanceTimer.current) clearTimeout(advanceTimer.current);
       narrator.pause();
-      setIsPlaying(false);
+      setPlayback(false);
       setAgentMood("idle");
     } else {
       if (narrator.paused) {
         narrator.resume();
-        setIsPlaying(true);
+        setPlayback(true);
         setAgentMood("speaking");
       } else if (currentScene) {
         playScene(currentScene);
@@ -210,13 +212,13 @@ export function AgentVideoModal({
   const handleStartDoubt = () => {
     if (advanceTimer.current) clearTimeout(advanceTimer.current);
     narrator.pause();
-    setIsPlaying(false);
+    setPlayback(false);
     setAgentMood("thinking");
   };
 
   const handleResumeVideo = () => {
     setAgentMood("speaking");
-    setIsPlaying(true);
+    setPlayback(true);
     if (narrator.paused) {
       narrator.resume();
     } else if (currentScene) {

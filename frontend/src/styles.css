@@ -1505,3 +1505,26 @@ button.imgbtn { padding: 0; display: block; width: 100%; min-height: 0; backgrou
   color: #a8a29e;
   margin: 0;
 }
+
+/* Keep the narrated walkthrough usable on phones and with reduced motion. */
+.agent-video-body { min-height: 0; }
+.agent-video-window .takeaway-item { overflow-wrap: anywhere; }
+.agent-video-window .header-right { flex-shrink: 0; }
+.agent-video-window button:focus-visible { outline: 3px solid #a5b4fc; outline-offset: 3px; }
+@media (max-width: 600px) {
+  .agent-bot-fab-wrap { right: 12px; bottom: 12px; }
+  .agent-video-overlay { padding: 8px; }
+  .agent-video-overlay.mode-pip { inset: auto 8px 8px; }
+  .agent-video-overlay.mode-pip .agent-video-window { width: 100%; max-height: 85dvh; }
+  .agent-video-window { max-height: 94dvh; }
+  .agent-video-window .video-modal-header { flex-wrap: wrap; padding: 10px; gap: 8px; }
+  .agent-video-window .header-left { flex-wrap: wrap; gap: 6px; }
+  .agent-video-window .header-right { flex-wrap: wrap; gap: 6px; }
+  .agent-video-window .stage-canvas-row,
+  .agent-video-overlay.mode-pip .stage-canvas-row { grid-template-columns: minmax(0, 1fr); }
+  .agent-video-window .stage-host-sidebar { flex-direction: row; padding: 6px; }
+  .agent-video-window .agent-video-body { padding: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-bot-fab-wrap *, .agent-video-overlay * { animation: none !important; transition: none !important; }
+}
