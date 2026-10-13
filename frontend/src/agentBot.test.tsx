@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 import { AgentAvatar } from "./AgentBot/AgentAvatar";
 import { AgentBotFab } from "./AgentBot/AgentBotFab";
 import { FastDoubtBar } from "./AgentBot/FastDoubtBar";
-import { SpeechNarrator } from "./AgentBot/SpeechNarrator";
+import { SpeechNarrator, selectNarrationVoice } from "./AgentBot/SpeechNarrator";
 import { VideoStageCanvas } from "./AgentBot/VideoStageCanvas";
 
 describe("Agent Bot & Video Explainer", () => {
@@ -101,6 +101,30 @@ describe("Agent Bot & Video Explainer", () => {
     vi.advanceTimersByTime(5000);
     expect(end).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
+  });
+
+  test("voice choice prefers a natural voice in the passage language and respects explicit selection", () => {
+    const voice = (name: string, lang: string, isDefault = false) => ({ name, lang, voiceURI: name, default: isDefault, localService: true });
+    const voices = [voice("English Default", "en-US", true), voice("Samantha", "en-US"), voice("Hindi Natural", "hi-IN")];
+    expect(selectNarrationVoice(voices, "Explain gradient descent")?.name).toBe("Samantha");
+    expect(selectNarrationVoice(voices, "यह कैसे काम करता है?")?.name).toBe("Hindi Natural");
+    expect(selectNarrationVoice(voices, "Hello", "English Default")?.name).toBe("English Default");
+    expect(selectNarrationVoice([], "Hello")).toBeUndefined();
+  });
+
+  test("narration uses a slower rate and reduced volume", () => {
+    const speak = vi.fn();
+    const cancel = vi.fn();
+    const voice = { name: "Samantha", lang: "en-US", voiceURI: "samantha", default: false, localService: true };
+    vi.stubGlobal("window", { speechSynthesis: { getVoices: () => [voice], speak, cancel } });
+    vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(public text: string) {} });
+    try {
+      new SpeechNarrator().speak("Let's work through this together.");
+      const utterance = speak.mock.calls[0][0];
+      expect(utterance.rate).toBe(0.9);
+      expect(utterance.volume).toBe(0.85);
+      expect(utterance.voice).toBe(voice);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   test("SpeechNarrator controls rate and muting cleanly", () => {

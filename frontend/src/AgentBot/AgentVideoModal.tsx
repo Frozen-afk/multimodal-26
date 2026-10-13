@@ -39,7 +39,9 @@ export function AgentVideoModal({
   const playing = useRef(false);
   const setPlayback = useCallback((value: boolean) => { playing.current = value; setIsPlaying(value); }, []);
   const [isMuted, setIsMuted] = useState(false);
-  const [speed, setSpeed] = useState(1.0);
+  const [speed, setSpeed] = useState(0.9);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voiceURI, setVoiceURI] = useState("");
   const [subtitles, setSubtitles] = useState("");
   const [charHighlight, setCharHighlight] = useState<{ start: number; len: number }>({ start: 0, len: 0 });
   const [agentMood, setAgentMood] = useState<AgentMood>("speaking");
@@ -51,6 +53,15 @@ export function AgentVideoModal({
     const previous = document.activeElement as HTMLElement | null;
     modalRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
     return () => previous?.focus();
+  }, []);
+
+  useEffect(() => {
+    const synth = window.speechSynthesis;
+    if (!synth) return;
+    const update = () => setVoices(synth.getVoices());
+    update();
+    synth.addEventListener("voiceschanged", update);
+    return () => synth.removeEventListener("voiceschanged", update);
   }, []);
 
   // Load Storyboard
@@ -95,6 +106,7 @@ export function AgentVideoModal({
   const playScene = useCallback(
     (scene: AgentScene) => {
       narrator.setRate(speed);
+      narrator.setVoice(voiceURI);
       narrator.setMuted(isMuted);
       setSubtitles(scene.narration);
       setCharHighlight({ start: 0, len: 0 });
@@ -122,7 +134,7 @@ export function AgentVideoModal({
         },
       });
     },
-    [narrator, speed, isMuted, storyboard, sceneIdx, setPlayback]
+    [narrator, speed, voiceURI, isMuted, storyboard, sceneIdx, setPlayback]
   );
 
   // Wait for an explicit Play gesture; browsers may block automatic speech.
@@ -173,7 +185,7 @@ export function AgentVideoModal({
   };
 
   const cycleSpeed = () => {
-    const speeds = [1.0, 1.25, 1.5];
+    const speeds = [0.9, 1.0, 1.25, 1.5];
     const next = speeds[(speeds.indexOf(speed) + 1) % speeds.length];
     setSpeed(next);
     narrator.setRate(next);
@@ -252,6 +264,11 @@ export function AgentVideoModal({
           </div>
 
           <div className="header-right">
+            <select aria-label="Narration voice" className="action-pill-btn voice-choice" value={voiceURI}
+                    onChange={e => setVoiceURI(e.target.value)}>
+              <option value="">Gentle automatic voice</option>
+              {voices.map(v => <option key={v.voiceURI} value={v.voiceURI}>{v.name} ({v.lang})</option>)}
+            </select>
             {/* Speed Pill */}
             <button
               type="button"

@@ -6,6 +6,7 @@ Follow-ups reuse the existing retrieval and grounding pipeline without learner u
 
 import psycopg
 from fastapi import HTTPException
+from psycopg.types.json import Jsonb
 
 from app import grounding, retrieval
 from app.config import Settings
@@ -17,6 +18,8 @@ from app.models import (
     AgentStoryboard,
     AgentStoryboardRequest,
     AgentVisual,
+    ScoredUnit,
+    SufficiencyCheck,
 )
 
 
@@ -82,17 +85,38 @@ def generate_storyboard(conn: psycopg.Connection, models: Models, settings: Sett
 
 def fast_qa(conn: psycopg.Connection, models: Models, settings: Settings,
             req: AgentFastQARequest) -> AgentFastQAResponse:
-    # Client narration is only a question hint, never evidence. Fresh retrieval provides the trusted passages.
+    # A selected passage is a direct lookup, not an unqualified course-wide search.
+    # Still ask the independent verifier for sufficiency, then verify every generated claim.
     question = req.question.strip()
     if req.unit_id is not None:
-        unit = conn.execute("SELECT text FROM content_units WHERE id = %s AND course_id = %s AND retired_at IS NULL",
-                            (req.unit_id, req.course_id)).fetchone()
+        unit = conn.execute(
+            """SELECT u.id, u.text, u.origin, u.source_id, co.active_taxonomy_version_id AS version
+               FROM content_units u JOIN sources s ON s.id = u.source_id JOIN courses co ON co.id = u.course_id
+               WHERE u.id = %s AND u.course_id = %s AND u.retired_at IS NULL
+                 AND u.origin IN ('source', 'derived') AND u.embedding IS NOT NULL
+                 AND s.state = 'ready' AND s.retired_at IS NULL""", (req.unit_id, req.course_id)).fetchone()
         if not unit:
-            raise HTTPException(404, "Source passage not found in this course")
-        question += "\nAbout this course passage: " + unit["text"][:1200]
-    found = retrieval.search(conn, models, settings, question, req.course_id, enrich=False)
+            raise HTTPException(404, "Ready source passage not found in this course")
+        question += "\nThis question refers to the selected course passage supplied as evidence."
+        check = models.complete("verify", "sufficiency", {
+            "question": question, "passages": f"[U{unit['id']}] {unit['text']}"}, SufficiencyCheck, fresh=True)
+        rid = conn.execute(
+            """INSERT INTO retrievals (course_id, taxonomy_version_id, query, scope, mode, embedding_model_id,
+                                       sufficiency_run_id, sufficient, evidence)
+               VALUES (%s, %s, %s, %s, 'hybrid', %s, %s, %s, %s) RETURNING id""",
+            (req.course_id, unit["version"], question, Jsonb({"source_ids": [unit["source_id"]]}),
+             models.model_id("embed"), check.run_id, check.output.sufficient,
+             Jsonb({"selected_unit_id": unit["id"], "selection": "located_passage"}))).fetchone()["id"]
+        conn.execute("INSERT INTO retrieval_results (retrieval_id, unit_id, via, final_rank) VALUES (%s, %s, 'direct', 1)",
+                     (rid, unit["id"]))
+        found = retrieval.Retrieval(id=rid, course_id=req.course_id, query=question, mode="hybrid",
+                                   sufficient=check.output.sufficient, top_rerank_score=None,
+                                   units=[ScoredUnit(unit_id=unit["id"], origin=unit["origin"], via="direct")],
+                                   texts={unit["id"]: unit["text"]}, nearest=[unit["id"]], sufficiency_run_id=check.run_id)
+    else:
+        found = retrieval.search(conn, models, settings, question, req.course_id, enrich=False)
     answer = grounding.answer(conn, models, settings, question, found, response_mode="brief")
     return AgentFastQAResponse(answer=" ".join(c.text for c in answer.claims) if not answer.refused else
-                               "I could not verify an answer from your course material. Try a more specific question.",
+                               "I couldn’t confirm a reliable explanation from this material yet. Try another scene or ask about a specific sentence.",
                                citations=answer.citations, refused=answer.refused,
                                quick_followup=["Resume video"])

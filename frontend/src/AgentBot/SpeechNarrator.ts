@@ -9,11 +9,23 @@ export interface SpeechCallbacks {
   onError?: (err: unknown) => void;
 }
 
+/** Prefer a natural voice in the passage's language, without assuming OS voice order. */
+export function selectNarrationVoice(voices: SpeechSynthesisVoice[], text: string, uri = ""): SpeechSynthesisVoice | undefined {
+  const selected = voices.find(v => v.voiceURI === uri);
+  if (selected) return selected;
+  const language = /[\u0900-\u097f]/.test(text) ? "hi" : "en";
+  const candidates = voices.filter(v => v.lang.toLowerCase().startsWith(language));
+  return candidates.find(v => /samantha|serena|natural|neural|enhanced|premium/i.test(v.name))
+    ?? candidates.find(v => /google|microsoft/i.test(v.name))
+    ?? candidates.find(v => v.default) ?? candidates[0];
+}
+
 export class SpeechNarrator {
   private synth: SpeechSynthesis | null = null;
   private currentUtterance: SpeechSynthesisUtterance | null = null;
   private isMuted: boolean = false;
-  private rate: number = 1.0;
+  private rate: number = 0.9;
+  private voiceURI = "";
   private isSpeaking: boolean = false;
   private isPaused: boolean = false;
 
@@ -52,6 +64,8 @@ export class SpeechNarrator {
     }
   }
 
+  public setVoice(uri: string): void { this.voiceURI = uri; }
+
   public setRate(rate: number): void {
     this.rate = Math.max(0.5, Math.min(2.0, rate));
   }
@@ -81,23 +95,25 @@ export class SpeechNarrator {
     const u = new SpeechSynthesisUtterance(text);
     u.rate = this.rate;
     u.pitch = 1.0;
+    u.volume = 0.85;
+    const preferred = selectNarrationVoice(this.synth.getVoices(), text, this.voiceURI);
+    if (preferred) { u.voice = preferred; u.lang = preferred.lang; }
 
-    // Pick natural voice if available
-    const voices = this.synth.getVoices();
-    const preferred = voices.find((v) => (v.name.includes("Google") || v.name.includes("Natural") || v.name.includes("Samantha") || v.default) && v.lang.startsWith("en"));
-    if (preferred) u.voice = preferred;
 
     u.onstart = () => {
+      if (this.currentUtterance !== u) return;
       this.isSpeaking = true;
       this.isPaused = false;
       callbacks.onStart?.();
     };
 
     u.onboundary = (e) => {
+      if (this.currentUtterance !== u) return;
       callbacks.onBoundary?.(e.charIndex, (e as any).charLength ?? 6);
     };
 
     u.onend = () => {
+      if (this.currentUtterance !== u) return;
       this.isSpeaking = false;
       this.isPaused = false;
       this.currentUtterance = null;
@@ -105,6 +121,7 @@ export class SpeechNarrator {
     };
 
     u.onerror = (e) => {
+      if (this.currentUtterance !== u) return;
       this.isSpeaking = false;
       this.isPaused = false;
       this.currentUtterance = null;

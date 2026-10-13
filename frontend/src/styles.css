@@ -1528,3 +1528,9 @@ button.imgbtn { padding: 0; display: block; width: 100%; min-height: 0; backgrou
 @media (prefers-reduced-motion: reduce) {
   .agent-bot-fab-wrap *, .agent-video-overlay * { animation: none !important; transition: none !important; }
 }
+.agent-video-window .voice-choice { max-width: 190px; min-width: 0; }
+.agent-video-window .voice-choice option { color: #f5f5f4; background: #1c1917; }
+.agent-video-window .video-scrubber-row { min-width: 0; }
+.agent-video-window .scrubber-timeline { min-width: 0; overflow-x: auto; }
+.agent-video-window .scrubber-buttons { flex-shrink: 0; }
+.agent-video-window .subtitles-text { min-width: 0; overflow-wrap: anywhere; }
