@@ -1,5 +1,45 @@
 # PROGRESS
 
+## Starter question bank, background expansion, no question written in a request (2026-10-13, uncommitted)
+
+Question-bank status before this change: activation already moved the course straight to `ready` (migration 0017, on-demand
+questions); `fill_bank` was a warm-up of `BANK_WARM_PER_SOURCE` single-correct questions per file; a diagnostic or a quiz with
+`n`/`types` that found no candidate called `bank.generate_one` inside the request (a micro-check did not). `filling_bank` was not entered.
+
+Changed (SPEC §10.1, §10.4):
+- **Readiness rule**: unchanged lifecycle, `ready` at the first activation. No bank job changes the course state or blocks chat.
+  New: `CourseOut.bank` / `AssessmentOut.bank` (`BankStatusOut`: `starter_ready`, `generating`, `concepts`, `covered`).
+- **Starter bank** (`fill_bank`, phase `starter`, priority -10): one verified medium question per concept with evidence, first of
+  `mcq`, `msq`, `numeric` that the concept supports and that verifies (numeric only with equations in the concept's units).
+  Order: roots and prerequisites first, then syllabus order; optional cap `BANK_STARTER_CONCEPT_CAP`.
+- **Expansion** (phase `expand`, priority -30, queued when the starter ends): concepts past the cap, then every
+  concept × type × difficulty cell up to `BANK_QUESTIONS_PER_CELL`; one question per claim; waits while a higher-priority job is runnable.
+- **Refill** (phase `refill`, priority 5, key `refill_bank:<concept>:<type>:<difficulty>`): queued by selection, own connection.
+- **Selection** no longer generates: same concept other difficulty -> same concept other verified type -> verified direct
+  prerequisite (adaptive quiz only) -> fewer questions. `bank.generate_one` has no request caller left.
+- **Settings**: `BANK_FILL_MODE` (`starter` default, `dense`), `BANK_STARTER_PER_CONCEPT` (1), `BANK_STARTER_CONCEPT_CAP` (0 = all),
+  `BANK_BACKGROUND_EXPANSION` (true), `BANK_REFILL_THRESHOLD` (1). `BANK_QUESTIONS_PER_CELL` is read again (expansion and dense
+  target). `BANK_WARM_PER_SOURCE` is no longer read (kept so older `.env` files load).
+- No migration: every phase is the existing `fill_bank` job kind with a `payload.phase`.
+- Frontend: course page shows "Starter bank ready" / "additional questions generating"; the quiz shows the latter when a run has it.
+- A quiz or exam with per-type `counts` is unchanged: it keeps the asked types and its `generate_questions` job writes what is missing.
+
+Checks run (fake providers, PostgreSQL from the pgserver wheel; the full suites were NOT run):
+- `ruff check` on the changed backend files and `test_bank.py`, `test_selection.py`: clean. Import of `app.main`, `app.worker`: ok.
+- `tests/test_bank.py -k "starter or warm_up_off or failed_cell or infrastructure_failure"`: 5 passed. The focused flow is
+  `test_course_is_ready_before_the_starter_bank_and_expansion_and_refills_run_behind_it`.
+- Tests changed because the contract changed, each run alone and passing: `test_selection.py` (`only_verified...`,
+  `empty_bank_writes_nothing_in_the_request_and_queues_one_refill`, `numeric_question_gets_fresh_parameters...`),
+  `test_assessment_api.py::test_new_student_diagnostic_then_adaptive_quizzes_on_the_gold_course` (diagnostic from the starter bank).
+- Frontend `npm run typecheck` and `npm run build`: ok.
+
+Not verified:
+- The rest of the backend suite and the frontend tests. Tests that relied on a question being written inside a diagnostic,
+  micro-check or `n`/`types` quiz on an empty bank (for example in `test_slice*_demo.py`, `test_tutor_*`, `eval/simulate.py`) may fail.
+- Real models: starter fill time per concept (with model swapping), share of concepts whose starter question verifies, expansion
+  throughput and its effect on chat latency with more than one worker, refill latency after a short diagnostic.
+- With `BANK_STARTER_CONCEPT_CAP` > 0 a diagnostic can reach a concept the starter has not covered yet: it is skipped and refilled.
+
 ## Benchmark profiles, drafting recovery and one finality gate (2026-10-12, uncommitted)
 
 Offline evaluation tooling only (`eval/course_benchmark.py`, `eval/review_dataset.py`, `eval/ragas_adapter.py`, `eval/common.py`).

@@ -235,7 +235,8 @@ def make_settings():
             "vlm": model("vlm", "qwen-vl", "qwen"), "judge": model("llm", "llama", "llama"),
             "embed": model("embedder", "bge-m3", "bge"), "rerank": model("reranker", "bge-rr", "bge"),
             "asr": model("asr", "large-v3", "whisper"), "parser": model("parser", "docling", "docling"),
-            "bank_warm_per_source": 0,    # tests opt in to the warm-up; `bankc` fills the whole bank itself
+            # tests opt in to the starter fill and the expansion; `bankc` fills the whole bank itself
+            "bank_starter_per_concept": 0, "bank_background_expansion": False,
             "topic_summaries": False,     # tests opt in (test_topics.py)
         }
         base.update(over)
@@ -275,7 +276,7 @@ def stack(dsn, pool, make_settings, tmp_path):
                        math=st.math)
     st.worker = Worker(pool, st.settings, handlers={"ingest_source": make_ingest_source(st.settings, st.models)},
                        name="test-worker")
-    # the whole pipeline: ingest -> build_taxonomy -> activate_taxonomy -> fill_bank (warm-up), and quiz generation
+    # the whole pipeline: ingest -> build_taxonomy -> activate_taxonomy -> fill_bank (starter, expansion, refill), and quiz generation
     st.pipeline = Worker(pool, st.settings, name="test-pipeline", handlers={
         "generate_questions": make_generate_questions(st.settings, st.models),
         "ingest_source": make_ingest_source(st.settings, st.models),

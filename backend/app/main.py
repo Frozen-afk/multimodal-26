@@ -485,12 +485,12 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
             raise HTTPException(422, "Course name cannot be empty")
         with request.app.state.pool.connection() as conn:
             row = courses.create_course(conn, name, auth.current_user_id(request))
-            return courses.course_out(conn, row["id"])
+            return courses.course_out(conn, row["id"], request.app.state.settings)
 
     @app.get("/courses/{course_id}")
     def get_course(course_id: int, request: Request) -> CourseOut:
         with request.app.state.pool.connection() as conn:
-            return courses.course_out(conn, course_id)
+            return courses.course_out(conn, course_id, request.app.state.settings)
 
     @app.patch("/courses/{course_id}")
     def rename_course(course_id: int, body: CreateCourse, request: Request) -> CourseOut:
@@ -500,7 +500,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         with request.app.state.pool.connection() as conn:
             courses.get_course(conn, course_id, lock=True)
             conn.execute("UPDATE courses SET name = %s WHERE id = %s", (name, course_id))
-            return courses.course_out(conn, course_id)
+            return courses.course_out(conn, course_id, request.app.state.settings)
 
     @app.delete("/courses/{course_id}", status_code=204)
     def delete_course(course_id: int, request: Request) -> None:
@@ -522,7 +522,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                 courses.transition(conn, course_id, "archived", "api")
             except (courses.IllegalTransition, courses.StaleTransition) as e:
                 raise HTTPException(409, f"course cannot be archived from its current state: {e}") from e
-            return courses.course_out(conn, course_id)
+            return courses.course_out(conn, course_id, request.app.state.settings)
 
     @app.post("/courses/{course_id}/rebuild-taxonomy")
     def rebuild_taxonomy(course_id: int, request: Request) -> JobOut:
@@ -589,7 +589,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         up = sources.save_upload(request.app.state.pool, request.app.state.settings, course_id, file.filename, file.file,
                                  request.app.state.models.media)
         with request.app.state.pool.connection() as conn:
-            out = courses.course_out(conn, course_id)
+            out = courses.course_out(conn, course_id, request.app.state.settings)
         src = next(s for s in out.sources if s.id == up.source["id"])
         return JSONResponse(UploadOut(source=src, job=_job_out(up.job) if up.job else None,
                                       duplicate=not up.created).model_dump(mode="json"),
@@ -603,7 +603,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                 sources.retire(conn, st.settings, st.models, course_id, source_id)
             except taxonomy.TaxonomyBusy as e:
                 raise HTTPException(409, str(e)) from e
-            return courses.course_out(conn, course_id)
+            return courses.course_out(conn, course_id, request.app.state.settings)
 
     @app.post("/courses/{course_id}/sources/{source_id}/restore")
     def restore_pdf(course_id: int, source_id: int, request: Request) -> CourseOut:
@@ -613,7 +613,7 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                 sources.restore(conn, st.settings, st.models, course_id, source_id)
             except taxonomy.TaxonomyBusy as e:
                 raise HTTPException(409, str(e)) from e
-            return courses.course_out(conn, course_id)
+            return courses.course_out(conn, course_id, request.app.state.settings)
 
     def _served(root: Path, rel: str) -> Path:
         path = (root / rel).resolve()
@@ -968,7 +968,8 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
                 " WHERE a.id = %s", (aid,)).fetchone()["version"]
             return AssessmentOut(id=aid, kind=body.kind, taxonomy_version=version,
                                  questions=[selection.question_out(conn, a) for a in attempts],
-                                 generation=ondemand.generation(conn, aid))
+                                 generation=ondemand.generation(conn, aid),
+                                 bank=bank.coverage(conn, st.settings, courses.get_course(conn, body.course_id)))
 
     @app.get("/courses/{course_id}/topics")
     def course_topics(course_id: int, request: Request) -> TopicsOut:
@@ -1006,13 +1007,15 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
         """Every question so far and, while questions are still being written for it, how far that is (poll this)."""
         with request.app.state.pool.connection() as conn:
             row = conn.execute(
-                """SELECT a.student_id, a.kind, v.version FROM assessments a
+                """SELECT a.student_id, a.kind, a.course_id, v.version FROM assessments a
                    JOIN taxonomy_versions v ON v.id = a.taxonomy_version_id WHERE a.id = %s""", (assessment_id,)).fetchone()
             if row is None or row["student_id"] != auth.current_student_id(conn, request):
                 raise report.AssessmentNotFound(assessment_id)
             return AssessmentOut(id=assessment_id, kind=row["kind"], taxonomy_version=row["version"],
                                  questions=selection.assessment_questions(conn, assessment_id),
-                                 generation=ondemand.generation(conn, assessment_id))
+                                 generation=ondemand.generation(conn, assessment_id),
+                                 bank=bank.coverage(conn, request.app.state.settings,
+                                                    courses.get_course(conn, row["course_id"])))
 
     @app.post("/attempts/{attempt_id}")
     def answer_attempt(attempt_id: int, body: AttemptIn, request: Request) -> Graded:

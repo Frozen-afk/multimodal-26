@@ -148,6 +148,10 @@ export function CoursePage({ userId, onOpen, onRenamed, onDeleted, onGone, onUpd
               <span className={course.chat_ready ? "fact on" : "fact"}>Tutor {course.chat_ready ? "ready" : "preparing"}</span>
               <span className={course.practice_ready ? "fact on" : "fact"}>Practice {course.practice_ready ? "ready" : "preparing"}</span>
               <span className={course.map_ready ? "fact on" : "fact"}>Course map {course.map_ready ? "ready" : "preparing"}</span>
+              {course.bank && <span className={course.bank.starter_ready ? "fact on" : "fact"} role="status">
+                {course.bank.starter_ready ? "Starter bank ready" : "Starter bank preparing"}
+                {course.bank.generating && course.bank.starter_ready ? ", additional questions generating" : ""}
+              </span>}
             </>}
           </div>
         </div>

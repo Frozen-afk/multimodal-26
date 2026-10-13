@@ -11,6 +11,7 @@ from pathlib import Path
 import psycopg
 from psycopg import errors
 
+from app.config import Settings
 from app.models import CourseOut, CourseSummary, JobOut, SourceOut
 
 # What each state allows (SPEC §3.2 table). Routes return 409 when not allowed.
@@ -151,7 +152,7 @@ def readiness(conn: psycopg.Connection, course: dict) -> dict[str, bool]:
             "map_ready": mapped}
 
 
-def course_out(conn: psycopg.Connection, course_id: int) -> CourseOut:
+def course_out(conn: psycopg.Connection, course_id: int, settings: Settings | None = None) -> CourseOut:
     """CourseOut for GET /courses/{id}: state, sources with their latest ingest job, active-version warnings."""
     course = get_course(conn, course_id)
     version, warnings = None, []
@@ -176,7 +177,9 @@ def course_out(conn: psycopg.Connection, course_id: int) -> CourseOut:
         f" WHERE course_id = %s AND source_id IS NULL AND kind NOT IN {LEARNER_JOBS}"
         " AND status IN ('queued', 'running', 'dead') ORDER BY id",
         (course_id,)).fetchall()
+    from app.assessment import bank  # bank builds on this module
     return CourseOut(id=course["id"], name=course["name"], state=course["state"], **readiness(conn, course),
+                     bank=bank.coverage(conn, settings, course) if settings else None,
                      progress=pipeline_progress(course["state"], sources, [JobOut(**j) for j in course_jobs]),
                      active_taxonomy_version=version,
                      taxonomy_warnings=warnings, sources=sources, jobs=[JobOut(**j) for j in course_jobs])

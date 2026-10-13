@@ -14,9 +14,12 @@ export interface Source {
   id: number; kind: "pdf" | "pptx" | "video"; filename: string;
   state: "queued" | "processing" | "ready" | "failed" | "retired"; job: Job | null;
 }
+/** Question bank of the active topic map (mirrors models.py BankStatusOut). It never holds the course back. */
+export interface BankStatus { starter_ready: boolean; generating: boolean; concepts: number; covered: number }
 export interface Course {
   id: number; name: string; state: CourseState; progress: number; taxonomy_warnings: string[]; sources: Source[]; jobs: Job[];
   chat_ready: boolean; practice_ready: boolean; map_ready: boolean; active_taxonomy_version: number | null;
+  bank?: BankStatus | null;         // null/absent before the first topic map
 }
 export interface CourseSummary { id: number; name: string; state: CourseState }
 export interface Citation {
@@ -123,6 +126,7 @@ export interface Graded {
 export interface AssessmentOut {
   id: number; kind: "quiz" | "exam" | "diagnostic" | "microcheck"; taxonomy_version: number; questions: Question[];
   generation?: Generation | null;   // null/absent: every question was there from the start
+  bank?: BankStatus | null;         // fewer questions than asked + generating: more are on their way
 }
 export interface AttemptBody { choice?: number; choices?: number[]; value?: number; text?: string }
 export interface Scope { concept_ids?: number[]; topic_ids?: number[]; source_ids?: number[] }

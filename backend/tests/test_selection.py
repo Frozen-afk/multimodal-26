@@ -49,7 +49,7 @@ def answer(stack, conn, attempt_id, correct=True, now=NOW):
 # --- which questions can be served ------------------------------------------------------------------------------------
 
 def test_only_verified_questions_at_min_level_are_served(bankc, conn):
-    """Every question of the concept is made non-servable in a different way; the synchronous fallback is blocked too."""
+    """Every question of the concept is made non-servable in a different way; nothing is written in the request."""
     sid = new_student(conn)
     lr = concept_id(conn, bankc.cid, "learning rate")
     conn.execute("""UPDATE questions SET status = 'pending' WHERE id IN (
@@ -67,8 +67,9 @@ def test_only_verified_questions_at_min_level_are_served(bankc, conn):
     add_question(conn, bankc, bankc.cid, "learning rate", difficulty="hard", status="rejected", unique="rej")
     conn.commit()
     bankc.chat.blind_hook = lambda q, out: {**out, "answerable": False}        # nothing new can be generated either
-    with pytest.raises(selection.SelectionError, match="no servable question"):
-        quiz(bankc, conn, sid, {"concept_ids": [lr]}, n=3)
+    with pytest.raises(selection.SelectionError, match="no servable question"):   # exam: no prerequisite stands in
+        quiz(bankc, conn, sid, {"concept_ids": [lr]}, n=3, kind="exam")
+    conn.rollback()
     assert conn.execute("SELECT count(*) AS n FROM attempts WHERE student_id = %s", (sid,)).fetchone()["n"] == 0
     # once something servable exists, it is that and only that
     good = add_question(conn, bankc, bankc.cid, "learning rate", difficulty="medium", unique="good")
@@ -235,21 +236,27 @@ def test_numeric_question_gets_fresh_parameters_each_time_until_exhausted(bankc,
         assert row["question_id"] == qid and "{a}" not in row["rendered_stem"] and row["params"] not in drawn
         assert row["rendered_stem"] == f"Compute {row['params']['a']:g} times {row['params']['b']:g} for learning rate n"
         drawn.append(row["params"])
-    bankc.chat.blind_hook = lambda q, out: {**out, "answerable": False}       # no replacement can be generated
     with pytest.raises(selection.SelectionError):                              # both variants used, nothing else servable
-        quiz(bankc, conn, sid, {"concept_ids": [lr]}, n=1, types=["numeric"])
+        quiz(bankc, conn, sid, {"concept_ids": [lr]}, n=1, kind="exam", types=["numeric"])
 
 
-def test_empty_bank_makes_a_question_synchronously(bankc, conn):
+def test_empty_bank_writes_nothing_in_the_request_and_queues_one_refill(bankc, conn):
     sid = new_student(conn)
     lr = concept_id(conn, bankc.cid, "learning rate")
     conn.execute("UPDATE questions SET status = 'retired' WHERE id IN (SELECT question_id FROM question_concepts WHERE concept_id = %s)", (lr,))
     conn.commit()
-    before = conn.execute("SELECT count(*) AS n FROM questions WHERE status = 'verified'").fetchone()["n"]
-    _, attempts = quiz(bankc, conn, sid, {"concept_ids": [lr]}, n=1)
-    assert conn.execute("SELECT count(*) AS n FROM questions WHERE status = 'verified'").fetchone()["n"] == before + 1
-    q = conn.execute("SELECT q.* FROM questions q JOIN attempts a ON a.question_id = q.id WHERE a.id = %s", (attempts[0],)).fetchone()
-    assert q["status"] == "verified" and q["verification_id"]
+    before = conn.execute("SELECT count(*) AS n FROM questions").fetchone()["n"]
+    for kind in ("exam", "exam"):                                               # asked twice, queued once
+        with pytest.raises(selection.SelectionError, match="no servable question"):
+            quiz(bankc, conn, sid, {"concept_ids": [lr]}, n=1, kind=kind)
+        conn.rollback()
+    _, attempts = quiz(bankc, conn, sid, {"concept_ids": [lr]}, n=1)             # adaptive quiz: a verified prerequisite
+    sel = conn.execute("SELECT selection FROM attempts WHERE id = %s", (attempts[0],)).fetchone()["selection"]
+    assert sel["prerequisite_check"] and sel["for_concept_id"] == lr and sel["concept_id"] != lr
+    assert conn.execute("SELECT count(*) AS n FROM questions").fetchone()["n"] == before
+    jobs = conn.execute("SELECT * FROM jobs WHERE dedupe_key LIKE 'refill_bank:%%'").fetchall()
+    assert len(jobs) == 1 and jobs[0]["kind"] == "fill_bank" and jobs[0]["priority"] > 0
+    assert jobs[0]["payload"]["cells"][0]["c"] == lr
 
 
 # --- scope -------------------------------------------------------------------------------------------------------------------------

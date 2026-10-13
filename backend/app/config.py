@@ -180,9 +180,20 @@ class Settings(BaseSettings):
     concept_count_range: tuple[int, int] = (30, 80)
     topic_count_range: tuple[int, int] = (5, 12)
 
-    # Question bank (SPEC §10.1). Questions are written on demand for each quiz (assessment/ondemand.py); after the first
-    # taxonomy activation a low-priority warm-up writes this many single-correct questions per file (0 = none).
-    # bank_questions_per_cell is no longer read (the bank is not filled per cell); it is kept so older .env files load.
+    # Question bank (SPEC §10.1). The course is ready when the topic map is active; the bank never holds it back.
+    # A low-priority starter fill then writes bank_starter_per_concept verified medium questions per concept (0 = no
+    # starter fill) for the first bank_starter_concept_cap concepts (roots and prerequisites first, then syllabus
+    # order; 0 = every concept). bank_background_expansion: a lower-priority job then fills the rest (other concepts,
+    # other types, easy/hard) up to bank_questions_per_cell while the worker has nothing else queued.
+    # bank_fill_mode "dense" makes the first job fill every concept x type x difficulty cell instead.
+    # bank_refill_threshold: selection queues an urgent refill for a concept when the student has fewer unseen
+    # verified questions on it than this (0 = never).
+    # bank_warm_per_source is no longer read; it is kept so older .env files load.
+    bank_fill_mode: Literal["starter", "dense"] = "starter"
+    bank_starter_per_concept: int = Field(default=1, ge=0, le=5)
+    bank_starter_concept_cap: int = Field(default=0, ge=0)
+    bank_background_expansion: bool = True
+    bank_refill_threshold: int = Field(default=1, ge=0, le=10)
     bank_warm_per_source: int = Field(default=2, ge=0, le=10)
     # Topics page (topics.py): after each map activation a lowest-priority job writes a verified summary per topic and
     # concept. false = no summaries are written (the page shows the map's definitions).

@@ -141,6 +141,7 @@ export function Quiz({ courseId, studentId }: { courseId: number | null; student
           {gen && writing && <GenerationBar ready={totalCount(gen.ready)} of={of} share={readyShare(gen)} first={!current} />}
           {note && <p className={`gen-note ${gen?.status === "stopped" ? "error" : ""}`} role="status">{note}</p>}
           {!current && !writing && <p className="hint">No question could be prepared for this choice. Try other files or question types.</p>}
+          {run.bank?.generating && !writing && <p className="muted" role="status">Additional questions are being written for this course.</p>}
           {current && !done && <QuestionCard key={current.attempt_id} q={current} onGraded={onGraded} onOpen={setOpen} />}
           {current && done && <QuestionCard key={current.attempt_id} q={current} onOpen={setOpen} />}
           <div className="row">

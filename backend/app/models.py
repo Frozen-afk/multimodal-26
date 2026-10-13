@@ -66,6 +66,15 @@ class CourseSummary(BaseModel):
     state: CourseState
 
 
+class BankStatusOut(BaseModel):
+    """Question bank of the active topic map (bank.coverage). It never holds the course back: `starter_ready` says the
+    starter fill has gone through its concepts, `generating` that more questions are being written in the background."""
+    starter_ready: bool
+    generating: bool
+    concepts: int               # concepts of the active map
+    covered: int                # of those, with at least one verified question
+
+
 class CourseOut(BaseModel):
     id: int
     name: str
@@ -74,6 +83,7 @@ class CourseOut(BaseModel):
     chat_ready: bool = False
     practice_ready: bool = False
     map_ready: bool = False
+    bank: BankStatusOut | None = None  # None before the first topic map
     active_taxonomy_version: int | None = None
     taxonomy_warnings: list[str] = []  # advisory, e.g. concept count outside range
     sources: list[SourceOut] = []
@@ -933,6 +943,7 @@ class AssessmentOut(BaseModel):
     taxonomy_version: int
     questions: list[QuestionOut]
     generation: GenerationOut | None = None            # None: every question was there from the start
+    bank: BankStatusOut | None = None                  # fewer questions than asked + generating = a refill is on its way
 
 
 class AttemptIn(BaseModel):

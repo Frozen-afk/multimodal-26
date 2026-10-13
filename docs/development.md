@@ -147,7 +147,7 @@ POST /courses/{id}/rebuild-taxonomy : ready -> updating, next version building, 
 ## Slice 3: learner model, question bank, assessment
 
 ```
-activate_taxonomy -> course ready; fill_bank (warm-up job)     # bank.py: BANK_WARM_PER_SOURCE single-correct questions per file
+activate_taxonomy -> course ready; fill_bank (starter, then expand) # bank.py: one verified medium question per concept, rest in the background
 POST /students, POST /students/{id}/intake                       # students.py; topic self-ratings -> concept priors
 POST /assessments {kind: quiz|exam, counts: {mcq, msq, numeric}} # ondemand.py: bank questions now, generate_questions job for the rest
 POST /assessments {kind: diagnostic, n}                          # selection.py: assessment row + attempts (predicted p, selection record)
@@ -178,19 +178,20 @@ POST /chat -> passive exposure + micro-check (assessments.kind = 'microcheck')  
 - **Selection** (`assessment/selection.py`): `priority = 0.6(1-m) + 0.4(1-R)`; one-level prerequisite-first substitution (weak concept with a
   weak direct prerequisite, mastery < 0.5, also outside the scope; `microcheck` and `exam` never substitute); at most `ceil(n/3)` per concept;
   unseen question closest to p = 0.675 (prefer 0.6-0.75). Unseen = no attempt by the student with the same signature or a stem at cosine >=
-  `dedup_stem_cosine`; a numeric question is re-asked with new parameters until its grid is used up. No candidate = `bank.generate_one`.
+  `dedup_stem_cosine`; a numeric question is re-asked with new parameters until its grid is used up. No candidate = verified fallback and an urgent refill (SPEC §10.4); nothing is written in the request.
   The diagnostic is stateless: each call derives the frontier from the assessment's attempts (`diagnostic_frontier`); `POST /attempts/{id}`
   returns `next_question` and `assessment_done`. Budget: `min(n, DIAGNOSTIC_MAX_QUESTIONS)`.
 - **Taxonomy versions**: an assessment stores its version; selection, grading, reports and learner updates only use concepts of that version.
   A carried question keeps its v1 misconception ids in `options`; grading resolves them to the new version's copy (`migrated_from_id`).
 - **Errors**: 404 unknown student/course/attempt/assessment, 409 course state or already answered, 422 bad scope/response/intake, 503 model
   or solver failure while grading (nothing is recorded; the attempt can be answered again).
-- New settings: `BANK_MAX_TRIES` (3), `DIAGNOSTIC_MAX_QUESTIONS` (10), `BANK_WARM_PER_SOURCE` (2; `BANK_QUESTIONS_PER_CELL` is no
-  longer read). Prompts: `gen_question`, `blind_answer` (v2 adds the answer format, needed for multiple-select), `mark_keypoints`,
+- New settings: `BANK_MAX_TRIES` (3), `DIAGNOSTIC_MAX_QUESTIONS` (10), `BANK_FILL_MODE`, `BANK_STARTER_PER_CONCEPT`, `BANK_STARTER_CONCEPT_CAP`,
+  `BANK_BACKGROUND_EXPANSION`, `BANK_QUESTIONS_PER_CELL`, `BANK_REFILL_THRESHOLD` (`BANK_WARM_PER_SOURCE` is no longer read). Prompts: `gen_question`, `blind_answer` (v2 adds the answer format, needed for multiple-select), `mark_keypoints`,
   `pick_misconception`.
 - **On demand** (`assessment/ondemand.py`, migration 0017): question types are `mcq` (single correct), `msq` (multiple correct) and
   `numeric`; short answers are graded but no longer written. Tests that need a full bank use `conftest.fill_full_bank` (the `bankc` fixture
-  calls it); the test settings turn the warm-up off (`bank_warm_per_source=0`) unless a test sets it.
+  calls it); the test settings turn the starter fill and the expansion off (`bank_starter_per_concept=0`,
+  `bank_background_expansion=False`) unless a test sets them.
 - Tests use the lexical fakes in `tests/fakes.py`; hooks on `FakeChat` (`question_hook`, `blind_hook`, `marks_hook`, `pick_hook`) let a
   test make the generator or verifier misbehave.
 

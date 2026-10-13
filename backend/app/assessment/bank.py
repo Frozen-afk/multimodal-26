@@ -2,10 +2,11 @@
 embedding. SPEC §10.1.
 
 Questions are written on demand: a quiz asks for so many single-correct (mcq), multiple-select (msq) and numeric
-questions, and what the verified bank cannot supply is written for it by `generate_questions` (ondemand.py). After the
-first taxonomy activation the `fill_bank` job only warms the bank up: BANK_WARM_PER_SOURCE single-correct questions
-per file, on the concepts that file teaches most. Short answers are still graded (older banks hold them) but no
-longer written by any product path.
+questions, and what the verified bank cannot supply is written for it by `generate_questions` (ondemand.py). The bank
+never holds the course back: activation makes it ready, then the `fill_bank` job writes a starter bank (one verified
+medium question per concept), a lower-priority expansion fills other types and difficulties while the worker is idle,
+and selection queues an urgent refill for a concept it finds short. Short answers are still graded (older banks hold
+them) but no longer written by any product path.
 
 One question = gen (`gen_question`) -> structural checks by code -> blind verification by `verify` (fresh run, never sees
 the key) -> dedup (signature, stem cosine) -> stored as `verified` only if it passed and the DB-computed level reaches
@@ -15,8 +16,8 @@ The work is split so no database transaction is held open across a model call:
   load_context()    read what the prompt needs (concept, evidence units, earlier stems)
   build_candidate() all model calls and checks, no database connection
   store_candidate() writes the verification row, the question and its links in the caller's transaction
-`generate_one` (synchronous, for a diagnostic that finds nothing), the `fill_bank` warm-up and the per-quiz
-`generate_questions` job all use these.
+The `fill_bank` phases and the per-quiz `generate_questions` job use these; `generate_one` (synchronous) is for
+scripts and tests only: no request path calls it.
 """
 
 import hashlib
@@ -30,11 +31,11 @@ import psycopg
 from psycopg import errors
 from psycopg.types.json import Jsonb
 
-from app import courses, learner, taxonomy_migration
+from app import courses, jobs, learner, taxonomy_migration
 from app.assessment import numeric
 from app.config import Settings
 from app.llm import InvalidOutput, Models, vec_literal
-from app.models import BlindAnswer, GeneratedQuestion, KeyPointMarks
+from app.models import BankStatusOut, BlindAnswer, GeneratedQuestion, KeyPointMarks
 from app.retrieval import get_threshold
 from app.worker import Handler, JobContext
 
@@ -516,9 +517,17 @@ def _try_loop(models: Models, settings: Settings, ctx: Context, difficulty: str,
     return None
 
 
-# --- fill_bank job: warm-up -------------------------------------------------------------------------------------------
+# --- fill_bank job: starter fill, background expansion, urgent refill ----------------------------------------------
 
-WARM_TYPE, WARM_DIFFICULTY = "mcq", "medium"
+STARTER_DIFFICULTY = "medium"
+# A starter question takes the first of these the concept supports and the checks accept: single-correct is the
+# cheapest to verify and is graded exactly; numeric only when the concept's material has equations (concept_types).
+STARTER_TYPES = ("mcq", "msq", "numeric")
+EXPAND_DIFFICULTIES = ("medium", "easy", "hard")
+STARTER_PRIORITY = -10      # below ingestion and a quiz's own questions
+EXPAND_PRIORITY = -30       # below everything else, the Topics summaries (-20) included
+REFILL_PRIORITY = 5         # a student is waiting: same as a quiz's own questions (ondemand.JOB_PRIORITY)
+EXPAND_WAIT_SECONDS = 20    # how long the expansion stands back when another job is runnable
 
 
 def make_fill_bank(settings: Settings, models: Models) -> Handler:
@@ -527,78 +536,150 @@ def make_fill_bank(settings: Settings, models: Models) -> Handler:
     return fill_bank
 
 
-def warm_cells(conn: psycopg.Connection, settings: Settings, version_id: int) -> list[int]:
-    """Concepts the warm-up writes one single-correct question for: per file of the version, in file order, the
-    BANK_WARM_PER_SOURCE concepts with the most accepted units in that file (ties: syllabus order). A concept is
-    taken once even when several files teach it."""
-    per = settings.bank_warm_per_source
-    if per <= 0:
-        return []
+def fill_order(conn: psycopg.Connection, version_id: int) -> list[int]:
+    """Concepts of the version that have evidence, the ones the rest builds on first: roots (no prerequisite) and
+    prerequisites of other concepts, then the others; syllabus order inside each group."""
     rows = conn.execute(
-        """SELECT u.source_id, uc.concept_id, count(*) AS n, min(c.syllabus_order) AS ord
-           FROM unit_concepts uc JOIN content_units u ON u.id = uc.unit_id JOIN concepts c ON c.id = uc.concept_id
-           JOIN sources s ON s.id = u.source_id
-           WHERE c.taxonomy_version_id = %s AND c.kind = 'concept' AND uc.status = 'accepted'
-                 AND u.origin IN ('source', 'derived') AND u.retired_at IS NULL
-                 AND s.state = 'ready' AND s.retired_at IS NULL
-           GROUP BY u.source_id, uc.concept_id
-           ORDER BY u.source_id, n DESC, ord, uc.concept_id""", (version_id,)).fetchall()
-    out: list[int] = []
-    taken: dict[int, int] = {}
-    for r in rows:
-        if taken.get(r["source_id"], 0) >= per or r["concept_id"] in out:
-            continue
-        out.append(r["concept_id"])
-        taken[r["source_id"]] = taken.get(r["source_id"], 0) + 1
-    return out
+        """SELECT c.id, c.syllabus_order,
+                  NOT EXISTS (SELECT 1 FROM prerequisites p WHERE p.dst = c.id)
+                      OR EXISTS (SELECT 1 FROM prerequisites p WHERE p.src = c.id) AS base
+           FROM concepts c
+           WHERE c.taxonomy_version_id = %s AND c.kind = 'concept' AND EXISTS (
+               SELECT 1 FROM unit_concepts uc JOIN content_units u ON u.id = uc.unit_id JOIN sources s ON s.id = u.source_id
+               WHERE uc.concept_id = c.id AND uc.status = 'accepted' AND u.origin IN ('source', 'derived')
+                     AND u.retired_at IS NULL AND s.state = 'ready' AND s.retired_at IS NULL)""", (version_id,)).fetchall()
+    return [r["id"] for r in sorted(rows, key=lambda r: (not r["base"], r["syllabus_order"], r["id"]))]
 
 
-def servable_of_type(conn: psycopg.Connection, settings: Settings, concept_id: int, qtype: str) -> int:
+def fill_cells(conn: psycopg.Connection, settings: Settings, version_id: int, phase: str) -> list[dict]:
+    """What one fill job works through, in order. A cell is {c: concept, types: tried in this order, d: difficulty,
+    need: servable questions of those types and that difficulty the concept must have}.
+
+    starter: BANK_STARTER_PER_CONCEPT medium questions of any starter type for the first BANK_STARTER_CONCEPT_CAP
+    concepts of `fill_order`. expand: the concepts past the cap, then every concept x type x difficulty cell, one
+    question each before a second (up to BANK_QUESTIONS_PER_CELL). BANK_FILL_MODE=dense: the first job does every cell
+    and there is no expansion."""
+    # ponytail: one equation scan per concept on every claim; cache per version if a map grows past a few hundred concepts
+    order = fill_order(conn, version_id)
+    types = {c: [t for t in concept_types(conn, c, STARTER_TYPES) if type_supported(settings, t)] for c in order}
+    dense = [{"c": c, "types": [t], "d": d, "need": k} for k in range(1, settings.bank_questions_per_cell + 1)
+             for d in EXPAND_DIFFICULTIES for t in STARTER_TYPES for c in order if t in types[c]]
+    if settings.bank_fill_mode == "dense":
+        return dense if phase == "starter" else []
+    starter = [{"c": c, "types": types[c], "d": STARTER_DIFFICULTY, "need": settings.bank_starter_per_concept}
+               for c in order]
+    cap = settings.bank_starter_concept_cap or len(order)
+    return starter[:cap] if phase == "starter" else starter[cap:] + dense
+
+
+def servable_in(conn: psycopg.Connection, settings: Settings, concept_id: int, types: list[str], difficulty: str) -> int:
     return conn.execute(
         f"""SELECT count(DISTINCT q.id) AS n FROM questions q JOIN verifications v ON v.id = q.verification_id
             JOIN question_concepts qc ON qc.question_id = q.id
-            WHERE qc.concept_id = %(c)s AND q.type = %(t)s AND {servable_sql()}""",
-        {"c": concept_id, "t": qtype, "min_level": int(settings.verify_min_level)}).fetchone()["n"]
+            WHERE qc.concept_id = %(c)s AND q.type = ANY(%(t)s) AND q.difficulty_label = %(d)s AND {servable_sql()}""",
+        {"c": concept_id, "t": types, "d": difficulty, "min_level": int(settings.verify_min_level)}).fetchone()["n"]
+
+
+def enqueue_refill(pool, settings: Settings, course_id: int, version_id: int, concept_id: int, qtype: str,
+                   difficulty: str) -> None:
+    """Queue one more verified question for a concept selection found short (SPEC §10.4). Idempotent: one active job
+    per concept, type and difficulty. It uses its own connection so the job survives the request's rollback (a 422
+    "nothing servable yet"), and it never fails the request."""
+    try:
+        with pool.connection() as conn:
+            jobs.enqueue(conn, "fill_bank", course_id, f"refill_bank:{concept_id}:{qtype}:{difficulty}",
+                         taxonomy_version_id=version_id, priority=REFILL_PRIORITY, max_attempts=settings.job_max_attempts,
+                         payload={"phase": "refill",
+                                  "cells": [{"c": concept_id, "types": [qtype], "d": difficulty, "need": None}]})
+    except psycopg.Error as e:
+        log.warning("refill for concept %s %s/%s not queued: %s", concept_id, qtype, difficulty, e)
+
+
+def coverage(conn: psycopg.Connection, settings: Settings, course: dict) -> BankStatusOut | None:
+    """How far the bank of the active version is, for the UI ("starter bank ready", "more questions being written").
+    None before the first topic map. The starter is ready once its job has gone through every starter concept (one no
+    question verifies for is skipped, not waited for)."""
+    version_id = course["active_taxonomy_version_id"]
+    if version_id is None:
+        return None
+    n = conn.execute(
+        f"""SELECT count(*) AS concepts, count(*) FILTER (WHERE EXISTS (
+                SELECT 1 FROM question_concepts qc JOIN questions q ON q.id = qc.question_id
+                JOIN verifications v ON v.id = q.verification_id WHERE qc.concept_id = c.id AND {servable_sql()})) AS covered
+            FROM concepts c WHERE c.taxonomy_version_id = %(v)s AND c.kind = 'concept'""",
+        {"v": version_id, "min_level": int(settings.verify_min_level)}).fetchone()
+    fills = conn.execute("SELECT dedupe_key, status FROM jobs WHERE kind = 'fill_bank' AND taxonomy_version_id = %s",
+                         (version_id,)).fetchall()
+    starter = any(j["status"] == "succeeded" and j["dedupe_key"] == f"fill_bank:version:{version_id}" for j in fills)
+    return BankStatusOut(starter_ready=starter or (n["concepts"] > 0 and n["covered"] == n["concepts"]),
+                         generating=any(j["status"] in ("queued", "running") for j in fills),
+                         concepts=n["concepts"], covered=n["covered"])
 
 
 def _fill(jc: JobContext, settings: Settings, models: Models) -> None:
-    """Warm-up after a taxonomy activation: one verified single-correct question for each concept of `warm_cells`
-    that has none yet (carried ones count), so a first quiz on any file can start at once. Each claim makes at most
-    one question or skips one concept, then yields so interactive work (a quiz's own questions, voice) runs first.
-    A retry rechecks the current concept. A course still in the legacy `filling_bank` state moves to `ready`."""
+    """One `fill_bank` job, by `payload.phase`: `starter` (after each activation, default), `expand` (queued by the
+    starter when it ends) or `refill` (queued by selection, cells in the payload). Each claim writes at most one
+    question or skips one cell, then yields so interactive work (a quiz's own questions, voice) runs first; a retry
+    rechecks the current cell. The expansion also stands back while any higher-priority job is runnable. No phase
+    changes the course state, except that a course still in the legacy `filling_bank` state moves to `ready`."""
     job = jc.job
-    with models.pool.connection() as conn:
-        cells = warm_cells(conn, settings, job["taxonomy_version_id"])
+    phase = job["payload"].get("phase", "starter")
     saved = job["checkpoint"] or {}
-    index = min(max(int(saved.get("next_cell", 0)), 0), len(cells))
     skipped = list(saved.get("skipped_cells", []))
     made = int(saved.get("made", 0))
     with models.pool.connection() as conn:
         active = courses.get_course(conn, job["course_id"])["active_taxonomy_version_id"]
+        if active != job["taxonomy_version_id"]:
+            cells = []
+        elif phase == "refill":
+            cells = job["payload"]["cells"]
+        else:
+            cells = fill_cells(conn, settings, job["taxonomy_version_id"], phase)
+        busy = phase == "expand" and conn.execute(
+            """SELECT 1 FROM jobs WHERE id <> %s AND status IN ('queued', 'running') AND priority > %s
+               AND run_after <= now() LIMIT 1""", (jc.id, job["priority"])).fetchone() is not None
+    index = min(max(int(saved.get("next_cell", 0)), 0), len(cells))
     if active != job["taxonomy_version_id"]:
         log.info("fill_bank: version %s is no longer active; stopping", job["taxonomy_version_id"])
         with jc.transaction() as conn:
             jc.finish(conn)
         return
+
+    def checkpoint() -> dict:
+        return {"next_cell": index, "made": made, "skipped_cells": skipped[:200]}
+    if index < len(cells) and busy:
+        with jc.transaction() as conn:
+            jc.yield_to_queue(conn, progress=index / len(cells), checkpoint=checkpoint())
+            conn.execute("UPDATE jobs SET run_after = now() + make_interval(secs => %s::float8) WHERE id = %s",
+                         (EXPAND_WAIT_SECONDS, jc.id))
+        return
     if index < len(cells):
-        concept_id = cells[index]
+        cell = cells[index]
+        need = cell["need"]                                   # None (refill): one more, whatever the bank holds
         jc.check_lease()
         with models.pool.connection() as conn:
-            have = servable_of_type(conn, settings, concept_id, WARM_TYPE)
-            ctx = load_context(conn, concept_id, WARM_TYPE) if have == 0 else None
-        if ctx is not None:
+            have = servable_in(conn, settings, cell["c"], cell["types"], cell["d"]) if need is not None else 0
+        wrote = False
+        if need is None or have < need:
             def store(cand: Candidate):
                 with jc.transaction() as conn:
                     return store_candidate(conn, settings, cand)
-            if _try_loop(models, settings, ctx, WARM_DIFFICULTY, jc.id, store) is None:
-                skipped.append(f"{ctx.concept}/{WARM_TYPE}/{WARM_DIFFICULTY}")
-            else:
-                made += 1
-        index += 1
+            for qtype in cell["types"]:
+                with models.pool.connection() as conn:
+                    ctx = load_context(conn, cell["c"], qtype)
+                if ctx is None:                               # no evidence left for the concept
+                    break
+                if _try_loop(models, settings, ctx, cell["d"], jc.id, store) is not None:
+                    wrote = True
+                    made += 1
+                    break
+            if not wrote:
+                skipped.append(f"{cell['c']}/{'|'.join(cell['types'])}/{cell['d']}")
+        if not wrote or need is None or have + 1 >= need:     # else the cell needs another question: same cell again
+            index += 1
         if index < len(cells):
             with jc.transaction() as conn:
-                jc.yield_to_queue(conn, progress=index / len(cells),
-                                  checkpoint={"next_cell": index, "made": made, "skipped_cells": skipped[:200]})
+                jc.yield_to_queue(conn, progress=index / len(cells), checkpoint=checkpoint())
             return
     with jc.transaction() as conn:
         course = courses.get_course(conn, job["course_id"], lock=True)
@@ -607,8 +688,11 @@ def _fill(jc: JobContext, settings: Settings, models: Models) -> None:
                                from_state="filling_bank", job_id=jc.id)
             version = conn.execute("SELECT * FROM taxonomy_versions WHERE id = %s", (job["taxonomy_version_id"],)).fetchone()
             taxonomy_migration.catch_up(conn, settings, models, course["id"], version)
-        conn.execute("UPDATE jobs SET checkpoint = %s WHERE id = %s",
-                     (Jsonb({"next_cell": len(cells), "made": made, "skipped_cells": skipped[:200]}), jc.id))
+        if phase == "starter" and settings.bank_fill_mode == "starter" and settings.bank_background_expansion:
+            jobs.enqueue(conn, "fill_bank", course["id"], f"expand_bank:version:{job['taxonomy_version_id']}",
+                         taxonomy_version_id=job["taxonomy_version_id"], payload={"phase": "expand"},
+                         priority=EXPAND_PRIORITY, max_attempts=settings.job_max_attempts)
+        conn.execute("UPDATE jobs SET checkpoint = %s WHERE id = %s", (Jsonb(checkpoint()), jc.id))
         jc.finish(conn)
     if skipped:
-        log.warning("fill_bank: %d warm-up concepts got no question: %s", len(skipped), skipped[:10])
+        log.warning("fill_bank (%s): %d cells got no question: %s", phase, len(skipped), skipped[:10])

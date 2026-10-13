@@ -5,7 +5,7 @@ falling back to embedding cosine, classified as same / renamed / merged / split 
 The `activate_taxonomy` job then runs ONE fenced transaction that: writes `concept_migrations`,
 carries student state (one `learner_events` row per new row), carries questions and misconceptions,
 switches `courses.active_taxonomy_version_id`, marks the version `activated`, moves the course to `ready` and queues the
-`fill_bank` warm-up. Any failure rolls all of it back, so the old version keeps serving. Only `same`/`renamed`/`merged`
+`fill_bank` starter fill. Any failure rolls all of it back, so the old version keeps serving. Only `same`/`renamed`/`merged`
 carry questions; a question that touches a `split` or `dropped` concept is not carried: quizzes write new ones on demand.
 """
 
@@ -175,7 +175,7 @@ def _activate(conn: psycopg.Connection, ctx: JobContext, settings: Settings, mod
                  (version["id"],))
     reason = f"taxonomy_activated:{version['version']}"
     # Practice questions are written on demand per quiz (assessment/ondemand.py), so activation ends preparation: the
-    # course is ready. A low-priority warm-up (`fill_bank`) then writes a few single-correct questions per file so a
+    # course is ready. A low-priority starter fill (`fill_bank`) writes one verified medium question per concept so a
     # first quiz can start at once; it never holds the course back and its failure changes no course state.
     courses.transition(conn, course["id"], "ready", reason, from_state="updating" if from_v else "building_taxonomy",
                        job_id=ctx.id)

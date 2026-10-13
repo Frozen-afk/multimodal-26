@@ -431,16 +431,18 @@ def test_misconception_of_a_carried_question_resolves_to_the_new_versions_copy(a
 # --- the whole demo on the gold course --------------------------------------------------------------------------------------------------------------------
 
 def test_new_student_diagnostic_then_adaptive_quizzes_on_the_gold_course(stack, conn):
-    """Upload -> ingest -> taxonomy -> ready (no bank yet) -> a new student: diagnostic (questions made on the spot),
+    """Upload -> ingest -> taxonomy -> ready -> starter bank -> a new student: diagnostic (from the starter bank),
     a quiz asking 2 single-correct, 2 multiple-select and 2 numeric questions (written by the generate_questions job)
     with a deliberate misconception, report, a second quiz with no repeated question, replay."""
     stack.chat.terms, stack.chat.prereq_truth = gold_terms()
+    stack.settings.bank_starter_per_concept = 1
     with TestClient(create_app(stack.settings, stack.factory)) as api:
         cid = api.post("/courses", json={"name": "ML"}).json()["id"]
         upload(api, cid, stack.pdf)
         drain(stack.pipeline)
-        assert api.get(f"/courses/{cid}").json()["state"] == "ready"
-        assert conn.execute("SELECT count(*) AS n FROM questions WHERE course_id = %s", (cid,)).fetchone()["n"] == 0
+        got = api.get(f"/courses/{cid}").json()
+        assert got["state"] == "ready" and got["bank"]["starter_ready"] and not got["bank"]["generating"]
+        assert got["bank"]["covered"] > 0
         sid = student(api, "New student")
 
         # diagnostic

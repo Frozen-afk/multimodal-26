@@ -92,7 +92,7 @@ anywhere in the application** [C].
 | 9 | General-knowledge check | verify | `verify_enrichment` → `FactVerdicts` | fresh | Batches of 12. Sends all 8 passages again |
 | 10 | Section repair | gen | `repair_lesson` → `RepairedLesson` | by hash | Only when a part lost a claim and still shows prose |
 | 11 | Re-check of reworded text | verify | `verify_claims`, `verify_enrichment` | fresh | Up to one batch series each |
-| 12 | Micro-check | gen + verify | `bank.generate_one` if the bank has no servable question: `gen_question`, `blind_answer`, `mark_keypoints` (short), embed | — | Up to `BANK_MAX_TRIES` = 3 per type, synchronous, before the answer is returned |
+| 12 | Micro-check | — | From the verified bank only; a concept short of questions gets an urgent `fill_bank` refill queued | — | No model call in the request |
 | 13 | Hindi | gen | `translate` | by hash | Only for a student whose language is `hi` |
 
 Model-role order of one turn: **E R V G (G…) V V (G V V) (G V V E …) (G)**. A clean `course_supported` answer makes
@@ -131,8 +131,8 @@ embed of the stem → store. One question per job claim, then the job yields to 
 concepts that is 360 to 1440 questions and roughly 800 to 4700 model calls when every first try passes [E, arithmetic
 from the configuration]. On one GPU every question alternates generator and verifier.
 
-**Quiz and grading:** selection is SQL; a concept with no servable question triggers `bank.generate_one` inside the
-request. Grading uses a model only for short answers: `mark_keypoints` (verify), then `pick_misconception` (verify)
+**Quiz and grading:** selection is SQL; a concept with no servable question falls back to what is verified and queues an urgent refill;
+no request writes a question. Grading uses a model only for short answers: `mark_keypoints` (verify), then `pick_misconception` (verify)
 when the score is below 0.5.
 
 **Voice:** upload → `ffprobe` in the API → `transcribe_voice` job (priority 10) → the single worker picks it up after
@@ -616,7 +616,7 @@ Quality gates (record all of them for every experiment):
 5. Rerank time for 50 pairs on the laptop CPU, the laptop GPU and the shared-GPU host's CPU.
 6. Whether the installed Ollama reloads a model when `num_ctx` changes, honours `keep_alive` per request and reports
    `prompt_eval_count` for a cached prefix.
-7. How often `repair_lesson`, `repair_equation` and the synchronous `bank.generate_one` run per 100 chat turns.
+7. How often `repair_lesson`, `repair_equation` run per 100 chat turns, and how many urgent bank refills chat micro-checks queue.
 
 ### 9.4 Rollout and rollback
 

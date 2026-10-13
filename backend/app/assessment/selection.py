@@ -7,8 +7,9 @@ a missing row would get); the first graded answer creates the row. What selectio
 
 Only questions that `bank.servable_sql` admits are candidates, so an unverified question, or one whose verification
 level is below VERIFY_MIN_LEVEL, is never served. A quiz or exam with per-type `counts` takes what the bank has and
-leaves the rest to a background job (ondemand.py); without counts (diagnostic, the `n`/`types` API) a concept with no
-candidate gets one made synchronously (`bank.generate_one`).
+leaves the rest to a background job (ondemand.py); without counts (diagnostic, micro-check, the `n`/`types` API) a
+concept with no candidate falls back to what is verified (`_try_concept`) and an urgent refill is queued. No request
+ever writes a question.
 """
 
 import math
@@ -237,13 +238,16 @@ def _difficulty_for(states_mean: float, p_target: float = P_TARGET) -> str:
     return min(bank.DIFFICULTIES, key=lambda d: abs(learner.sigmoid(states_mean - bank.DIFFICULTY_B[d]) - p_target))
 
 
-def _make_one(conn: psycopg.Connection, models: Models, settings: Settings, student_id: int, concept_id: int,
-              types: list[str], params: dict, now: datetime, difficulty: str | None) -> bool:
-    """No candidate for this concept: generate one synchronously (SPEC §10.1 last paragraph)."""
+def _refill(conn: psycopg.Connection, models: Models, settings: Settings, a: dict, concept_id: int, types: list[str],
+            params: dict, now: datetime, difficulty: str | None) -> None:
+    """Queue one more question for a concept the bank is short on (urgent, idempotent; `bank.enqueue_refill`). The
+    first asked type the concept can carry: numeric only when its material has equations."""
     allowed = [t for t in bank.concept_types(conn, concept_id) if t in types and bank.type_supported(settings, t)]
-    state = learner.current_states(conn, student_id, [concept_id], params, now)[concept_id][0]
-    diff = difficulty or _difficulty_for(learner.theta_eff(state, params, now))
-    return any(bank.generate_one(conn, models, settings, concept_id, t, diff) is not None for t in allowed)
+    if not allowed:
+        return
+    state = learner.current_states(conn, a["student_id"], [concept_id], params, now)[concept_id][0]
+    bank.enqueue_refill(models.pool, settings, a["course_id"], a["taxonomy_version_id"], concept_id, allowed[0],
+                        difficulty or _difficulty_for(learner.theta_eff(state, params, now)))
 
 
 # --- Assessments ---------------------------------------------------------------------------------------------------------
@@ -259,24 +263,40 @@ def _insert_attempt(conn: psycopg.Connection, assessment_id: int, student_id: in
 
 
 def _try_concept(conn, models, settings, a: dict, choice: Choice, types: list[str], params, now, dedup, rng, *,
-                 type_counts=None, difficulty=None, type_order=None) -> Picked | None:
-    def choose():
-        return choose_question(conn, settings, a["student_id"], a["course_id"], a["taxonomy_version_id"],
-                               choice.concept_id, types, params, now, dedup, rng, difficulty=difficulty,
-                               type_counts=type_counts, type_order=type_order)
-    pick = choose()
-    # Optional chat micro-checks use the verified bank only. Building a new question here would delay the
-    # already-grounded explanation by another generator/verifier cycle. Quizzes/exams keep their fallback.
-    if pick is None and a["kind"] != "microcheck" and _make_one(conn, models, settings, a["student_id"], choice.concept_id, types, params, now,
-                                  difficulty):
-        pick = choose()
-    return pick
+                 graph: Graph | None = None, type_counts=None, difficulty=None, type_order=None
+                 ) -> tuple[Picked, Choice] | None:
+    """A verified question for `choice`, never a newly written one (SPEC §10.4). When the bank lacks what was asked:
+    1. the same concept at another difficulty (closest predicted p), 2. the same concept in another verified type,
+    3. with `graph` (adaptive quiz only), a verified question on a direct prerequisite, marked "prerequisite check";
+    4. None, so the caller serves fewer. A concept short of BANK_REFILL_THRESHOLD unseen questions gets an urgent
+    refill queued for a later request. Returns the question and the choice it is served under."""
+    def choose(concept_id: int, ts: list[str], diff: str | None) -> Picked | None:
+        return choose_question(conn, settings, a["student_id"], a["course_id"], a["taxonomy_version_id"], concept_id,
+                               ts, params, now, dedup, rng, difficulty=diff, type_counts=type_counts,
+                               type_order=type_order if ts is types else None)
+    c = choice.concept_id
+    if len(_candidates(conn, settings, a["student_id"], a["course_id"], c, types, dedup)) < settings.bank_refill_threshold:
+        _refill(conn, models, settings, a, c, types, params, now, difficulty)
+    pick = choose(c, types, difficulty)
+    if pick is None and difficulty is not None:
+        pick = choose(c, types, None)
+    if pick is None and (others := [t for t in bank.TYPES if t not in types]):
+        pick = choose(c, others, None)
+    if pick is not None:
+        return pick, choice
+    for p in graph.prereqs.get(c, []) if graph else []:
+        if (pick := choose(p, list(bank.TYPES), None)) is not None:
+            state = learner.current_states(conn, a["student_id"], [p], params, now)[p][0]
+            return pick, Choice(p, choice.for_concept_id or c, choice.priority, learner.mastery(state, params, now),
+                                learner.retention(state.h, state.last, now))
+    return None
 
 
 def next_questions(conn: psycopg.Connection, models: Models, settings: Settings, assessment_id: int, n: int, *,
                    types: list[str] | None = None, now: datetime | None = None) -> list[int]:
     """Choose up to `n` questions for an existing quiz / exam / microcheck assessment and store one attempt each.
-    Returns the attempt ids, best first. Fewer than `n` (even zero) means the bank ran out for this scope."""
+    Returns the attempt ids, best first. Fewer than `n` (even zero) means the bank ran out for this scope; refills
+    for the concepts that came up short are then on their way."""
     now = now or datetime.now(UTC)
     a = conn.execute("SELECT * FROM assessments WHERE id = %s", (assessment_id,)).fetchone()
     if a["kind"] == "diagnostic":
@@ -293,10 +313,11 @@ def next_questions(conn: psycopg.Connection, models: Models, settings: Settings,
     made: list[int] = []
 
     def take(choice: Choice) -> bool:
-        pick = _try_concept(conn, models, settings, a, choice, types, params, now, dedup, rng,
-                            type_counts=counts if mixed else None)
-        if pick is None:
+        got = _try_concept(conn, models, settings, a, choice, types, params, now, dedup, rng,
+                           graph=graph if a["kind"] == "quiz" else None, type_counts=counts if mixed else None)
+        if got is None:
             return False
+        pick, choice = got
         made.append(_insert_attempt(conn, assessment_id, a["student_id"], pick, choice))
         t = conn.execute("SELECT type FROM questions WHERE id = %s", (pick.question_id,)).fetchone()["type"]
         counts[t] = counts.get(t, 0) + 1
@@ -408,13 +429,10 @@ def diagnostic_next(conn: psycopg.Connection, models: Models, settings: Settings
         table = concept_table(conn, a["student_id"], graph, [c], params, now)
         _, m, r = table[c]
         choice = Choice(c, None, priority(m, r), m, r)
-        pick = _try_concept(conn, models, settings, a, choice, list(bank.GEN_TYPES), params, now, dedup, rng,
-                            difficulty="medium", type_order=list(bank.GEN_TYPES))
-        if pick is None:                                     # no medium question: any difficulty, closest p
-            pick = _try_concept(conn, models, settings, a, choice, list(bank.GEN_TYPES), params, now, dedup, rng,
-                                type_order=list(bank.GEN_TYPES))
-        if pick is not None:
-            return _insert_attempt(conn, assessment_id, a["student_id"], pick, choice)
+        got = _try_concept(conn, models, settings, a, choice, list(bank.GEN_TYPES), params, now, dedup, rng,
+                           difficulty="medium", type_order=list(bank.GEN_TYPES))   # no medium: any difficulty, closest p
+        if got is not None:
+            return _insert_attempt(conn, assessment_id, a["student_id"], *got)
         unavailable.add(c)
         conn.execute("UPDATE assessments SET selection_params = selection_params || %s WHERE id = %s",
                      (Jsonb({"unavailable": sorted(unavailable)}), assessment_id))
@@ -472,7 +490,7 @@ def create_assessment(conn: psycopg.Connection, models: Models, settings: Settin
     else:
         made = next_questions(conn, models, settings, aid, n_eff, types=types, now=now)
     if not made:
-        raise SelectionError("no servable question is available for this scope yet")
+        raise SelectionError("no servable question is available for this scope yet; questions are being written, try again shortly")
     return aid, made
 
 

@@ -29,30 +29,104 @@ def qrows(conn, cid, **where):
     return conn.execute(sql + " ORDER BY q.id", args).fetchall()
 
 
-def test_activation_ends_ready_and_the_warm_up_writes_one_mcq_per_top_concept(stack, seed, conn):
+def test_course_is_ready_before_the_starter_bank_and_expansion_and_refills_run_behind_it(stack, seed, conn):
+    """The focused flow of SPEC §10.1: activation -> ready; starter (one verified medium question per concept) ->
+    "starter bank ready"; expansion (other types, easy/hard) at a lower priority; selection never writes a question,
+    it falls back to another verified type and queues one idempotent refill."""
+    from conftest import new_student, run_pipeline
+    from test_taxonomy import TERMS, TEXTS, TRUTH
+
+    from app.assessment import selection
+
+    stack.chat.terms, stack.chat.prereq_truth = TERMS, TRUTH
+    s = stack.settings
+    s.bank_starter_per_concept, s.bank_background_expansion, s.bank_questions_per_cell = 1, True, 1
+    cid, _, _ = seed(TEXTS)
+
+    def course():
+        conn.commit()
+        return conn.execute("SELECT * FROM courses WHERE id = %s", (cid,)).fetchone()
+
+    def fills():
+        return {j["dedupe_key"].split(":")[0]: j for j in conn.execute(
+            "SELECT * FROM jobs WHERE course_id = %s AND kind = 'fill_bank' ORDER BY id", (cid,))}
+
+    def written():
+        return len([c for c in stack.chat.calls if c["schema"] == "GeneratedQuestion"])
+
+    while not fills():                                                           # up to the activation
+        assert stack.pipeline.run_once()
+    c = course()
+    assert c["state"] == "ready" and qrows(conn, cid) == [] and written() == 0    # ready with an empty bank
+    events = [(e["from_state"], e["to_state"]) for e in conn.execute("SELECT * FROM course_events WHERE course_id = %s ORDER BY id", (cid,))]
+    assert events[-2:] == [("ingesting", "building_taxonomy"), ("building_taxonomy", "ready")]   # no bank stage
+    status = bank.coverage(conn, s, c)
+    assert (status.starter_ready, status.generating, status.covered) == (False, True, 0)
+
+    while fills()["fill_bank"]["status"] != "succeeded":                         # the starter fill, one cell per claim
+        assert stack.pipeline.run_once()
+        conn.commit()
+    c, v = course(), course()["active_taxonomy_version_id"]
+    order = bank.fill_order(conn, v)
+    status = bank.coverage(conn, s, c)
+    assert c["state"] == "ready" and status.starter_ready and status.generating           # "starter bank ready", more coming
+    assert status.covered == len(order) == fills()["fill_bank"]["checkpoint"]["made"] and status.concepts >= len(order)
+    verified = qrows(conn, cid, status="verified")
+    assert len(verified) == len(order) and {q["difficulty_label"] for q in verified} == {"medium"}
+    assert {q["type"] for q in verified} == {"mcq"} and all(q["verification_id"] for q in verified)
+    assert conn.execute("SELECT count(*) AS n FROM question_sources qs JOIN questions q ON q.id = qs.question_id"
+                        " WHERE q.course_id = %s", (cid,)).fetchone()["n"] >= len(verified)       # evidence kept
+    assert {q["taxonomy_version_id"] for q in verified} == {v}
+    expand = fills()["expand_bank"]
+    assert expand["status"] == "queued" and expand["priority"] < fills()["fill_bank"]["priority"] < 0
+
+    # Selection: the concept has only its starter mcq. An msq is asked for: the verified mcq is served, nothing is
+    # written in the request, and one urgent refill is queued (twice asked, once queued).
+    sid, concept, before = new_student(conn), order[0], written()
+    conn.commit()
+    for _ in range(2):
+        with conn.transaction():
+            aid, attempts = selection.create_assessment(conn, stack.models, s, sid, cid, "quiz", {"concept_ids": [concept]},
+                                                        1, ["msq"])
+        conn.execute("DELETE FROM attempts WHERE assessment_id = %s", (aid,))    # so the second ask sees it unseen again
+        conn.commit()
+        assert len(attempts) == 1 and written() == before
+    refills = conn.execute("SELECT * FROM jobs WHERE course_id = %s AND dedupe_key LIKE 'refill_bank:%%'", (cid,)).fetchall()
+    assert len(refills) == 1 and refills[0]["status"] == "queued"                # difficulty: what suits the student
+    assert refills[0]["dedupe_key"].startswith(f"refill_bank:{concept}:msq:")
+    assert refills[0]["priority"] > 0
+
+    run_pipeline(stack)                                                          # refill first, then the expansion
+    conn.commit()
+    status = bank.coverage(conn, s, course())
+    assert status.starter_ready and not status.generating
+    assert {j["status"] for j in fills().values()} == {"succeeded"}
+    verified = qrows(conn, cid, status="verified")
+    assert {q["difficulty_label"] for q in verified} == {"easy", "medium", "hard"} and {"mcq", "msq"} <= {q["type"] for q in verified}
+    numeric = {r["concept_id"] for r in conn.execute(
+        "SELECT qc.concept_id FROM question_concepts qc JOIN questions q ON q.id = qc.question_id"
+        " WHERE q.course_id = %s AND q.type = 'numeric'", (cid,))}
+    assert all(bank.has_numeric_content(conn, x) for x in numeric)               # numeric only with numeric evidence
+
+
+def test_starter_concept_cap_takes_roots_and_prerequisites_first(stack, seed, conn):
     from conftest import run_pipeline
     from test_taxonomy import TERMS, TEXTS, TRUTH
 
     stack.chat.terms, stack.chat.prereq_truth = TERMS, TRUTH
-    stack.settings.bank_warm_per_source = 2
+    stack.settings.bank_starter_per_concept, stack.settings.bank_starter_concept_cap = 1, 2
     cid, _, _ = seed(TEXTS)
     run_pipeline(stack)
-    course = conn.execute("SELECT * FROM courses WHERE id = %s", (cid,)).fetchone()
-    assert course["state"] == "ready"
-    events = [(e["from_state"], e["to_state"]) for e in conn.execute("SELECT * FROM course_events WHERE course_id = %s ORDER BY id", (cid,))]
-    assert events[-2:] == [("ingesting", "building_taxonomy"), ("building_taxonomy", "ready")]   # no bank stage
-    job = conn.execute("SELECT * FROM jobs WHERE course_id = %s AND kind = 'fill_bank'", (cid,)).fetchone()
-    assert job["status"] == "succeeded" and job["taxonomy_version_id"] == course["active_taxonomy_version_id"]
-    assert job["priority"] < 0                                                    # below ingestion and quizzes
-    cells = bank.warm_cells(conn, stack.settings, course["active_taxonomy_version_id"])
-    assert 1 <= len(cells) <= 2 * conn.execute("SELECT count(*) AS n FROM sources WHERE course_id = %s", (cid,)).fetchone()["n"]
-    assert len(set(cells)) == len(cells) and job["checkpoint"]["made"] == len(cells)
-    verified = qrows(conn, cid, status="verified")
-    assert {(q["type"], q["difficulty_label"]) for q in verified} == {("mcq", "medium")}
+    v = conn.execute("SELECT active_taxonomy_version_id AS v FROM courses WHERE id = %s", (cid,)).fetchone()["v"]
+    order = bank.fill_order(conn, v)
+    assert [c["c"] for c in bank.fill_cells(conn, stack.settings, v, "starter")] == order[:2]
     by_concept = {r["concept_id"] for r in conn.execute(
         "SELECT qc.concept_id FROM question_concepts qc JOIN questions q ON q.id = qc.question_id"
         " WHERE q.course_id = %s AND q.status = 'verified'", (cid,))}
-    assert by_concept == set(cells)
+    assert by_concept == set(order[:2])
+    stack.settings.bank_fill_mode = "dense"                                      # dense: every cell in the first job
+    assert len(bank.fill_cells(conn, stack.settings, v, "starter")) > len(order)
+    assert bank.fill_cells(conn, stack.settings, v, "expand") == []
 
 
 def test_warm_up_off_writes_nothing(stack, seed, conn):
@@ -60,7 +134,7 @@ def test_warm_up_off_writes_nothing(stack, seed, conn):
     from test_taxonomy import TERMS, TEXTS, TRUTH
 
     stack.chat.terms, stack.chat.prereq_truth = TERMS, TRUTH
-    cid, _, _ = seed(TEXTS)                                     # tests default to BANK_WARM_PER_SOURCE=0
+    cid, _, _ = seed(TEXTS)                                     # tests default to BANK_STARTER_PER_CONCEPT=0
     run_pipeline(stack)
     assert conn.execute("SELECT state FROM courses WHERE id = %s", (cid,)).fetchone()["state"] == "ready"
     assert qrows(conn, cid) == [] and not [c for c in stack.chat.calls if c["schema"] == "GeneratedQuestion"]
@@ -224,7 +298,7 @@ def test_failed_cell_is_skipped_not_fatal(stack, seed, conn):
     from test_taxonomy import TERMS, TEXTS, TRUTH
 
     stack.chat.terms, stack.chat.prereq_truth = TERMS, TRUTH
-    stack.settings.bank_warm_per_source = 2
+    stack.settings.bank_starter_per_concept = 1
     stack.chat.blind_hook = lambda q, out: {**out, "answerable": False}         # nothing ever verifies
     cid, _, _ = seed(TEXTS)
     run_pipeline(stack)
@@ -239,7 +313,7 @@ def test_infrastructure_failure_retries_the_job_not_the_cell(stack, seed, conn):
     from test_taxonomy import TERMS, TEXTS, TRUTH
 
     stack.chat.terms, stack.chat.prereq_truth = TERMS, TRUTH
-    stack.settings.bank_warm_per_source = 2
+    stack.settings.bank_starter_per_concept = 1
     calls = {"n": 0}
 
     def boom(schema):

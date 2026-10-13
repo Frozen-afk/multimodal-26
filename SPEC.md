@@ -520,13 +520,19 @@ After each activation a lowest-priority job (`TOPIC_SUMMARIES`, default on) writ
 ## 10. Assessment
 
 ### 10.1 Bank (`assessment/bank.py`, `assessment/ondemand.py`)
-Questions are written on demand. Activating the first taxonomy version moves the course straight to `ready`; the bank is not a pipeline stage.
+Questions are written in the background, never in a request. Activating the first taxonomy version moves the course straight to `ready`; the bank is not a pipeline stage.
 - **Quiz request** (`POST /assessments` with `counts`): the student asks for 0/2/4/6/8/10 questions of each type: `mcq` (single correct, SCQ in the UI), `msq` (multiple correct, MCQ in the UI) and `numeric`. Short answers are no longer written (older banks keep them and they are still graded). `ondemand.plan()` orders the scope's concepts weakest / most due first (an exam goes round the topics), spreads each type's questions over the concepts that can carry it (numeric needs equations in the concept's units), serves what the verified bank already has, and queues one `generate_questions` job (priority 5) for the rest. No model is called in the request.
 - **`generate_questions` job**: one slot per claim, each through steps 1-5 below; a verified question is stored in the bank and added to the assessment in the same fenced transaction, then the job yields. A slot that never verifies tries up to 2 other concepts of the scope, then counts as missing. `GET /assessments/{id}` reports per-type `requested`, `ready` and `missing` and the job status (`writing`, `done`, `stopped`); the assessment is finished only when nothing is unanswered and writing is over.
 - **Coverage**: the scope's concepts go round the topics (each topic's weakest / most due concept first); types take turns and each question takes the least-used concept that can carry its type, so a quiz covers every topic and concept it can before repeating one.
 - **Sources**: the writer sees each passage with a `Source:` line (file, page / slide / video time, figure); `gen_question` v2 makes a stem name that place instead of "the provided text", and a stem that points at unseen text ("the provided text", "the visual guide", "the figure above") is dropped before verification. Each question carries its source references (file and location, no excerpt) so the student sees where it comes from before answering.
 - **History**: `GET /courses/{id}/assessments` lists the student's quizzes, exams and diagnostics of that course; an unfinished one resumes at its first unanswered question.
-- **Warm-up** (`fill_bank` job, priority -10, after each activation): one single-correct question for each of the `BANK_WARM_PER_SOURCE` (default 2) concepts each file teaches most, so a first quiz can start at once. It never changes the course state.
+- **Starter bank** (`fill_bank` job, phase `starter`, priority -10, after each activation): one verified `medium` question (`BANK_STARTER_PER_CONCEPT`, default 1; 0 = no starter fill) for each concept that has evidence. Type: the first of `mcq`, `msq`, `numeric` the concept supports and the checks accept (`numeric` only when the concept's units contain equations; `msq` only with `blind_answer` v2). Order (`bank.fill_order`): roots and prerequisites of other concepts first, then the rest, syllabus order inside each group; `BANK_STARTER_CONCEPT_CAP` (default 0 = all) limits the starter to the first N. A concept that already has enough servable medium questions (carried ones count) is skipped; one for which nothing verifies is skipped and logged. One cell per claim, then the job yields.
+- **Readiness rule**: the course is `ready` when the first taxonomy version is activated. No bank job changes the course state or blocks chat; a failed bank job changes nothing. "Starter bank ready" is a status, not a state (below).
+- **Background expansion** (phase `expand`, priority -30, queued by the starter when it ends; `BANK_BACKGROUND_EXPANSION`, default true): the concepts past the cap, then every concept × type × difficulty cell (`medium`, `easy`, `hard`), one question per cell before a second, up to `BANK_QUESTIONS_PER_CELL` (default 2). It writes one question per claim and stands back (20 s) while any higher-priority job is runnable, so alternate types and easy/hard questions are written only when the worker is idle or on demand (a quiz's `generate_questions` job, a refill).
+- **Urgent refill** (phase `refill`, priority 5, queued by selection, §10.4): one more question for one concept, type and difficulty. Idempotent: dedupe key `refill_bank:<concept>:<type>:<difficulty>`, one active job at a time. It is queued on its own connection, so it survives a request that ends in 422, and a failure to queue never fails the request.
+- **Dense mode** (`BANK_FILL_MODE=dense`; default `starter`): the first job fills every cell up to `BANK_QUESTIONS_PER_CELL` and there is no expansion job. It does not block readiness either.
+- **Status** (`bank.coverage`, `BankStatusOut`, in `CourseOut.bank` and `AssessmentOut.bank`): `starter_ready` (the starter job of the active version has gone through its concepts, or every concept has a verified question), `generating` (a `fill_bank` job of the active version is queued or running), `concepts`, `covered` (concepts with at least one servable question). The UI shows "Starter bank ready" and "additional questions generating".
+- Every phase uses the per-question steps below unchanged, so verification level, evidence provenance (`question_sources`), dedup and the taxonomy version of each question are as before. A fill job stops when its version is no longer active.
 
 Per question:
 1. `gen` → `GeneratedQuestion` from the concept's top units (accepted tags, definition and example roles, `source`/`derived` only). MCQ: 4 options, exactly 1 correct, and each distractor names a misconception. MSQ: 4 options, 2 or 3 correct, each wrong option names a misconception. Misconceptions are upserted into `misconceptions`.
@@ -537,7 +543,7 @@ Per question:
 
 Only `verified` questions with `level ≥ VERIFY_MIN_LEVEL` are served. The level is shown on the question and in the report.
 
-When a diagnostic (or a quiz requested with `n`/`types` instead of `counts`) finds no eligible question, `bank.generate_one(concept, type, difficulty)` runs synchronously with the same steps.
+No request writes a question. `bank.generate_one` (synchronous, same steps) remains for scripts and tests only.
 
 ### 10.2 Numeric sandbox (`assessment/numeric.py`), a trust boundary
 Solver code is LLM output and must be treated as hostile.
@@ -559,9 +565,17 @@ Solver code is LLM output and must be treated as hostile.
 4. For each, choose the unseen question (no attempt by this student with the same signature, and stem cosine < `dedup_stem_cosine` to the student's past stems) whose `p` is closest to 0.675, preferring `0.6 ≤ p ≤ 0.75`. Store `predicted_p` on the attempt. Numeric questions get fresh parameters, so they never repeat.
 5. `kind="exam"`: fixed topic coverage in proportion to concept count, mixed types, no prerequisite substitution.
 
+**When the bank lacks the question asked for** (`selection._try_concept`; diagnostic, micro-check, and a quiz or exam requested with `n`/`types`), in this order:
+1. the same concept at another difficulty (the unseen question with the closest predicted p);
+2. the same concept in another verified type (short answers of older banks included);
+3. adaptive quiz only: a verified question on a direct prerequisite, marked "prerequisite check" (an exam keeps its fixed coverage, a diagnostic its own descent, a micro-check its cited concept);
+4. fewer questions than asked (a 422 when there is none at all).
+
+A concept on which the student has fewer than `BANK_REFILL_THRESHOLD` (default 1; 0 = never) unseen servable questions of the asked types gets an urgent refill queued (§10.1). A quiz or exam with per-type `counts` keeps the types the student asked for: it serves what the bank has (any difficulty) and its own `generate_questions` job writes the rest.
+
 The assessment stores its taxonomy version and `selection_params`.
 
-**Diagnostic** (`kind="diagnostic"`, new student): start from the root concepts (no accepted prerequisites) in syllabus order and ask one medium question each. If an answer is correct, move to that concept's dependents and skip their easy prerequisites. If it is wrong, stop descending that branch. Stop at 10 questions.
+**Diagnostic** (`kind="diagnostic"`, new student): start from the root concepts (no accepted prerequisites) in syllabus order and ask one medium question each (the starter bank holds these). If an answer is correct, move to that concept's dependents and skip their easy prerequisites. If it is wrong, stop descending that branch. Stop at 10 questions.
 
 ### 10.5 Tutor turn (`tutor.py`)
 1. Save the user message. Retrieve with `enrich=TUTOR_ENRICHMENT` (§7.1), then produce the `Answer` (§8.1; §8 when enrichment is off).
