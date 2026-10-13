@@ -6,8 +6,7 @@ import json
 
 import httpx
 import pytest
-
-from app.llm import InvalidOutput, LLMError, Models, OllamaChat, OpenAIChat, make_chat, ollama_root
+from app.llm import DegenerateOutput, LLMError, Models, OllamaChat, OpenAIChat, make_chat, ollama_root
 from app.models import SufficiencyCheck
 
 VARS = {"question": "q", "passages": "[U1] p"}
@@ -168,7 +167,7 @@ def test_token_repeat_abort_is_invalid_output_naming_role_model_and_prompt(ollam
                 return httpx.Response(500, json={"error": "prediction aborted, token repeat limit reached"})
             return super().__call__(request)
     srv = Looping()
-    with pytest.raises(InvalidOutput, match=r"verify \(model gemma, prompt sufficiency v1\).*token repeat limit"):
+    with pytest.raises(DegenerateOutput, match=r"verify \(model gemma, prompt sufficiency v1\).*token repeat limit"):
         ollama(srv).complete("verify", "sufficiency", VARS, SufficiencyCheck)
     assert len(srv.chats) == 1 and runs(conn) == ["invalid_output"]       # deterministic: not resent
 

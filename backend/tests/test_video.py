@@ -4,11 +4,10 @@ exact timestamps and provenance, resume from a checkpoint, and no partial data a
 import itertools
 
 import pytest
-from fakes import EBML_HEAD, MP4_HEAD, make_video
-
 from app import jobs
 from app.ingest.media import Word
 from app.ingest.video import GROUP_SEGMENTS, MAX_SEGMENT_SECONDS, MIN_SEGMENT_SECONDS, make_segments
+from fakes import EBML_HEAD, MP4_HEAD, make_video
 
 
 def speak(t: float, text: str, step: float = 0.5) -> list[list]:
@@ -439,3 +438,31 @@ def test_video_without_a_useful_extension_is_accepted_by_content(api, conn):
     assert api.up(b"plain text", "notes").status_code == 415                               # not a video: still refused
     assert api.up(make_video(raw=b"{ not json"), "broken").status_code == 422              # a video head, probe fails
     assert api.up(make_video({"duration": 10, "words": [], "cuts": [], "video": False}), "song").status_code == 422
+
+
+def test_video_recovers_from_a_frame_token_loop_without_losing_transcript_or_provenance(vapi, conn):
+    from app.llm import DegenerateOutput
+
+    calls = 0
+
+    def describe_frame(image, context, default):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise DegenerateOutput("prediction aborted, token repeat limit reached")
+        return f"Slide on screen {context}"
+
+    vapi.stack.chat.vlm_hook = describe_frame
+    sid, jid = upload_ok(vapi, LECTURE)
+    drain(vapi.stack.worker)
+    rows = {u["ingest_key"]: u for u in units(conn, sid)}
+    assert sorted(rows) == ["k0", "k1", "k2", "s0", "s2"]
+    assert jobs.get_job(conn, jid)["status"] == "succeeded"
+    assert conn.execute("SELECT state FROM sources WHERE id = %s", (sid,)).fetchone()["state"] == "ready"
+    assert vapi.stack.media.transcriber.calls == 1 and calls == 4
+    recovered = conn.execute("SELECT status, params FROM model_runs WHERE role = 'vlm' ORDER BY id").fetchall()
+    assert recovered[0]["status"] == "invalid_output" and recovered[0]["params"]["seed"] == 0
+    assert recovered[1]["status"] == "ok" and recovered[1]["params"]["seed"] == 1
+    frame = rows["k0"]
+    assert frame["model_run_id"] == conn.execute("SELECT id FROM model_runs WHERE role = 'vlm' AND status = 'ok' ORDER BY id LIMIT 1").fetchone()["id"]
+    assert (frame["t_start"], frame["t_end"]) == (0, 100)

@@ -51,7 +51,8 @@ class InvalidOutput(LLMError):
 
 class DegenerateOutput(InvalidOutput):
     """The endpoint aborted the generation because the model looped (Ollama: "token repeat limit reached"). The call is
-    deterministic, so the same request loops again: callers fail closed as for any invalid output, no retry."""
+    deterministic, so resending unchanged is unsafe. Callers fail closed; image ingestion may explicitly retry
+    with bounded, different sampling settings. Verification never silently accepts a looped response."""
 
 
 @dataclass
@@ -397,7 +398,7 @@ def structured_call(chat: ChatClient, *, model: str, messages: list[dict], schem
             if observe:
                 observe(attempt, "invalid_output", None, f"{type(e).__name__}: {e}", int((time.monotonic() - t0) * 1000),
                         None)
-            raise InvalidOutput(f"{label}: {e}") from e
+            raise DegenerateOutput(f"{label}: {e}") from e
         except Exception as e:
             if observe:
                 observe(attempt, "error", None, f"{type(e).__name__}: {e}", int((time.monotonic() - t0) * 1000), None)

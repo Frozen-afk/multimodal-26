@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.ingest.pdf import BBox, Block, Picture
-from app.llm import Models
+from app.llm import DegenerateOutput, Models
 from app.models import FigureDescription
 
 FIGURE_DPI = 150
@@ -132,6 +132,18 @@ def remove_source_files(root: Path, source: dict) -> None:
 
 
 def describe(models: Models, job_id: int, png: bytes, context: str):
-    """VLM description of one image. The run is keyed by the image hash, so a retry reuses it."""
-    return models.complete("vlm", "describe_figure", {"context": context}, FigureDescription, images=[png],
-                           job_id=job_id)
+    """Describe an image, retrying only a detected token loop with a different seed/temperature.
+
+    The three sampling settings are stable cache keys, so a successful recovery is reused on job resume.
+    Malformed JSON and transport errors retain their existing behavior; no description is fabricated or skipped.
+    """
+    for attempt, temperature in enumerate((0.0, 0.2, 0.4)):
+        try:
+            return models.complete("vlm", "describe_figure", {"context": context}, FigureDescription, images=[png],
+                                   job_id=job_id, seed=attempt, temperature=temperature)
+        except DegenerateOutput:
+            if attempt == 2:
+                raise
+            log.warning("VLM token loop for job %s (%s); retrying image with different sampling (%s/2)",
+                        job_id, context, attempt + 1)
+    raise AssertionError("unreachable")

@@ -440,3 +440,37 @@ def test_extension_types_are_listed():
     from app import sources
     assert set(sources.ALLOWED) == {".pdf", ".pptx", ".mp4", ".webm", ".mkv"}
     assert sources.ALLOWED[".mp4"][2] == 2048 * sources.MB and sources.ALLOWED[".pptx"][2] == 200 * sources.MB
+
+
+@pytest.mark.parametrize("failure", ["loop", "transport", "malformed"])
+def test_image_description_recovery_is_bounded_and_specific(failure):
+    from unittest.mock import Mock
+
+    from app.ingest.figures import describe
+    from app.llm import DegenerateOutput, InvalidOutput, LLMError
+
+    models = Mock()
+    error = {"loop": DegenerateOutput("token repeat limit reached"), "transport": LLMError("timeout"),
+             "malformed": InvalidOutput("invalid JSON")}[failure]
+    models.complete.side_effect = error
+    with pytest.raises(type(error)):
+        describe(models, 3, b"image", "a lecture frame")
+    assert models.complete.call_count == (3 if failure == "loop" else 1)
+    assert [c.kwargs["seed"] for c in models.complete.call_args_list] == ([0, 1, 2] if failure == "loop" else [0])
+
+
+def test_image_description_recovers_after_loop_and_retains_image_and_provenance():
+    from unittest.mock import Mock
+
+    from app.ingest.figures import describe
+    from app.llm import DegenerateOutput
+
+    recovered = object()
+    models = Mock()
+    models.complete.side_effect = [DegenerateOutput("token repeat limit reached"), recovered]
+    assert describe(models, 8, b"same image", "frame at 30s") is recovered
+    assert models.complete.call_count == 2
+    for call in models.complete.call_args_list:
+        assert call.args[:3] == ("vlm", "describe_figure", {"context": "frame at 30s"})
+        assert call.kwargs["images"] == [b"same image"] and call.kwargs["job_id"] == 8
+    assert models.complete.call_args.kwargs["temperature"] == 0.2
