@@ -8,11 +8,10 @@ from datetime import UTC, datetime, timedelta
 
 import pymupdf
 import pytest
+from app import learner
 from conftest import concept_id, pad, run_pipeline
 from fakes import make_pdf, make_pptx, make_video
 from test_assessment_api import body_for
-
-from app import learner
 
 GD = pad("Gradient descent updates the weights using the learning rate on every step of training the network.")
 OVER = pad("Overfitting means the model memorises noise in the training data so new data is predicted badly.")
@@ -35,6 +34,21 @@ def ask(api, cid, q, sid=None):
     assert r.status_code == 200, r.text
     return r.json()
 
+
+
+def ready_assessment(api, body):
+    """A verified question is served now or after the durable refill, never generated in the request."""
+    before = len([x for x in api.stack.chat.calls if x["schema"] == "GeneratedQuestion"])
+    result = api.post("/assessments", json=body)
+    assert len([x for x in api.stack.chat.calls if x["schema"] == "GeneratedQuestion"]) == before
+    if result.status_code == 422:
+        assert "questions are being written" in result.text, result.text
+        run_pipeline(api.stack)
+        before = len([x for x in api.stack.chat.calls if x["schema"] == "GeneratedQuestion"])
+        result = api.post("/assessments", json=body)
+        assert len([x for x in api.stack.chat.calls if x["schema"] == "GeneratedQuestion"]) == before
+    assert result.status_code == 201, result.text
+    return result.json()
 
 def test_end_to_end_demo(api, conn):
     st, cid = api.stack, api.cid
@@ -69,15 +83,15 @@ def test_end_to_end_demo(api, conn):
                                         "exam_date": (datetime.now(UTC) + timedelta(days=14)).date().isoformat()})
     topics = [x["id"] for x in api.get(f"/courses/{cid}/taxonomy").json()["concepts"] if x["kind"] == "topic"]
     assert api.post(f"/students/{sid}/intake", json={"course_id": cid, "self_ratings": {topics[0]: 4}}).status_code == 200
-    diag = api.post("/assessments", json={"student_id": sid, "course_id": cid, "kind": "diagnostic", "n": 10}).json()
+    diag = ready_assessment(api, {"student_id": sid, "course_id": cid, "kind": "diagnostic", "n": 10})
     q = diag["questions"][0]
     while q:
         g = api.post(f"/attempts/{q['attempt_id']}", json=body_for(conn, q["attempt_id"], True)).json()
         q = g["next_question"]
     gd = concept_id(conn, cid, "gradient descent")
     before = learner.mastery(learner.load_states(conn, sid, [gd])[gd], learner.load_params(conn, 1))
-    quiz = api.post("/assessments", json={"student_id": sid, "course_id": cid, "kind": "quiz", "n": 1,
-                                          "scope": {"concept_ids": [gd]}, "types": ["mcq"]}).json()
+    quiz = ready_assessment(api, {"student_id": sid, "course_id": cid, "kind": "quiz", "n": 1,
+                                          "scope": {"concept_ids": [gd]}, "types": ["mcq"]})
     q = quiz["questions"][0]
     assert q["verification_level"] >= 2
     wrong = next(i for i, o in enumerate(conn.execute("SELECT options FROM questions WHERE id = %s", (q["question_id"],)).fetchone()["options"])
@@ -88,7 +102,7 @@ def test_end_to_end_demo(api, conn):
     assert after < before                                                    # the distractor lowered mastery
     rep = api.get(f"/assessments/{quiz['id']}/report").json()
     assert [m["description"] for m in rep["misconceptions"]] == [g["misconception"]]
-    second = api.post("/assessments", json={"student_id": sid, "course_id": cid, "kind": "quiz", "n": 3}).json()
+    second = ready_assessment(api, {"student_id": sid, "course_id": cid, "kind": "quiz", "n": 3})
     seen = {r["question_id"] for r in conn.execute("SELECT question_id FROM attempts WHERE assessment_id = %s", (quiz["id"],))}
     assert not seen & {x["question_id"] for x in second["questions"]}        # a second quiz repeats no question
     assert learner.replay_mismatches(conn, sid) == []

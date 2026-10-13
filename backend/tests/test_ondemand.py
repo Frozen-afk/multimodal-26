@@ -5,8 +5,8 @@ import pytest
 from app.assessment import ondemand
 from app.main import create_app
 from conftest import concept_id
-from fastapi.testclient import TestClient
 from fakes import FakeChat
+from fastapi.testclient import TestClient
 
 NONE = {"mcq": 0, "msq": 0, "numeric": 0}
 
@@ -367,7 +367,15 @@ def test_diagnostic_quiz_and_exam_all_work_with_old_prompt_pins(bankc, conn):
     conn.commit()
     with TestClient(create_app(s, bankc.factory)) as c:
         sid = c.act_as()
-        r = c.post("/assessments", json={"student_id": sid, "course_id": bankc.cid, "kind": "diagnostic", "scope": {}, "n": 5})
+        body = {"student_id": sid, "course_id": bankc.cid, "kind": "diagnostic", "scope": {}, "n": 5}
+        before = len([x for x in bankc.chat.calls if x["schema"] == "GeneratedQuestion"])
+        r = c.post("/assessments", json=body)
+        assert r.status_code == 422 and "questions are being written" in r.text
+        assert len([x for x in bankc.chat.calls if x["schema"] == "GeneratedQuestion"]) == before
+        # The refill persists even though the failed assessment transaction rolled back.
+        assert conn.execute("SELECT count(*) AS n FROM jobs WHERE dedupe_key LIKE 'refill_bank:%%' AND status = 'queued'").fetchone()["n"] > 0
+        run_jobs(bankc)
+        r = c.post("/assessments", json=body)
         assert r.status_code == 201, r.text
         assert len(r.json()["questions"]) == 1
         made = [ask(c, sid, bankc.cid, {"mcq": 2, "msq": 2}), ask(c, sid, bankc.cid, {"mcq": 2, "msq": 2}, kind="exam")]
