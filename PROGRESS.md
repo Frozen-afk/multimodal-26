@@ -1,5 +1,50 @@
 # PROGRESS
 
+## Video ingestion: defensive media handling after a remote `IndexError` (2026-10-13, uncommitted)
+
+Report: a video upload on another machine failed with `IndexError: tuple index out of range`; the course page showed only
+"Could not be processed: IndexError: tuple index out of range". The file, database, traceback and logs of that machine are
+not available. **The root cause is not proven.** This is an audit of the local code and a defensive fix.
+
+Code paths audited:
+- `backend/app/sources.py`: `save_upload`, `_stream_to_temp`, `_check_video` (extension allow-list, magic bytes, upload probe).
+- `backend/app/ingest/media.py`: `_run`, `FfprobeProber.probe`, `WhisperTranscriber.transcribe`, `ContentSceneDetector.cuts`, `FfmpegFrames.frame`.
+- `backend/app/ingest/video.py`: `run_video`, `make_segments`, `_split`, stored `asr` run decoding, checkpoint handling.
+- `backend/app/ingest/jobs.py` (`make_ingest_source`), `backend/app/ingest/units.py` (`publish`, `abandon`), `backend/app/worker.py` (`_execute`), `backend/app/jobs.py` (`fail`, `_bury`, `retry`).
+- `backend/app/courses.py` (`last_error` in the course payload), `frontend/src/CoursePage.tsx` (shows `job.last_error` as text).
+
+Findings (unsafe indexing, unpacking and shape assumptions in the video path):
+- `run_video` always called the transcriber, also for a video with no audio track. With the real stack this asks faster-whisper
+  (PyAV) to decode an audio stream that does not exist. This is the most likely source of the reported error; it was not reproduced here (PyAV is not installed).
+- `WhisperTranscriber`: `segments, info = model.transcribe(...)` (fixed 2-unpack), `w.word.strip()` on a word that may be `None`.
+- `ContentSceneDetector`: `for start, _end in detect(...)[1:]` (fixed 2-unpack of each scene).
+- `FfprobeProber`: only `ValueError`/`KeyError`/`TypeError` were caught; a JSON list, a non-dict stream or `"format": []` raised `AttributeError`. Duration came from `format.duration` only. An attached picture (cover art) counted as a picture track.
+- `run_video`: `Word(*w)` and `stored["words"]`/`stored["cuts"]` on a stored run; frame bytes were not checked; a NaN duration was not rejected by name.
+- The worker stored `f"{type(e).__name__}: {e}"` for any exception, so a raw exception text reached the UI. `ffprobe` stderr (which contains the stored file path) was part of a `MediaError` message.
+- No unsafe index was found in `make_segments`/`_split` (an empty word list and an empty cut list are handled), and none in `units.publish`/`abandon`.
+
+Defensive fixes:
+- `MediaError(reason, *, stage, retryable, source_id, cause)`. `str()` = `reason [stage=...; retryable=yes|no; source=N; cause=Type@file.py:line]`; without a stage it is the plain reason, so PPTX conversion and voice errors are unchanged. This string is what `jobs.last_error`, `job_attempts.error` and `sources.error` store and what the course page shows.
+- `video._stage(name, source, root)` wraps every media step (`probe`, `transcription`, `scene_detection`, `segmentation`, `frame_extraction`). A `MediaError` gets the stage and source id, and the data directory and file path are replaced by `<data>`/`<file>`. Any other exception becomes a `MediaError` with a fixed reason and `cause` = exception type + file name and line (no message, no path). `LeaseLost` passes through. VLM, embedding and database errors are not wrapped.
+- Silent video: valid. No audio track -> the transcriber is not called, keyframe units only. With `EXTRACT_FIGURES=false` the error is "audio stream required: ...".
+- Audio-only file, cover-art-only "video", unknown/NaN/zero/over-limit duration: explicit `probe` errors (upload: 422 as before).
+- `media.parse_probe`: every field type-checked; duration = container, else the first stream with one; `MediaInfo.frame_rate` from `avg_frame_rate`/`r_frame_rate` (`_rate`: `0/0`, `30/`, `a/b`, `1/2/3`, non-strings -> `None`, never an error). The frame rate is recorded only; nothing depends on it.
+- Whisper result and scene list are shape-checked before unpacking; transcript words and cuts are validated (`_words`, `_cuts`); a malformed stored `asr` run is recomputed; a frame that is not PNG bytes is a `frame_extraction` error.
+- Upload: a file whose name has no allowed extension is accepted when its first bytes are an MP4 (`ftyp`) or EBML (WebM/Matroska) signature; it is stored as `original.mp4`/`.webm`/`.mkv` and still must pass the probe. Any other content keeps the 415. A PDF or PPTX without its extension is still refused (unchanged).
+- Tool or library missing and tool timeout are `retryable=yes`; file-content errors are `retryable=no`.
+
+Not changed: the retry policy (the worker still retries every failure up to `max_attempts`; `retryable` is recorded, not enforced), terminal cleanup (`units.abandon` already retires units and removes links, artifact rows and derived files, keeps the upload, and clears the checkpoint; now also covered for the `IndexError` case), PDF/PPTX ingestion, voice transcription, the frontend, the database schema.
+
+Files: `backend/app/ingest/media.py`, `backend/app/ingest/video.py`, `backend/app/sources.py`, `backend/tests/fakes.py` (`audio` key in the fake script), `backend/tests/test_video.py` (+14 tests), `backend/tests/test_media_providers.py` (+5 tests).
+
+Exact local checks (Python 3.11.16, a scratch venv without torch/docling/FlagEmbedding/faster-whisper/scenedetect/PyAV, pgserver PostgreSQL; deterministic fakes only):
+- `pytest tests/test_video.py tests/test_media_providers.py tests/test_upload.py tests/test_ingest.py tests/test_worker.py tests/test_figures.py tests/test_crosslink.py tests/test_slice4_demo.py tests/test_slice6_demo.py tests/test_serving.py` -> **113 passed** in 24 s.
+- `pytest tests/test_video.py tests/test_media_providers.py` -> **41 passed** (22 before this change).
+- `ruff check` on the 6 changed files -> `All checks passed!`. `python -m compileall` on the 3 changed modules and an import of `app.ingest.media`, `app.ingest.video`, `app.sources`, `app.ingest.jobs`, `app.worker` -> ok.
+- Not run: the whole backend suite, frontend typecheck/build (no frontend change), any real `ffprobe`/`ffmpeg`/faster-whisper/PySceneDetect (none is installed here).
+
+Pending: reproduction on the failing machine and validation with real media (NEEDED E8).
+
 ## Starter question bank, background expansion, no question written in a request (2026-10-13, uncommitted)
 
 Question-bank status before this change: activation already moved the course straight to `ready` (migration 0017, on-demand

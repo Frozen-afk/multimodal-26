@@ -6,15 +6,22 @@ segment longer than MAX_SEGMENT_SECONDS is split again at the sentence end neare
 gives a `source` transcript unit (`s{n}`: the words whose midpoint lies inside it) and a `derived` figure unit
 (`k{n}`: the VLM description of the middle frame, parent = the transcript unit). Progress = seconds processed /
 duration; the checkpoint is {"next_segment": n}.
+
+A video without an audio track is valid: it is not transcribed and gives keyframe units only. Every media step runs
+inside `_stage`, so a failure is a MediaError that names its stage and source and never a raw exception message.
 """
 
 import bisect
 import logging
 import math
+import traceback
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
+from app import jobs
 from app.config import Settings
 from app.ingest import figures, units
 from app.ingest.media import MediaError, Word
@@ -101,33 +108,94 @@ def _file(settings: Settings, source: dict) -> Path:
     return p
 
 
+@contextmanager
+def _stage(name: str, source: dict, root: Path) -> Iterator[None]:
+    """Run one media step. A MediaError gets the stage and the source id; any other exception becomes a MediaError
+    whose reason is fixed text and whose cause is the exception type and the code location (file name and line), so
+    neither a raw message nor a filesystem path reaches the job or the source."""
+    try:
+        yield
+    except jobs.LeaseLost:
+        raise
+    except MediaError as e:
+        e.stage, e.source_id = e.stage or name, source["id"]
+        e.reason = e.reason.replace(str(root / source["path"]), "<file>").replace(str(root), "<data>")
+        raise
+    except Exception as e:
+        frames = traceback.extract_tb(e.__traceback__)
+        at = f"@{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
+        raise MediaError(f"unexpected failure during {name.replace('_', ' ')}", stage=name, source_id=source["id"],
+                         retryable=isinstance(e, OSError | MemoryError), cause=f"{type(e).__name__}{at}") from e
+
+
+def _words(raw) -> list[Word]:
+    """Words from a transcript or a stored asr run, each checked to be (start, end, text) with finite times."""
+    out = []
+    for w in raw or []:
+        if not isinstance(w, Word):
+            if not isinstance(w, list | tuple) or len(w) != 3:
+                raise MediaError("a transcript word is not (start, end, text)")
+            w = Word(*w)
+        try:
+            a, b = float(w.start), float(w.end)
+        except (TypeError, ValueError) as e:
+            raise MediaError("a transcript word has no usable timestamps") from e
+        if not (math.isfinite(a) and math.isfinite(b)):
+            raise MediaError("a transcript word has no usable timestamps")
+        out.append(Word(a, b, str(w.text)))
+    return out
+
+
+def _cuts(raw) -> list[float]:
+    try:
+        return [c for c in map(float, raw or []) if math.isfinite(c)]
+    except (TypeError, ValueError) as e:
+        raise MediaError("a scene cut is not a number of seconds") from e
+
+
 def run_video(ctx: JobContext, settings: Settings, models: Models, source: dict) -> None:
     media, root = models.media, Path(settings.data_dir).resolve()
-    path = _file(settings, source)
-    info = media.prober.probe(path)
-    if not info.has_video or not 0 < info.duration <= settings.max_video_seconds:
-        raise MediaError(f"video must have a picture track and last between 0 s and {settings.max_video_seconds} s")
+    with _stage("probe", source, root):
+        path = _file(settings, source)
+        info = media.prober.probe(path)
+        if not info.has_video:
+            raise MediaError("the file has no picture track (audio only): a video is required")
+        if not (math.isfinite(info.duration) and 0 < info.duration <= settings.max_video_seconds):
+            raise MediaError(f"the video duration is unknown or not between 0 s and {settings.max_video_seconds} s")
 
     asr_params = {"asr": settings.asr.name, "asr_version": settings.asr.version, "word_timestamps": True,
                   "scene_detector": "ContentDetector", "segment_version": ASR_VERSION}
     asr_sha = sha256_json({"source": source["sha256"], **asr_params})
     with ctx.transaction() as conn:
         run = models.find_run(conn, "asr", asr_sha)
+    words = cuts = None
     if run:
-        stored = run["output"]
-        words = [Word(*w) for w in stored["words"]]
-        cuts = stored["cuts"]
-    else:
+        try:
+            words, cuts = _words(run["output"]["words"]), _cuts(run["output"]["cuts"])
+        except (MediaError, KeyError, TypeError):   # a stored run of another shape: redo the work
+            log.warning("video %s: stored asr run %s is malformed, transcribing again", source["id"], run["id"])
+            words = cuts = None
+    if words is None or cuts is None:
         ctx.check_lease()
-        transcript = media.transcriber.transcribe(path)
+        if info.has_audio:
+            with _stage("transcription", source, root):
+                words = _words(getattr(media.transcriber.transcribe(path), "words", None))
+        else:   # a silent video is valid: keyframes only. Decoding a missing audio stream is what must not happen
+            log.info("video %s has no audio track: keyframes only", source["id"])
+            words = []
         ctx.check_lease()
-        words, cuts = transcript.words, media.scenes.cuts(path)
+        with _stage("scene_detection", source, root):
+            cuts = _cuts(media.scenes.cuts(path))
     asr_output = {"words": [[w.start, w.end, w.text] for w in words], "cuts": cuts, "duration": info.duration}
-    segments = make_segments(cuts, words, info.duration)
     with_frames = settings.extract_figures
-    keys = [k for s in segments for k in ((f"s{s.index}",) if s.text else ()) + ((f"k{s.index}",) if with_frames else ())]
-    if not keys:
-        raise MediaError("the video has no speech and no keyframes to describe")
+    with _stage("segmentation", source, root):
+        segments = make_segments(cuts, words, info.duration)
+        keys = [k for s in segments
+                for k in ((f"s{s.index}",) if s.text else ()) + ((f"k{s.index}",) if with_frames else ())]
+        if not keys and not info.has_audio:
+            raise MediaError("audio stream required: the video has no audio track and keyframe extraction is off")
+        if not keys:
+            raise MediaError("the video has no speech and no keyframes to describe")
     asr_run = ("asr", asr_params, asr_sha, asr_output)
     embed_model = models.model_id("embed")
     start = int((ctx.job["checkpoint"] or {}).get("next_segment", 0))
@@ -141,7 +209,10 @@ def run_video(ctx: JobContext, settings: Settings, models: Models, source: dict)
             if s.text:
                 group.append(units.Item(f"s{s.index}", "source", "transcript", 0, s.text, t_start=s.t_start, t_end=s.t_end))
             if with_frames:
-                png = media.frames.frame(path, s.middle)
+                with _stage("frame_extraction", source, root):
+                    png = media.frames.frame(path, s.middle)
+                    if not isinstance(png, bytes) or not png.startswith(b"\x89PNG"):
+                        raise MediaError(f"no frame could be read at {_stamp(s.middle)}")
                 ctx.fence()
                 item = units.Item(f"k{s.index}", "derived", "figure", 0, t_start=s.t_start, t_end=s.t_end,
                                   parent_key=f"s{s.index}" if s.text else None)

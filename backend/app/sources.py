@@ -1,7 +1,8 @@
 """Secure source upload. SPEC §11.1.
 
 The upload is streamed to a temp file under DATA_DIR while the size cap is enforced and
-the sha256 is computed. Before anything is stored it must pass: extension allow-list, magic
+the sha256 is computed. Before anything is stored it must pass: extension allow-list (a file without a listed
+extension is accepted only when its first bytes are a video container), magic
 bytes (not just the extension), and an open check per kind: PDF parses (not encrypted, 1..MAX_PAGES pages);
 PPTX is a sane OOXML zip (no path tricks, no macros, bounded size and entry count, slides present); video is
 accepted by the probe (a picture track, a bounded duration).
@@ -40,6 +41,15 @@ def _is_mp4(head: bytes) -> bool:
 
 def _is_ebml(head: bytes) -> bool:     # webm and mkv
     return head[:4] == b"\x1a\x45\xdf\xa3"
+
+
+def _video_ext(head: bytes) -> str | None:
+    """The extension to store a video under when the filename gives none: decided by the container signature."""
+    if _is_mp4(head):
+        return ".mp4"
+    if _is_ebml(head):
+        return ".webm" if b"webm" in head[:64] else ".mkv"     # the EBML DocType
+    return None
 
 
 # extension -> (kind, magic check, size cap)
@@ -255,6 +265,9 @@ def _check_video(path: Path, settings: Settings, media: Media | None) -> None:
 def save_upload(pool, settings: Settings, course_id: int, filename: str | None, stream: BinaryIO,
                 media: Media | None = None) -> Uploaded:
     ext = Path(filename or "").suffix.lower()
+    if ext not in ALLOWED:     # a video named without a useful extension: the content decides, the probe validates
+        ext = _video_ext(stream.read(1024)) or ext
+        stream.seek(0)
     if ext not in ALLOWED:
         raise UploadError(415, f"unsupported file type {ext or '(none)'}; allowed: {', '.join(ALLOWED)}")
     kind, magic, cap = ALLOWED[ext]

@@ -481,7 +481,7 @@ EBML_HEAD = b"\x1a\x45\xdf\xa3" + b"\x00" * 8            # webm / mkv
 
 def make_video(script: dict | None = None, *, head: bytes = MP4_HEAD, raw: bytes | None = None) -> bytes:
     """A file with a real container signature and a JSON 'script' the fake media tools read back:
-    {duration, words: [[start, end, text]], cuts: [seconds], video: bool}."""
+    {duration, words: [[start, end, text]], cuts: [seconds], video: bool, audio: bool}."""
     return head + (raw if raw is not None else json.dumps(script or {"duration": 10, "words": [], "cuts": []}).encode())
 
 
@@ -500,7 +500,7 @@ class FakeProber:
     def probe(self, path: Path) -> MediaInfo:
         self.calls += 1
         sc = _script(path)
-        return MediaInfo(float(sc["duration"]), bool(sc.get("video", True)), True)
+        return MediaInfo(float(sc["duration"]), bool(sc.get("video", True)), bool(sc.get("audio", True)))
 
 
 class FakeTranscriber:

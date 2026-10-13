@@ -375,6 +375,16 @@ Prepare one real course: a textbook/lecture-notes PDF (≥ 50 pages, with figure
 **E7 — Ingest timing** · required · infra · unvalidated
 - *Done when:* wall time per page, per slide and per video minute recorded; total for the demo course known (used for O2).
 
+**E8 — Video ingestion: reproduce the remote `IndexError` and validate the defensive handling with real media** · required · infra · unvalidated (2026-10-13: deterministic fakes only; the root cause is not proven)
+- *Why:* a video upload on another machine failed with `IndexError: tuple index out of range`. The local audit (PROGRESS → "Video ingestion: defensive media handling") found that a video without an audio track was still sent to faster-whisper, and added a typed `MediaError` with a stage. No real tool ran locally.
+- *Procedure on the failing machine, with the same file:*
+  1. Deploy this change, upload the file again. Record the course-page text and `sources.error`: it must end with `[stage=...; retryable=...; source=N; ...]`. If a `cause=Type@file.py:line` is present, copy it and the worker traceback (`job N (ingest_source) failed`) here.
+  2. `ffprobe -v error -print_format json -show_format -show_streams <file>`: record the streams (`codec_type`, `avg_frame_rate`, `disposition.attached_pic`) and `format.duration`. Confirm or reject the "no audio track" explanation.
+  3. If the stage is `scene_detection` or `frame_extraction`, record the PySceneDetect and OpenCV versions and the ffmpeg version.
+- *Real-media matrix (real ffprobe, ffmpeg, faster-whisper, PySceneDetect):* MP4 and WebM with audio and picture; a silent screen recording (expected: ready, keyframe units only, no Whisper call in the log); an audio-only `.mp4` and a song with cover art (expected: 422 at upload); a MediaRecorder WebM without a container duration (expected: accepted through a stream duration, or a clear 422); a truncated MP4 (expected: 422, or a `probe`/`transcription` error with a stage); a video with an audio track that contains no speech (expected: ready, keyframes only); a variable-frame-rate phone recording; a valid MP4 and a valid WebM renamed without an extension (expected: accepted, plays in the viewer).
+- *Evidence:* the table of file, expected, observed, stored error text. No path and no raw exception message in any stored error.
+- *Open by design:* `retryable=no` does not stop the automatic retries; the file picker still filters by extension (drag-and-drop or "All files" is needed for a file without one); a PDF or PPTX without its extension is still refused; a failed frame still fails the whole video.
+
 ## Phase F — Real taxonomy
 
 **F1 — Build on the real course and manual scan** · blocker · human · unvalidated (SPEC §14 slice 2 "done when")

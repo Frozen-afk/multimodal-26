@@ -317,3 +317,125 @@ def test_lease_lost_in_the_second_group_keeps_the_first_and_resumes(vapi, conn):
     assert len(rows) == 20 and len({u["ingest_key"] for u in rows}) == 20
     assert [a["outcome"] for a in conn.execute("SELECT outcome FROM job_attempts WHERE job_id = %s ORDER BY attempt", (jid,))] == [
         "lease_expired", "succeeded"]
+
+
+# --- defensive media handling: result shapes, silent video, typed errors ---------------------------------------------
+
+def fail_once(vapi, conn, script, name="lecture.mp4"):
+    """Upload, let the only attempt run, return (source row, job row)."""
+    sid, jid = upload_ok(vapi, script, name)
+    with vapi.stack.pool.connection() as c:
+        c.execute("UPDATE jobs SET max_attempts = 1 WHERE id = %s", (jid,))
+    drain(vapi.stack.worker)
+    return (conn.execute("SELECT * FROM sources WHERE id = %s", (sid,)).fetchone(),
+            conn.execute("SELECT * FROM jobs WHERE id = %s", (jid,)).fetchone())
+
+
+def test_silent_video_is_ingested_as_keyframes_without_transcribing(vapi, conn):
+    sid, jid = upload_ok(vapi, {"duration": 30, "cuts": [10], "words": [], "audio": False})
+    drain(vapi.stack.worker)
+    assert conn.execute("SELECT state FROM sources WHERE id = %s", (sid,)).fetchone()["state"] == "ready"
+    assert [u["ingest_key"] for u in units(conn, sid)] == ["k0", "k1"]
+    assert vapi.stack.media.transcriber.calls == 0 and vapi.stack.media.scenes.calls == 1
+    assert jobs.get_job(conn, jid)["status"] == "succeeded"
+
+
+def test_silent_video_without_keyframes_says_an_audio_stream_is_required(vapi, conn):
+    vapi.stack.settings.extract_figures = False
+    src, job = fail_once(vapi, conn, {"duration": 30, "cuts": [], "words": [], "audio": False})
+    assert src["state"] == "failed" and "audio stream required" in src["error"]
+    assert "stage=segmentation" in job["last_error"] and vapi.stack.media.transcriber.calls == 0
+
+
+def test_no_speech_no_scenes_still_gives_one_keyframe(vapi, conn):
+    sid, _ = upload_ok(vapi, {"duration": 30, "cuts": [], "words": []})        # empty transcript, empty scene list
+    drain(vapi.stack.worker)
+    assert [u["ingest_key"] for u in units(conn, sid)] == ["k0"]
+    assert vapi.stack.media.transcriber.calls == 1
+
+
+def test_an_unexpected_index_error_becomes_a_typed_error_and_leaves_no_trace(vapi, conn):
+    from pathlib import Path
+
+    def decode_missing_stream():
+        return ()[0]                                           # IndexError: tuple index out of range
+    vapi.stack.media.transcriber.hook = decode_missing_stream
+    src, job = fail_once(vapi, conn, LECTURE)
+    assert job["status"] == "dead" and src["state"] == "failed"
+    for text in (src["error"], job["last_error"]):
+        assert text.startswith("MediaError: unexpected failure during transcription [stage=transcription; retryable=no; "
+                               f"source={src['id']}; cause=IndexError@test_video.py:")
+        assert "tuple index out of range" not in text and vapi.stack.settings.data_dir not in text and "/" not in text
+    assert units(conn, src["id"]) == [] and vapi.stack.media.frames.calls == []
+    assert conn.execute("SELECT count(*) AS n FROM source_artifacts WHERE source_id = %s", (src["id"],)).fetchone()["n"] == 0
+    assert not (Path(vapi.stack.settings.data_dir) / str(vapi.cid) / str(src["id"]) / "derived").exists()
+    conn.commit()
+    shown = next(s for s in vapi.get(f"/courses/{vapi.cid}").json()["sources"] if s["id"] == src["id"])
+    assert shown["job"]["last_error"] == job["last_error"]     # what the course page shows after "Could not be processed: "
+    vapi.stack.media.transcriber.hook = None
+    assert vapi.post(f"/jobs/{job['id']}/retry").status_code == 200           # the upload stayed: a retry works
+    drain(vapi.stack.worker)
+    assert len(units(conn, src["id"])) == 5
+
+
+@pytest.mark.parametrize(("provider", "method", "result", "stage"), [
+    ("transcriber", "transcribe", lambda *a: None, None),                                   # no transcript object: no words
+    ("transcriber", "transcribe", lambda *a: type("T", (), {"words": [(1.0, 2.0)]})(), "transcription"),
+    ("transcriber", "transcribe", lambda *a: type("T", (), {"words": [[1.0, float("nan"), "x"]]})(), "transcription"),
+    ("scenes", "cuts", lambda *a: None, None),                                              # no scene list: no cuts
+    ("scenes", "cuts", lambda *a: [(1.0, 2.0)], "scene_detection"),
+    ("frames", "frame", lambda *a: b"", "frame_extraction"),
+    ("frames", "frame", lambda *a: None, "frame_extraction"),
+])
+def test_malformed_provider_results_are_validated_before_use(vapi, conn, monkeypatch, provider, method, result, stage):
+    monkeypatch.setattr(getattr(vapi.stack.media, provider), method, result)
+    src, job = fail_once(vapi, conn, {"duration": 30, "cuts": [], "words": speak(1, "some words here.")})
+    if stage is None:
+        assert src["state"] == "ready" and [u["modality"] for u in units(conn, src["id"])][-1] == "figure"
+    else:
+        assert src["state"] == "failed" and f"[stage={stage}; retryable=no; source={src['id']}]" in job["last_error"]
+        assert units(conn, src["id"]) == []
+
+
+def test_audio_only_and_unknown_duration_are_rejected_by_the_ingest_probe(vapi, conn, monkeypatch):
+    from app.ingest.media import MediaInfo
+    for info, reason in ((MediaInfo(30.0, False, True), "no picture track (audio only)"),
+                         (MediaInfo(float("nan"), True, True), "duration is unknown")):
+        sid, jid = upload_ok(vapi, {"duration": 30 + len(reason), "cuts": [], "words": []})
+        monkeypatch.setattr(vapi.stack.media.prober, "probe", lambda path, info=info: info)
+        with vapi.stack.pool.connection() as c:
+            c.execute("UPDATE jobs SET max_attempts = 1 WHERE id = %s", (jid,))
+        drain(vapi.stack.worker)
+        monkeypatch.undo()
+        err = conn.execute("SELECT error FROM sources WHERE id = %s", (sid,)).fetchone()["error"]
+        assert reason in err and f"[stage=probe; retryable=no; source={sid}]" in err
+    assert vapi.stack.media.transcriber.calls == 0
+
+
+def test_a_malformed_stored_asr_run_is_recomputed(vapi, conn, monkeypatch):
+    from app.llm import Models
+    real, asked = Models.find_run, []
+
+    def find_run(self, c, role, *args):
+        asked.append(role)
+        if asked == ["asr"]:                                    # the first lookup: a run stored in another shape
+            return {"id": 0, "output": {"words": [[1]], "cuts": "x"}}
+        return real(self, c, role, *args)
+    monkeypatch.setattr(Models, "find_run", find_run)
+    sid, jid = upload_ok(vapi, LECTURE)
+    drain(vapi.stack.worker)
+    assert jobs.get_job(conn, jid)["status"] == "succeeded" and len(units(conn, sid)) == 5
+    assert vapi.stack.media.transcriber.calls == 1 and vapi.stack.media.scenes.calls == 1
+
+
+def test_video_without_a_useful_extension_is_accepted_by_content(api, conn):
+    for name, head, ext in (("lecture", MP4_HEAD, ".mp4"), ("lecture.bin", EBML_HEAD, ".mkv"),
+                            ("clip.download", EBML_HEAD[:4] + b"\x42\x82\x84webm", ".webm")):
+        r = api.up(make_video({"duration": 10 + len(name), "words": [], "cuts": []}, head=head), name)
+        assert r.status_code == 201, r.text
+        src = r.json()["source"]
+        assert src["kind"] == "video" and src["filename"] == name
+        assert conn.execute("SELECT path FROM sources WHERE id = %s", (src["id"],)).fetchone()["path"].endswith(f"original{ext}")
+    assert api.up(b"plain text", "notes").status_code == 415                               # not a video: still refused
+    assert api.up(make_video(raw=b"{ not json"), "broken").status_code == 422              # a video head, probe fails
+    assert api.up(make_video({"duration": 10, "words": [], "cuts": [], "video": False}), "song").status_code == 422

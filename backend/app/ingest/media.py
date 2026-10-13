@@ -6,6 +6,7 @@ fakes, so nothing here loads a model or starts a tool unless a real provider is 
 """
 
 import json
+import math
 import shutil
 import subprocess
 import tempfile
@@ -18,7 +19,24 @@ from app import devices
 
 
 class MediaError(RuntimeError):
-    """The file is not usable media, or a media tool failed."""
+    """The file is not usable media, or a media tool failed.
+
+    `stage` = the ingestion step that failed, `reason` = a message that is safe to store and show (no filesystem path),
+    `retryable` = whether the same file can succeed later (a missing tool, a timeout), `cause` = the exception type and
+    code location behind an unexpected failure. `str()` is `reason [stage=...; retryable=...; source=...; cause=...]`:
+    it is what the job and the source store, so a failure on another machine names its stage."""
+
+    def __init__(self, reason: str, *, stage: str | None = None, retryable: bool = False,
+                 source_id: int | None = None, cause: str | None = None):
+        super().__init__(reason)
+        self.reason, self.stage, self.retryable, self.source_id, self.cause = reason, stage, retryable, source_id, cause
+
+    def __str__(self) -> str:
+        if self.stage is None:
+            return self.reason
+        facts = {"stage": self.stage, "retryable": "yes" if self.retryable else "no", "source": self.source_id,
+                 "cause": self.cause}
+        return f"{self.reason} [{'; '.join(f'{k}={v}' for k, v in facts.items() if v is not None)}]"
 
 
 class ConversionError(MediaError):
@@ -37,6 +55,7 @@ class MediaInfo:
     duration: float
     has_video: bool
     has_audio: bool
+    frame_rate: float | None = None      # frames per second of the picture track; None = not reported or malformed
 
 
 @dataclass(frozen=True)
@@ -74,9 +93,9 @@ def _run(cmd: list[str], timeout: float, **kw) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(cmd, capture_output=True, timeout=timeout, check=False, **kw)
     except FileNotFoundError as e:
-        raise MediaError(f"{cmd[0]} is not installed") from e
+        raise MediaError(f"{cmd[0]} is not installed", retryable=True) from e
     except subprocess.TimeoutExpired as e:
-        raise MediaError(f"{cmd[0]} timed out after {timeout:.0f} s") from e
+        raise MediaError(f"{cmd[0]} timed out after {timeout:.0f} s", retryable=True) from e
 
 
 class SofficeConverter:
@@ -113,10 +132,44 @@ class FfprobeProber:
             raise MediaError(f"ffprobe rejected the file: {r.stderr.decode(errors='replace')[:200]}")
         try:
             info = json.loads(r.stdout)
-            kinds = {s.get("codec_type") for s in info.get("streams", [])}
-            return MediaInfo(float(info["format"]["duration"]), "video" in kinds, "audio" in kinds)
-        except (ValueError, KeyError, TypeError) as e:
-            raise MediaError("ffprobe output has no duration") from e
+        except ValueError:
+            info = None
+        return parse_probe(info)
+
+
+def _seconds(value) -> float | None:
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
+
+
+def _rate(value) -> float | None:
+    """ffprobe's `num/den` (or a plain number) as frames per second; None when missing, malformed or zero (`0/0`)."""
+    num, slash, den = str(value).partition("/")
+    try:
+        fps = float(num) / (float(den) if slash else 1)
+    except (ValueError, ZeroDivisionError):
+        return None
+    return fps if math.isfinite(fps) and fps > 0 else None
+
+
+def parse_probe(info) -> MediaInfo:
+    """`ffprobe -show_format -show_streams` JSON -> MediaInfo. Every field may be missing or have the wrong type. The
+    duration is the container's, else the first stream's that has one. Cover art (an attached picture) is not a
+    picture track."""
+    info = info if isinstance(info, dict) else {}
+    fmt = info["format"] if isinstance(info.get("format"), dict) else {}
+    streams = [s for s in info["streams"] if isinstance(s, dict)] if isinstance(info.get("streams"), list) else []
+    video = [s for s in streams if s.get("codec_type") == "video"
+             and not (isinstance(s.get("disposition"), dict) and s["disposition"].get("attached_pic"))]
+    duration = next((d for d in map(_seconds, [fmt.get("duration"), *(s.get("duration") for s in streams)]) if d), None)
+    if duration is None:
+        raise MediaError("ffprobe output has no duration", stage="probe")
+    rates = (_rate(s.get(k)) for s in video for k in ("avg_frame_rate", "r_frame_rate"))
+    return MediaInfo(duration, bool(video), any(s.get("codec_type") == "audio" for s in streams),
+                     next((r for r in rates if r), None))
 
 
 def probe_audio(path: Path, timeout: float = 60) -> MediaInfo:
@@ -155,18 +208,21 @@ class WhisperTranscriber:
             try:
                 from faster_whisper import WhisperModel
             except ImportError as e:
-                raise MediaError("faster-whisper is not installed") from e
+                raise MediaError("faster-whisper is not installed", retryable=True) from e
             kw: dict = {"compute_type": self.compute_type} if self.compute_type else {}
             if self.device:   # no device: faster-whisper's "auto" (a visible GPU, else the CPU)
                 dev = devices.resolve("asr", self.device)
                 kw |= {"device": "cpu"} if dev == "cpu" else {"device": "cuda", "device_index": int(dev[5:])}
             self._model = WhisperModel(self.name, **kw)
-        segments, info = self._model.transcribe(str(path), word_timestamps=True,
-                                                **({"language": language} if language else {}))
+        result = self._model.transcribe(str(path), word_timestamps=True, **({"language": language} if language else {}))
+        if not isinstance(result, tuple) or len(result) != 2:
+            raise MediaError("faster-whisper returned an unexpected result", stage="transcription")
+        segments, info = result
         total = float(getattr(info, "duration", 0) or 0)
         words: list[Word] = []
-        for seg in segments:   # a generator: decoding happens here
-            words += [Word(float(w.start), float(w.end), w.word.strip()) for w in (seg.words or []) if w.word.strip()]
+        for seg in segments or ():   # a generator: decoding happens here
+            words += [Word(float(w.start), float(w.end), w.word.strip()) for w in (seg.words or [])
+                      if (w.word or "").strip()]
             if progress and total > 0:
                 progress(min(1.0, float(seg.end) / total))
         return Transcript(words, getattr(info, "language", None))
@@ -179,8 +235,12 @@ class ContentSceneDetector:
         try:
             from scenedetect import ContentDetector, detect
         except ImportError as e:
-            raise MediaError("scenedetect is not installed") from e
-        return [float(start.get_seconds()) for start, _end in detect(str(path), ContentDetector())[1:]]
+            raise MediaError("scenedetect is not installed", retryable=True) from e
+        scenes = detect(str(path), ContentDetector())    # no cut found: an empty list
+        try:
+            return [float(scene[0].get_seconds()) for scene in list(scenes or [])[1:]]
+        except (IndexError, KeyError, TypeError, ValueError, AttributeError) as e:
+            raise MediaError("the scene detector returned a malformed scene list", stage="scene_detection") from e
 
 
 class FfmpegFrames:
