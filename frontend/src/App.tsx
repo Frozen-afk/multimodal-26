@@ -11,6 +11,7 @@ import { Icon, type IconName } from "./Icon";
 import { Library } from "./Library";
 import { RouteBoundary } from "./RouteBoundary";
 import { logout, refresh, resumeIfStale, session, updateUser, type User } from "./session";
+import { AgentBotFab } from "./AgentBot/AgentBotFab";
 
 const Chat = lazy(() => import("./Chat").then((m) => ({ default: m.Chat })));
 const CoursePage = lazy(() => import("./CoursePage").then((m) => ({ default: m.CoursePage })));
@@ -177,6 +178,7 @@ function Workspace({ user }: { user: User }) {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes></Suspense></RouteBoundary>
       </main>
+      <AgentBotFab courseId={courseId} studentId={studentId} />
     </div>
   );
 }

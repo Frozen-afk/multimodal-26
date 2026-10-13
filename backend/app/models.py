@@ -1075,5 +1075,61 @@ class ReviewIn(BaseModel):
     edits: list[ReviewEdit] = Field(min_length=1, max_length=200)
 
 
+class AgentVisual(BaseModel):
+    citation: Citation | None = None
+    type: Literal["diagram", "video_clip", "math", "interactive", "figure", "takeaway"]
+    unit_id: int | None = None
+    filename: str | None = None
+    excerpt: str | None = None
+    origin: str | None = None
+    source_id: int | None = None
+    start: float | None = None
+    end: float | None = None
+    latex: str | None = None
+    explanation: str | None = None
+    spec: dict | None = None
+    bullets: list[str] = []
+    badge: str | None = None
+
+
+class AgentScene(BaseModel):
+    id: int
+    title: str
+    narration: str
+    visual: AgentVisual
+    duration_est_sec: int = 15
+    quick_questions: list[str] = []
+
+
+class AgentStoryboard(BaseModel):
+    topic_name: str
+    summary: str = ""
+    scenes: list[AgentScene] = []
+
+
+class AgentStoryboardRequest(BaseModel):
+    topic_id: int | None = Field(default=None, ge=1)
+    concept_name: str | None = Field(default=None, min_length=1, max_length=200)
+    source_id: int | None = Field(default=None, ge=1)
+    page: int | None = Field(default=None, ge=1)
+
+
+class AgentFastQARequest(BaseModel):
+    unit_id: int | None = Field(default=None, ge=1)
+    course_id: int
+    question: str = Field(min_length=1, max_length=1000)
+    topic: str = Field(default="", max_length=200)
+    current_scene_title: str | None = Field(default=None, max_length=500)
+    current_scene_narration: str | None = Field(default=None, max_length=4000)
+    student_id: int | None = None
+
+
+class AgentFastQAResponse(BaseModel):
+    citations: list[Citation] = []
+    refused: bool = False
+    answer: str
+    quick_followup: list[str] = []
+
+
 Answer.model_rebuild()
 ChatTurn.model_rebuild()

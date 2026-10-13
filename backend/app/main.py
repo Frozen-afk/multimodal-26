@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from app import (
+    agent_bot,
     auth,
     courses,
     dashboard,
@@ -48,6 +49,10 @@ from app.assessment import bank, grading, ondemand, report, selection
 from app.config import Settings
 from app.llm import LLMError, Models
 from app.models import (
+    AgentFastQARequest,
+    AgentFastQAResponse,
+    AgentStoryboard,
+    AgentStoryboardRequest,
     Answer,
     AssessmentIn,
     AssessmentOut,
@@ -683,6 +688,36 @@ def create_app(settings: Settings | None = None, models_factory: Callable[[Setti
             answer.visual_available = bool(settings.image_base_url and settings.image_model)
             answer.interactive_visuals = settings.interactive_visuals and not answer.refused
             return answer
+
+    # --- agent bot & interactive video explainer ---------------------------------
+    @app.post("/courses/{course_id}/agent/storyboard")
+    def agent_storyboard(course_id: int, body: AgentStoryboardRequest, request: Request) -> AgentStoryboard:
+        with request.app.state.pool.connection() as conn:
+            _own_course(conn, request, course_id)
+            return agent_bot.generate_storyboard(
+                conn, request.app.state.models, request.app.state.settings, course_id, body
+            )
+
+    @app.post("/courses/{course_id}/agent/fast-qa")
+    def agent_fast_qa(course_id: int, body: AgentFastQARequest, request: Request) -> AgentFastQAResponse:
+        with request.app.state.pool.connection() as conn:
+            _own_course(conn, request, course_id)
+            if body.course_id != course_id:
+                raise HTTPException(422, "Course in request must match the URL")
+            body.student_id = _own_student(conn, request, body.student_id)
+            user_id = auth.current_user_id(request)
+            held = conn.execute("SELECT pg_try_advisory_lock(%s, %s) AS held", (CHAT_LOCK_NAMESPACE, user_id)).fetchone()["held"]
+            if not held:
+                raise HTTPException(429, "An answer is already being prepared. Wait for it to finish.")
+            try:
+                result = agent_bot.fast_qa(conn, request.app.state.models, request.app.state.settings, body)
+                conn.commit()
+                return result
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.execute("SELECT pg_advisory_unlock(%s, %s)", (CHAT_LOCK_NAMESPACE, user_id))
 
     # --- live evaluation (SPEC §12.4) ----------------------------------------------
     # Session and report ids in the path are checked against their owner by the auth middleware (auth.OWNED_PATHS).

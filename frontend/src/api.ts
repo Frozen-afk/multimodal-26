@@ -238,6 +238,62 @@ export interface EvalSession {
 export interface EvalSessionSummary { id: number; name: string; created_at: string; frozen_at: string | null; items: number; reports: number }
 export interface EvalCandidate { answer_id: number; question: string; refused: boolean; latency_ms: number | null; created_at: string }
 
+export interface AgentVisual {
+  citation?: Citation;
+  type: "diagram" | "video_clip" | "math" | "interactive" | "figure" | "takeaway";
+  unit_id?: number;
+  filename?: string;
+  excerpt?: string;
+  origin?: "pdf" | "video";
+  source_id?: number;
+  start?: number;
+  end?: number;
+  latex?: string;
+  explanation?: string;
+  spec?: any;
+  bullets?: string[];
+  badge?: string;
+}
+
+export interface AgentScene {
+  id: number;
+  title: string;
+  narration: string;
+  visual: AgentVisual;
+  duration_est_sec: number;
+  quick_questions: string[];
+}
+
+export interface AgentStoryboard {
+  topic_name: string;
+  summary: string;
+  scenes: AgentScene[];
+}
+
+export interface AgentStoryboardRequest {
+  topic_id?: number;
+  concept_name?: string;
+  source_id?: number;
+  page?: number;
+}
+
+export interface AgentFastQARequest {
+  unit_id?: number;
+  course_id: number;
+  question: string;
+  topic?: string;
+  current_scene_title?: string;
+  current_scene_narration?: string;
+  student_id?: number | null;
+}
+
+export interface AgentFastQAResponse {
+  citations?: Citation[];
+  refused?: boolean;
+  answer: string;
+  quick_followup?: string[];
+}
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
@@ -367,4 +423,8 @@ export const api = {
   fileUrl: (sourceId: number) => mediaUrl(`/api/sources/${sourceId}/file`),
   imageUrl: (unitId: number) => mediaUrl(`/api/units/${unitId}/image`),
   unit: (unitId: number, courseId?: number) => call<Citation>(`/units/${unitId}${courseId ? `?course_id=${courseId}` : ""}`),
+  agentStoryboard: (courseId: number, body: AgentStoryboardRequest) =>
+    call<AgentStoryboard>(`/courses/${courseId}/agent/storyboard`, json(body)),
+  agentFastQA: (courseId: number, body: AgentFastQARequest) =>
+    call<AgentFastQAResponse>(`/courses/${courseId}/agent/fast-qa`, json(body)),
 };
